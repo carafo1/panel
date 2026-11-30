@@ -3,6 +3,8 @@ import { db } from '@/lib/db'
 import { authenticateRequest } from '@/lib/auth'
 import { requireProjectAccess } from '@/lib/project-access'
 import { publicUrlOrNull } from '@/lib/site-address'
+import { logScrubberFor } from '@/lib/log-scrub'
+import { isAdmin } from '@/lib/security'
 
 export async function GET(
   request: Request,
@@ -26,8 +28,6 @@ export async function GET(
           select: {
             id: true,
             name: true,
-            slug: true,
-            subdomain: true,
             framework: true,
           },
         },
@@ -43,6 +43,7 @@ export async function GET(
 
     const access = await requireProjectAccess(decoded, deployment.projectId, 'view')
     if (!access.ok) return access.response
+    const scrub = await logScrubberFor(deployment.projectId, isAdmin(decoded.role))
 
     return NextResponse.json({
       deployment: {
@@ -51,15 +52,15 @@ export async function GET(
         commit: deployment.commit,
         branch: deployment.branch,
         status: deployment.status,
-        buildLog: deployment.buildLog,
+        buildLog: scrub(deployment.buildLog),
         deployUrl: publicUrlOrNull(deployment.deployUrl),
         duration: deployment.duration,
         triggeredBy: deployment.triggeredBy,
         createdAt: deployment.createdAt,
         updatedAt: deployment.updatedAt,
-        project: deployment.project,
+        project: { id: deployment.project.id, name: deployment.project.name, framework: deployment.project.framework },
       },
-      logs: deployment.buildLog || 'No build logs available',
+      logs: scrub(deployment.buildLog) || 'No build logs available',
     })
   } catch (error) {
     console.error('Get deployment logs error:', error)

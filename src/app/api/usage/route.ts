@@ -42,7 +42,7 @@ export async function GET(request: Request) {
     // container is reported as such rather than as zero usage.
     const projects = await db.project.findMany({
       where: { userId: auth.userId },
-      select: { id: true, name: true, slug: true, status: true },
+      select: { id: true, name: true, status: true },
       take: 50,
     })
 
@@ -52,7 +52,6 @@ export async function GET(request: Request) {
         return {
           projectId: p.id,
           name: p.name,
-          slug: p.slug,
           status: p.status,
           measured: Boolean(live),
           cpuPercent: live?.cpuPercent ?? null,

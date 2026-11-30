@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { panelBaseUrl } from '@/lib/brand-config'
 import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
 import { createNotification } from '@/lib/notifications'
@@ -104,7 +105,7 @@ export async function POST(
       .createHash('sha256')
       .update(`${newMember.id}:${team.id}:${Date.now()}`)
       .digest('hex')
-    const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000'
+    const appUrl = panelBaseUrl()
     const inviteUrl = `${appUrl}?team_invite=${inviteToken}`
 
     // Not awaited: the response time must not depend on whether a mail was

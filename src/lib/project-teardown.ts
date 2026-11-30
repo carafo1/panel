@@ -1,5 +1,6 @@
 import { db } from '@/lib/db'
 import { removeProjectContainer, dropProjectDatabase, deleteBackup } from '@/lib/vps'
+import { scrubInternals } from '@/lib/customer-text'
 
 /**
  * Permanently delete a project: tear down its VPS footprint, then remove the
@@ -22,6 +23,12 @@ import { removeProjectContainer, dropProjectDatabase, deleteBackup } from '@/lib
  */
 export async function purgeProject(projectId: string): Promise<{ warnings: string[] }> {
   const warnings: string[] = []
+  // Warnings reach the customer (delete response, their audit log), so the
+  // site's container, folder and slug are rewritten before they are returned.
+  const names = await db.project.findUnique({
+    where: { id: projectId },
+    select: { slug: true, subdomain: true, containerName: true, deployPath: true },
+  })
 
   // ── 0. A live site takes its staging copy with it ─────────────────────
   const stagingSites = await db.project.findMany({ where: { parentProjectId: projectId }, select: { id: true } })
@@ -33,7 +40,8 @@ export async function purgeProject(projectId: string): Promise<{ warnings: strin
   const note = (context: string, err: unknown) => {
     const message = err instanceof Error ? err.message : String(err)
     console.error(`[purgeProject] ${context} failed for ${projectId}:`, message)
-    warnings.push(`${context} failed: ${message}`)
+    // Raw errors carry SSH/host details (server IP, paths): logged above only.
+    warnings.push(`${context} could not be completed. The details were logged for our team.`)
   }
 
   // ── 0a. Cloudflare zones for this site's domains ──────────────────────
@@ -151,5 +159,5 @@ export async function purgeProject(projectId: string): Promise<{ warnings: strin
     db.project.delete({ where: { id: projectId } }),
   ])
 
-  return { warnings }
+  return { warnings: warnings.map((w) => scrubInternals(w, names ?? {})) }
 }

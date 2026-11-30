@@ -6,6 +6,10 @@ import { describe, it, expect } from 'bun:test'
 import crypto from 'crypto'
 import {
   cleanFromName,
+  defaultFromAddress,
+  senderAclFor,
+  stripWww,
+  validateFromAddress,
   generateSiteMailPassword,
   isSafeEmail,
   msmtpDockerfileBlock,
@@ -167,6 +171,10 @@ describe('POST /api/hosting/[id]/mail body validation', () => {
       { action: 'test', to: 'someone@else.com' },
       { action: 'enable', fromAddress: 'not-an-email' },
       { action: 'enable', fromAddress: 42 },
+      { action: 'enable', fromAddress: 'in fo@shop.test' },
+      { action: 'enable', fromAddress: 'a/b@shop.test' },
+      { action: 'enable', fromAddress: '.info@shop.test' },
+      { action: 'enable', fromAddress: `${'a'.repeat(65)}@shop.test` },
       { action: 'enable', fromName: 'Evil\r\nBcc: x@y.com' },
       { action: 'enable', fromName: 'a'.repeat(101) },
       { action: 'enable', password: 'x' },
@@ -174,5 +182,32 @@ describe('POST /api/hosting/[id]/mail body validation', () => {
       expect(() => parseSiteMailAction(body)).toThrow()
     }
     expect(() => cleanFromName('<script>')).toThrow()
+  })
+})
+
+describe('sender on the customer domain', () => {
+  it('defaults to noreply@ the site domain when the owner hosts mail for it (www stripped)', () => {
+    expect(defaultFromAddress(['www.Qansorobad.so.'], ['a.test', 'qansorobad.so'])).toBe('noreply@qansorobad.so')
+    expect(defaultFromAddress([null, 'shop.test'], ['shop.test'])).toBe('noreply@shop.test')
+    expect(stripWww('www.example.com')).toBe('example.com')
+    expect(stripWww('www.com')).toBe('www.com')
+  })
+
+  it('falls back to the first mail domain, and is null without one (never the platform)', () => {
+    expect(defaultFromAddress(['site.test'], ['b.test', 'a.test'])).toBe('noreply@b.test')
+    expect(defaultFromAddress(['site.test'], [])).toBeNull()
+  })
+
+  it('allows the whole domain in the Mailcow sender ACL', () => {
+    expect(senderAclFor('info@Shop.Test')).toEqual(['@shop.test'])
+    expect(senderAclFor(null)).toEqual([])
+  })
+
+  it('validates the part before the @ with the safe subset', () => {
+    expect(validateFromAddress(' Sales+Web@Shop.Test ')).toBe('sales+web@shop.test')
+    expect(validateFromAddress('first.last_1-a@shop.test')).toBe('first.last_1-a@shop.test')
+    for (const bad of ['@shop.test', 'info@', 'in fo@shop.test', "a'b@shop.test", 'a..b@shop.test', '-a@shop.test', `${'a'.repeat(65)}@shop.test`]) {
+      expect(() => validateFromAddress(bad)).toThrow()
+    }
   })
 })

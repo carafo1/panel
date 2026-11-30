@@ -23,8 +23,6 @@ export async function GET(request: Request) {
           select: {
             id: true,
             name: true,
-            slug: true,
-            subdomain: true,
             customDomain: true,
           },
         },

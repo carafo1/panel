@@ -1,6 +1,9 @@
 import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
 import { requireProjectAccess } from '@/lib/project-access'
+import { logScrubberFor } from '@/lib/log-scrub'
+import { isAdmin } from '@/lib/security'
+import { publicUrlOrNull } from '@/lib/site-address'
 
 /**
  * GET /api/deployments/[id]/events — Server-Sent Events stream of a
@@ -49,6 +52,7 @@ export async function GET(
   // row by id only.
   const access = await requireProjectAccess(decoded, exists.projectId, 'view')
   if (!access.ok) return access.response
+  const scrub = await logScrubberFor(exists.projectId, isAdmin(decoded.role))
 
   const encoder = new TextEncoder()
   const startedAt = Date.now()
@@ -92,7 +96,10 @@ export async function GET(
             send(`data: ${JSON.stringify({ error: 'Deployment not found' })}\n\n`)
             return close()
           }
-          send(`data: ${JSON.stringify(current)}\n\n`)
+          // Retired platform addresses and internal names never reach the viewer.
+          send(
+            `data: ${JSON.stringify({ ...current, buildLog: scrub(current.buildLog), deployUrl: publicUrlOrNull(current.deployUrl) })}\n\n`
+          )
           if (TERMINAL.has(current.status) || Date.now() - startedAt > MAX_STREAM_MS) {
             return close()
           }

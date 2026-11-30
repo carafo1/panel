@@ -336,7 +336,7 @@ export async function buildServerProxyConfigs(
     // proxy — that check is the whole point of the verify step.
     db.websiteDomain.findMany({
       where: { projectId: { in: ids }, verified: true },
-      select: { projectId: true, domain: true, zoneCreated: true, isPrimary: true },
+      select: { projectId: true, domain: true, zoneCreated: true, isPrimary: true, connectionMethod: true },
     }),
     db.domain.findMany({
       where: {
@@ -380,7 +380,10 @@ export async function buildServerProxyConfigs(
           .filter((d) => d.projectId === p.id)
           .flatMap((d) => {
             const name = d.domain.toLowerCase()
-            return d.zoneCreated && !name.startsWith('www.') ? [name, `www.${name}`] : [name]
+            // zoneCreated can be unset on domains connected through our nameservers
+            // (www.<domain> then resolved here but was not routed).
+            const ourZone = d.zoneCreated || d.connectionMethod === 'nameserver'
+            return ourZone && !name.startsWith('www.') ? [name, `www.${name}`] : [name]
           }),
       ]),
     ].filter((h) => h !== servedHosts.get(p.id) && isCustomerHost(h)),

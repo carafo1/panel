@@ -28,6 +28,7 @@
  *       panel's backup list looks alive in pure-demo mode.
  */
 import crypto from 'crypto'
+import { scrubInternals } from '@/lib/customer-text'
 import path from 'path'
 import { createReadStream } from 'fs'
 import { copyFile, stat } from 'fs/promises'
@@ -145,7 +146,7 @@ export async function createBackup(
   }
 
   // ── REMOTE / DEMO path (existing behavior) ─────────────────────────
-  if (!project.deployPath) throw new Error('Project has no deployPath')
+  if (!project.deployPath) throw new Error('This website has not been deployed yet, so there is nothing to back up.')
 
   const slug = projectSlug(project.name, project.slug)
   const backupDir = `/opt/deployhub/backups/${slug}`
@@ -271,8 +272,8 @@ export async function createBackup(
       status: remoteOutcome.status,
       message:
         remoteOutcome.status === 'partial'
-          ? `Backup created at ${remotePath}, but without: ${dbFailures.join(', ')}`
-          : `Backup created at ${remotePath}`,
+          ? `Backup created, but without: ${dbFailures.join(', ')}`
+          : 'Backup created.',
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
@@ -287,7 +288,8 @@ export async function createBackup(
         note: opts.note || null,
       },
     })
-    return { id: row.id, filename, sizeBytes: 0, status: 'failed', message: msg }
+    // Shown to the customer: host paths and container names stripped.
+    return { id: row.id, filename, sizeBytes: 0, status: 'failed', message: scrubInternals(msg) }
   }
 }
 
@@ -490,7 +492,7 @@ async function createLocalBackup(
       message:
         outcome.status === 'partial'
           ? `Backup created, but these databases could not be included: ${dbFailures.join(', ')}`
-          : `Backup created at ${backupPath}`,
+          : 'Backup created.',
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
@@ -505,7 +507,8 @@ async function createLocalBackup(
         note: opts.note || null,
       },
     })
-    return { id: row.id, filename, sizeBytes: 0, status: 'failed', message: msg }
+    // Shown to the customer: host paths and container names stripped.
+    return { id: row.id, filename, sizeBytes: 0, status: 'failed', message: scrubInternals(msg) }
   }
 }
 
@@ -552,7 +555,7 @@ export async function downloadBackup(
   if (!localMode && (project.server ? isServerInDemoMode(project.server) : true)) {
     // Synthetic tar.gz-like buffer (gzip header + minimal payload).
     const body = Buffer.from(
-      `APSAMO BACKUP (demo)\nproject=${project.slug}\nfile=${row.filename}\ncreated=${row.createdAt.toISOString()}\n`
+      `APSAMO BACKUP (demo)\nproject=${project.name}\nfile=${row.filename}\ncreated=${row.createdAt.toISOString()}\n`
     )
     return { content: body, filename: row.filename, size: body.length }
   }
@@ -694,7 +697,7 @@ export async function openBackupDownload(
   // ── DEMO: synthetic placeholder ───────────────────────────────────────
   if (project.server ? isServerInDemoMode(project.server) : true) {
     const body = Buffer.from(
-      `APSAMO BACKUP (demo)\nproject=${project.slug}\nfile=${row.filename}\ncreated=${row.createdAt.toISOString()}\n`
+      `APSAMO BACKUP (demo)\nproject=${project.name}\nfile=${row.filename}\ncreated=${row.createdAt.toISOString()}\n`
     )
     return {
       stream: new ReadableStream<Uint8Array>({
@@ -782,7 +785,7 @@ export async function restoreBackup(
   }
 
   // ── REMOTE / DEMO path (existing behavior) ─────────────────────────
-  if (!project.deployPath) return { ok: false, message: 'Project has no deployPath' }
+  if (!project.deployPath) return { ok: false, message: 'This website has not been deployed yet, so a backup cannot be restored into it.' }
 
   const slug = projectSlug(project.name, project.slug)
   const remotePath = `/opt/deployhub/backups/${slug}/${row.filename}`
@@ -873,7 +876,7 @@ export async function restoreBackup(
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     log(`Restore FAILED: ${msg}`)
-    return { ok: false, message: msg }
+    return { ok: false, message: scrubInternals(msg) }
   }
 }
 
@@ -960,7 +963,7 @@ async function restoreLocalBackup(
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     log(`Restore FAILED: ${msg}`)
-    return { ok: false, message: msg }
+    return { ok: false, message: scrubInternals(msg) }
   }
 }
 

@@ -3,6 +3,8 @@ import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
 import { requireProjectAccess } from '@/lib/project-access'
 import { siteUrl, publicUrlOrNull } from '@/lib/site-address'
+import { logScrubberFor } from '@/lib/log-scrub'
+import { isAdmin } from '@/lib/security'
 
 /**
  * GET /api/deployments/[id]/status
@@ -63,6 +65,7 @@ export async function GET(
 
     const access = await requireProjectAccess(decoded, deployment.projectId, 'view')
     if (!access.ok) return access.response
+    const scrub = await logScrubberFor(deployment.projectId, isAdmin(decoded.role))
 
     // The site's real domain only; null when none is connected.
     const url = publicUrlOrNull(deployment.deployUrl) || siteUrl(deployment.project)
@@ -73,7 +76,7 @@ export async function GET(
       status: deployment.status,
       dbStatus: deployment.status,
       url,
-      logs: deployment.buildLog || 'No build logs available',
+      logs: scrub(deployment.buildLog) || 'No build logs available',
       duration: deployment.duration,
       updatedAt: deployment.updatedAt.toISOString(),
       createdAt: deployment.createdAt.toISOString(),

@@ -82,8 +82,9 @@ export async function GET(
           },
         })
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Export failed'
-        return NextResponse.json({ error: msg }, { status: 400 })
+        // Only customer-safe messages (PathError/FileOperationError); SSH or
+        // host errors (server IP, host paths) are logged, not returned.
+        return fileError(err, 'File export error:')
       }
     }
 
@@ -106,7 +107,9 @@ export async function GET(
     // Normalize the directory type to what the UI expects ('directory'), and
     // never let the browser cache a listing (it would show a stale/empty view
     // after files change).
-    const normalized = files.map((f) => ({
+    // absolutePath (the folder on the server, e.g. /opt/...) stays server-side:
+    // the file manager works with paths relative to the website root.
+    const normalized = files.map(({ absolutePath: _abs, ...f }) => ({
       ...f,
       type: f.type === 'dir' ? 'directory' : f.type,
     }))
@@ -174,8 +177,7 @@ export async function POST(
           const result = await importArchive(projectId, pathField || '.', buf, file.name)
           return NextResponse.json(result, { status: 201 })
         } catch (err) {
-          const msg = err instanceof Error ? err.message : 'Import failed'
-          return NextResponse.json({ error: msg }, { status: 400 })
+          return fileError(err, 'File import error:')
         }
       }
 

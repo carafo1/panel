@@ -26,7 +26,6 @@ async function resolveOwnedMonitor(
           id: string
           name: string
           userId: string
-          subdomain: string
           customDomain: string | null
         }
       }
@@ -58,7 +57,7 @@ async function resolveOwnedMonitor(
   const monitor = await db.uptimeMonitor.findUnique({
     where: { id: monitorId },
     include: {
-      project: { select: { id: true, name: true, userId: true, subdomain: true, customDomain: true } },
+      project: { select: { id: true, name: true, userId: true, customDomain: true } },
     },
   })
 
@@ -221,7 +220,7 @@ export async function PATCH(
       where: { id },
       include: {
         project: {
-          select: { id: true, name: true, subdomain: true, customDomain: true },
+          select: { id: true, name: true, customDomain: true },
         },
       },
     })

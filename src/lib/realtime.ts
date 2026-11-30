@@ -17,6 +17,8 @@
  *   room  `project:<id>`     event `deployment:status` data { deploymentId, projectId, status, url? }
  */
 
+import { scrubInternals, type InternalNames } from '@/lib/customer-text'
+
 const REALTIME_INTERNAL_URL =
   process.env.REALTIME_INTERNAL_URL || 'http://localhost:3004'
 
@@ -44,11 +46,15 @@ export async function broadcastToRoom(room: string, event: string, data: unknown
   await broadcast(room, event, data)
 }
 
-/** Stream one real log line to everyone watching this deployment. */
-export function broadcastDeploymentLog(deploymentId: string, line: string): void {
+/**
+ * Stream one real log line to everyone watching this deployment. The room is
+ * open to the customer, so the line is scrubbed of internal names (container,
+ * host folder, slug); the stored build log keeps the raw text for admins.
+ */
+export function broadcastDeploymentLog(deploymentId: string, line: string, names?: InternalNames): void {
   void broadcast(`deployment:${deploymentId}`, 'deployment:log', {
     deploymentId,
-    line,
+    line: scrubInternals(line, names),
     timestamp: new Date().toISOString(),
   })
 }
@@ -72,10 +78,10 @@ export function broadcastDeploymentStatus(
  * can see what is happening, so the log is pushed live rather than polled —
  * a 30-second poll on a stage that takes 30 seconds shows nothing at all.
  */
-export function broadcastMigrationLog(migrationId: string, line: string): void {
+export function broadcastMigrationLog(migrationId: string, line: string, names?: InternalNames): void {
   void broadcast(`migration:${migrationId}`, 'migration:log', {
     migrationId,
-    line,
+    line: scrubInternals(line, names),
     timestamp: new Date().toISOString(),
   })
 }

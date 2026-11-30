@@ -3,6 +3,7 @@ import { authenticateRequest } from '@/lib/auth'
 import { requireProjectAccess } from '@/lib/project-access'
 import { logAudit } from '@/lib/audit'
 import { withRateLimit } from '@/lib/rate-limit'
+import { isAdmin } from '@/lib/security'
 import { parseSiteMailAction } from '@/lib/site-mail-config'
 import {
   getSiteMailStatus,
@@ -17,9 +18,15 @@ import { applySiteMailConfig, runSiteMailTestInContainer } from '@/lib/vps/deplo
 /**
  * Outgoing email for a WordPress / PHP website (its own Mailcow mailbox).
  *
- * GET  /api/hosting/[id]/mail                 status (never the password)
+ * GET  /api/hosting/[id]/mail                 status (never the password, and never the
+ *                                             internal site-…@<platform> login except
+ *                                             to admins, under `admin`)
  * POST /api/hosting/[id]/mail  { action }
  *        enable   { fromAddress?: string|null, fromName?: string|null }
+ *                 fromAddress must be on one of status.fromDomains (else 422);
+ *                 null or absent with none saved = the default sender
+ *                 (noreply@<site domain>). With no mail domain: 409
+ *                 { code: 'NEEDS_MAIL_DOMAIN' }.
  *        disable
  *        rotate   new random mailbox password, pushed to the site
  *        test     send a test email to the project owner's account address
@@ -30,7 +37,7 @@ import { applySiteMailConfig, runSiteMailTestInContainer } from '@/lib/vps/deplo
 function failure(error: unknown) {
   if (error instanceof SiteMailError) {
     const headers: Record<string, string> = error.status === 429 ? { 'Retry-After': '60' } : {}
-    return NextResponse.json({ error: error.message }, { status: error.status, headers })
+    return NextResponse.json(error.code ? { error: error.message, code: error.code } : { error: error.message }, { status: error.status, headers })
   }
   console.error('[site-mail] failed:', error instanceof Error ? error.message : error)
   return NextResponse.json({ error: 'Outgoing mail operation failed' }, { status: 500 })
@@ -43,7 +50,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   const access = await requireProjectAccess(auth, id, 'configure')
   if (!access.ok) return access.response
   try {
-    return NextResponse.json(await getSiteMailStatus(id), { headers: { 'Cache-Control': 'no-store' } })
+    return NextResponse.json(await getSiteMailStatus(id, { admin: isAdmin(auth.role) }), { headers: { 'Cache-Control': 'no-store' } })
   } catch (error) {
     return failure(error)
   }
@@ -80,7 +87,7 @@ async function postHandler(request: Request, { params }: { params: Promise<{ id:
         userId: auth.userId, action: 'project.mail.test', resource: 'project', resourceId: id, req: request,
         status: result.ok ? 'success' : 'failure', metadata: { via: result.via },
       })
-      return NextResponse.json({ test: result, status: await getSiteMailStatus(id) })
+      return NextResponse.json({ test: result, status: await getSiteMailStatus(id, { admin: isAdmin(auth.role) }) })
     }
 
     if (input.action === 'enable') {
@@ -96,7 +103,7 @@ async function postHandler(request: Request, { params }: { params: Promise<{ id:
       status: 'success',
       metadata: input.action === 'enable' && input.fromAddress !== undefined ? { fromAddress: input.fromAddress } : undefined,
     })
-    return NextResponse.json({ apply, status: await getSiteMailStatus(id) })
+    return NextResponse.json({ apply, status: await getSiteMailStatus(id, { admin: isAdmin(auth.role) }) })
   } catch (error) {
     return failure(error)
   }

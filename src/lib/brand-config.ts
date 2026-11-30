@@ -48,3 +48,15 @@ export const ADMIN_EMAIL = process.env.ADMIN_EMAIL || `admin@${BRAND_DOMAIN}`
 // From name/email for outgoing email
 export const FROM_EMAIL = process.env.SMTP_FROM_EMAIL || NO_REPLY_EMAIL
 export const FROM_NAME = process.env.SMTP_FROM_NAME || 'Apsamo Technology'
+
+/**
+ * Base URL of the customer panel, for links in emails and shareable links.
+ * A missing APP_URL in production used to send customers
+ * `http://localhost:3000/...` links that open nothing; production now falls
+ * back to the panel host instead. Development keeps localhost.
+ */
+export function panelBaseUrl(): string {
+  const configured = process.env.NEXT_PUBLIC_APP_URL || process.env.APP_URL
+  if (configured) return configured.replace(/\/+$/, '')
+  return process.env.NODE_ENV === 'production' ? `https://panel.${BRAND_DOMAIN}` : 'http://localhost:3000'
+}

@@ -82,7 +82,6 @@ export interface MigrationView {
   id: string
   projectId: string
   projectName: string
-  projectSlug: string
   sourceType: string
   sourceMode: string
   sourceRef: string | null

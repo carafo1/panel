@@ -36,10 +36,8 @@ export async function GET(
           select: {
             id: true,
             name: true,
-            slug: true,
             status: true,
             framework: true,
-            subdomain: true,
             customDomain: true,
             createdAt: true,
           },

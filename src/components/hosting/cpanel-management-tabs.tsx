@@ -1278,7 +1278,7 @@ export function FtpTab({ projectId }: { projectId: string }) {
               />
               {username.trim() && (
                 <p className="text-xs text-muted-foreground">
-                  Full username: <span className="font-mono text-indigo-700 dark:text-indigo-400">{username.trim()}_&lt;slug&gt;</span>
+                  Your login will be <span className="font-mono text-indigo-700 dark:text-indigo-400">{username.trim()}_</span> followed by a short code for this website. The full login is shown once the account is created.
                 </p>
               )}
             </div>

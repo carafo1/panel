@@ -236,7 +236,7 @@ export async function runMigration(
     bucket.push(stamped)
     stageLogs.set(currentStage, bucket)
     runOpts.onLog?.(stamped)
-    broadcastMigrationLog(migrationId, stamped)
+    broadcastMigrationLog(migrationId, stamped, project)
   }
 
   const ctx: StageContext = {
@@ -942,12 +942,20 @@ const stageCreateDatabase: StageFn = async (ctx) => {
   // already has. We must be able to undo that by emptying it, since dropping
   // a database we did not create would destroy data outside this import.
   if (ctx.opts.reuseDatabase && project.databaseName && project.databasePassword) {
+    // Every value must be real: 'db' / 'wp' / an undecryptable password were
+    // written into the imported wp-config.php and took the site down.
+    const password = safeDecrypt(project.databasePassword)
+    if (!project.databaseHost || !project.databaseUser || !password) {
+      throw new Error(
+        "This website's database details are incomplete, so the import cannot reuse it. Import into a new database instead, or contact support."
+      )
+    }
     ctx.dbConfig = {
-      host: project.databaseHost || 'db',
+      host: project.databaseHost,
       port: project.databasePort ?? 3306,
       name: project.databaseName,
-      user: project.databaseUser || 'wp',
-      password: safeDecrypt(project.databasePassword),
+      user: project.databaseUser,
+      password,
       tablePrefix: prefix,
       container: project.databaseHost,
     }
@@ -1717,7 +1725,7 @@ export async function rollbackMigration(
   const project = migration.project
   const log = (l: string) => {
     opts.onLog?.(l)
-    broadcastMigrationLog(migrationId, l)
+    broadcastMigrationLog(migrationId, l, project)
   }
 
   const demo = isServerInDemoMode(project.server)
@@ -1944,12 +1952,15 @@ function buildDbConfigFromProject(
   } catch {
     /* default prefix is fine */
   }
+  // Incomplete details give no config rather than placeholder values.
+  const password = safeDecrypt(project.databasePassword)
+  if (!project.databaseHost || !project.databaseUser || !password) return null
   return {
-    host: project.databaseHost || 'db',
+    host: project.databaseHost,
     port: project.databasePort ?? 3306,
     name: project.databaseName,
-    user: project.databaseUser || 'wp',
-    password: safeDecrypt(project.databasePassword),
+    user: project.databaseUser,
+    password,
     tablePrefix: prefix,
     container: project.databaseHost,
   }
