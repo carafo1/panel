@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en" dir="ltr" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -8,308 +8,554 @@
 <title>Apsamo Mail — Sign in</title>
 <link rel="icon" href="/apsamo-login/logo-light.png">
 <!--
-  Apsamo Mail sign-in page, served by Caddy in front of Mailcow at GET /.
-  Design: "Apsamo Mail — Login Preview". The form posts Mailcow's own login
-  fields (login_user / pass_user) to "/", which Caddy passes to Mailcow, so
-  no Mailcow file is modified and Mailcow updates cannot remove this page.
-  Installed by deploy/scripts/setup-email.sh into /srv/apsamo-mail-login.
+  Apsamo Mail sign-in page, served by Caddy in front of Mailcow at GET /,
+  /admin/ and /domainadmin/ (the same page at all three). One form for every
+  account type: it posts Mailcow's own login fields (login_user / pass_user)
+  to Mailcow's login for each role, so no Mailcow file is modified and Mailcow
+  updates cannot remove this page. Mailcow's own pages stay reachable at
+  /?classic=1, /admin/?classic=1 and /domainadmin/?classic=1 (passkeys,
+  two-factor). Installed by deploy/scripts/setup-email.sh into
+  /srv/apsamo-mail-login (assets are served under /apsamo-login/).
+
+  Browser storage (all optional; the page works without it):
+    apsamo_prev_theme           light | dark
+    apsamo_mail_lang            en | ar
+    apsamo_mail_remember        the remembered email / username (never a password)
+  The panel's apsamo_locale cookie is read as a language hint when present.
 -->
 <script>
-  // Apply the saved theme before first paint (no flash of the wrong theme).
+  // Theme and language before first paint (no flash of the wrong theme or direction).
   (function () {
-    var t = null;
+    var d = document.documentElement, t = null, l = null;
     try { t = localStorage.getItem('apsamo_prev_theme'); } catch (e) {}
     if (t !== 'light' && t !== 'dark') {
-      t = (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
+      t = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
     }
-    document.documentElement.setAttribute('data-theme', t);
+    d.setAttribute('data-theme', t);
+    try { l = localStorage.getItem('apsamo_mail_lang'); } catch (e) {}
+    if (l !== 'en' && l !== 'ar') {
+      var m = /(?:^|;\s*)apsamo_locale=(en|ar)(?:;|$)/.exec(document.cookie || '');
+      l = m ? m[1] : null;
+    }
+    if (!l) {
+      var langs = navigator.languages || [navigator.language || 'en'];
+      l = 'en';
+      for (var i = 0; i < langs.length; i++) {
+        var p = String(langs[i]).toLowerCase().split('-')[0];
+        if (p === 'en' || p === 'ar') { l = p; break; }
+      }
+    }
+    d.setAttribute('lang', l);
+    d.setAttribute('dir', l === 'ar' ? 'rtl' : 'ltr');
   })();
 </script>
 <style>
-:root[data-theme='dark']{
-  --primary:#1E1A47;--secondary:#706FD3;--accent:#8888FF;
-  --bg:#0B1020;--surface:#171B2F;--card:rgba(23,27,47,.80);
-  --text:#fff;--text2:#B8BED6;--border:rgba(255,255,255,.08);
-  --input:rgba(255,255,255,.045);--input-bd:rgba(255,255,255,.12);--ph:#6b7490;--muted:#8b93b5;--menu:#171B2F;
-  --err-bg:rgba(239,68,68,.12);--err-bd:rgba(239,68,68,.35);--err:#fca5a5;
-  --logo-l:none;--logo-d:inline-block;
+/* ── Tokens ─────────────────────────────────────────────────────────── */
+:root{
+  --brand-ink:#1E1A47;--brand:#706FD3;--brand-hi:#8888FF;
+  --btn:linear-gradient(180deg,#6A67D6 0%,#4A43B5 100%);
+  --btn-shadow:0 10px 24px rgba(74,67,181,.30);
+  --tile:linear-gradient(140deg,#8C87F7 0%,#625AE0 50%,#433AAE 100%);
+  --r-sm:12px;--r-md:14px;--r-lg:18px;--r-xl:24px;
+  --font:'Inter','Segoe UI',system-ui,-apple-system,'Helvetica Neue',Arial,sans-serif;
+  --font-ar:'Segoe UI','Noto Sans Arabic','Geeza Pro',Tahoma,system-ui,sans-serif;
 }
 :root[data-theme='light']{
-  --primary:#1E1A47;--secondary:#706FD3;--accent:#8888FF;
-  --bg:#F5F7FC;--surface:#fff;--card:rgba(255,255,255,.82);
-  --text:#1B1F33;--text2:#5C647A;--border:rgba(0,0,0,.08);
-  --input:rgba(12,18,45,.03);--input-bd:rgba(12,18,45,.13);--ph:#9aa1b5;--muted:#7a8296;--menu:#fff;
-  --err-bg:#fef2f2;--err-bd:#fecaca;--err:#b91c1c;
+  --bg:#F5F4FF;--card:#fff;--card-bd:#E7E5F6;
+  --card-shadow:0 1px 2px rgba(30,26,71,.04),0 24px 60px rgba(46,38,120,.10);
+  --text:#17153A;--text2:#535A72;--muted:#5C6378;
+  --heading-2:#4A43B5;
+  --feat:#fff;--feat-bd:#E9E7F7;--feat-shadow:0 1px 2px rgba(30,26,71,.04),0 8px 24px rgba(46,38,120,.06);
+  --input:#FBFBFE;--input-bd:#D9D7EB;--input-bd-hover:#BDB9E0;--ph:#767D93;
+  --ctl:#fff;--ctl-bd:#E2E0F2;--menu:#fff;--menu-hover:#F1F0FC;
+  --focus:#5B57D6;--focus-ring:rgba(91,87,214,.22);
+  --divider:#E7E5F3;
+  --grid-line:rgba(74,67,181,.07);
+  --glow-1:rgba(136,136,255,.30);--glow-2:rgba(178,160,255,.28);--glow-3:rgba(200,210,250,.55);
+  --err-bg:#FEF2F2;--err-bd:#FECACA;--err:#B91C1C;--err-field:#DC2626;
   --logo-l:inline-block;--logo-d:none;
 }
+:root[data-theme='dark']{
+  --bg:#0B1020;--card:rgba(23,27,47,.82);--card-bd:rgba(255,255,255,.08);
+  --card-shadow:0 30px 80px rgba(8,10,25,.45),0 1px 0 rgba(255,255,255,.05) inset;
+  --text:#fff;--text2:#B8BED6;--muted:#9AA2C2;
+  --heading-2:#B8BED6;
+  --feat:rgba(255,255,255,.045);--feat-bd:rgba(255,255,255,.08);--feat-shadow:none;
+  --input:rgba(255,255,255,.045);--input-bd:rgba(255,255,255,.14);--input-bd-hover:rgba(255,255,255,.24);--ph:#7F88A8;
+  --ctl:rgba(255,255,255,.045);--ctl-bd:rgba(255,255,255,.10);--menu:#1A1F36;--menu-hover:rgba(255,255,255,.07);
+  --focus:#8888FF;--focus-ring:rgba(136,136,255,.22);
+  --divider:rgba(255,255,255,.08);
+  --grid-line:rgba(255,255,255,.045);
+  --glow-1:rgba(112,111,211,.30);--glow-2:rgba(136,136,255,.22);--glow-3:rgba(30,26,71,.55);
+  --err-bg:rgba(239,68,68,.12);--err-bd:rgba(239,68,68,.40);--err:#FCA5A5;--err-field:#F87171;
+  --logo-l:none;--logo-d:inline-block;
+}
+
+/* ── Base ───────────────────────────────────────────────────────────── */
 *{box-sizing:border-box;margin:0;padding:0;}
 html,body{background:var(--bg);}
-body{transition:background-color .25s ease;}
-.wrap{position:relative;min-height:100vh;overflow:hidden;background:var(--bg);color:var(--text);
-  font-family:'Inter','Segoe UI',system-ui,-apple-system,Arial,sans-serif;-webkit-font-smoothing:antialiased;transition:background-color .25s,color .25s;}
-.wrap a{text-decoration:none;}
+body{color:var(--text);font-family:var(--font);-webkit-font-smoothing:antialiased;transition:background-color .25s ease,color .25s ease;}
+:lang(ar) body,:lang(ar) input,:lang(ar) button{font-family:var(--font-ar);}
+:lang(ar) *{letter-spacing:0!important;}
+a{color:inherit;text-decoration:none;}
+svg.i{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;}
 .lg-l{display:var(--logo-l);}.lg-d{display:var(--logo-d);}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px;}
+
+/* ── Background: faint grid + soft glow ─────────────────────────────── */
 .bg{position:fixed;inset:0;overflow:hidden;z-index:0;pointer-events:none;}
-.bg::before{content:"";position:absolute;inset:-20%;filter:blur(10px);animation:bgshift 18s ease-in-out infinite alternate;
-  background:radial-gradient(40% 40% at 18% 28%,rgba(112,111,211,.30),transparent 60%),radial-gradient(35% 35% at 82% 20%,rgba(136,136,255,.22),transparent 60%),radial-gradient(45% 45% at 70% 85%,rgba(30,26,71,.55),transparent 60%);}
-:root[data-theme='light'] .bg::before{background:radial-gradient(45% 45% at 16% 22%,rgba(112,111,211,.16),transparent 62%),radial-gradient(40% 40% at 84% 18%,rgba(136,136,255,.14),transparent 62%),radial-gradient(50% 50% at 72% 88%,rgba(180,196,240,.55),transparent 62%);}
-.grid{position:absolute;inset:0;background-size:46px 46px;-webkit-mask-image:radial-gradient(circle at 50% 40%,#000 30%,transparent 78%);mask-image:radial-gradient(circle at 50% 40%,#000 30%,transparent 78%);
-  background-image:linear-gradient(rgba(255,255,255,.045) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.045) 1px,transparent 1px);}
-:root[data-theme='light'] .grid{background-image:linear-gradient(rgba(30,26,71,.06) 1px,transparent 1px),linear-gradient(90deg,rgba(30,26,71,.06) 1px,transparent 1px);}
-.shape{position:absolute;border-radius:50%;filter:blur(48px);opacity:.55;}
-:root[data-theme='light'] .shape{opacity:.4;}
-.shape.s1{width:340px;height:340px;left:-80px;top:12%;background:radial-gradient(circle,#706FD3,transparent 70%);animation:flt 14s ease-in-out infinite;}
-.shape.s2{width:280px;height:280px;right:6%;top:6%;background:radial-gradient(circle,#8888FF,transparent 70%);animation:flt 17s ease-in-out infinite reverse;}
-.shape.s3{width:420px;height:420px;right:18%;bottom:-140px;background:radial-gradient(circle,#1E1A47,transparent 70%);animation:flt 20s ease-in-out infinite;}
-:root[data-theme='light'] .shape.s3{background:radial-gradient(circle,#c9d2f5,transparent 70%);}
-.split{position:relative;z-index:1;display:flex;min-height:100vh;}
-.hero{flex:1.05;display:flex;align-items:center;padding:64px 60px;background:linear-gradient(155deg,rgba(30,26,71,.72) 0%,rgba(11,16,32,.18) 55%,transparent 100%);}
-:root[data-theme='light'] .hero{background:linear-gradient(155deg,rgba(112,111,211,.14) 0%,rgba(245,247,252,.2) 55%,transparent 100%);}
-.hero-in{max-width:520px;animation:fade .7s ease both;}
-.hero-logo{height:46px;width:auto;margin-bottom:38px;}
-.hero-t{font-size:clamp(32px,3.2vw,50px);line-height:1.06;font-weight:800;margin:0 0 18px;letter-spacing:-.02em;text-wrap:balance;color:var(--text);}
+.bg::before{content:"";position:absolute;inset:-20%;animation:bgshift 18s ease-in-out infinite alternate;
+  background:radial-gradient(40% 40% at 18% 28%,var(--glow-1),transparent 60%),radial-gradient(35% 35% at 82% 20%,var(--glow-2),transparent 60%),radial-gradient(45% 45% at 70% 85%,var(--glow-3),transparent 60%);}
+.grid{position:absolute;inset:0;background-size:44px 44px;
+  background-image:linear-gradient(var(--grid-line) 1px,transparent 1px),linear-gradient(90deg,var(--grid-line) 1px,transparent 1px);
+  -webkit-mask-image:radial-gradient(circle at 50% 40%,#000 30%,transparent 80%);mask-image:radial-gradient(circle at 50% 40%,#000 30%,transparent 80%);}
+
+/* ── Layout ─────────────────────────────────────────────────────────── */
+.split{position:relative;z-index:1;display:flex;min-height:100vh;min-height:100dvh;}
+.hero{flex:1.05;display:flex;align-items:center;justify-content:center;padding:64px 56px;}
+.hero-in{width:100%;max-width:540px;animation:fade .6s ease both;}
+.hero-logo{height:44px;width:auto;margin-bottom:40px;}
+.hero-t{font-size:clamp(36px,3.6vw,54px);line-height:1.08;font-weight:800;letter-spacing:-.025em;margin:0 0 20px;color:var(--text);}
+.hero-t span{display:block;}
+.hero-t .l2{color:var(--heading-2);}
 :root[data-theme='dark'] .hero-t{background:linear-gradient(90deg,#fff,#B8BED6);-webkit-background-clip:text;background-clip:text;color:transparent;}
-.hero-d{font-size:17px;line-height:1.6;color:var(--text2);margin:0 0 38px;max-width:470px;}
-.feats{display:flex;flex-direction:column;gap:14px;}
-.feat{display:flex;align-items:flex-start;gap:16px;padding:16px 18px;border-radius:16px;background:var(--input);border:1px solid var(--border);transition:transform .25s,border-color .25s,background .25s;animation:up .6s ease both;}
-.feat:nth-child(2){animation-delay:.08s;}.feat:nth-child(3){animation-delay:.16s;}
-.feat:hover{transform:translateY(-3px);border-color:rgba(136,136,255,.45);}
-.feat .ic{flex:0 0 44px;height:44px;display:grid;place-items:center;font-size:20px;border-radius:12px;background:linear-gradient(140deg,rgba(112,111,211,.95),rgba(30,26,71,.95));box-shadow:0 6px 18px rgba(112,111,211,.35);color:#fff;}
-.feat h2{margin:0;font-size:15px;font-weight:700;color:var(--text);}
-.feat p{margin:3px 0 0;font-size:13px;line-height:1.5;color:var(--text2);}
+:root[data-theme='dark'] .hero-t .l2{color:transparent;}
+.hero-d{font-size:17px;line-height:1.6;color:var(--text2);margin:0 0 36px;max-width:480px;}
+.feats{list-style:none;display:flex;flex-direction:column;gap:14px;}
+.feat{display:flex;align-items:center;gap:16px;padding:16px 20px;border-radius:var(--r-lg);background:var(--feat);border:1px solid var(--feat-bd);box-shadow:var(--feat-shadow);animation:up .5s ease both;}
+.feat:nth-child(2){animation-delay:.06s;}.feat:nth-child(3){animation-delay:.12s;}
+.tile{flex:none;width:48px;height:48px;border-radius:var(--r-sm);display:grid;place-items:center;background:var(--tile);color:#fff;box-shadow:0 6px 16px rgba(74,67,181,.28);}
+.tile svg.i{width:22px;height:22px;}
+.feat h3{font-size:15.5px;font-weight:700;line-height:1.35;color:var(--text);}
+.feat p{margin-top:2px;font-size:13.5px;line-height:1.5;color:var(--text2);}
+
 .fw{flex:1;display:flex;align-items:center;justify-content:center;padding:40px 24px;}
-.card{width:100%;max-width:440px;background:var(--card);border:1px solid var(--border);border-radius:24px;padding:38px 36px;backdrop-filter:blur(22px) saturate(140%);-webkit-backdrop-filter:blur(22px) saturate(140%);
-  box-shadow:0 30px 80px rgba(8,10,25,.45),0 1px 0 rgba(255,255,255,.05) inset;animation:up .55s cubic-bezier(.2,.7,.2,1) both;transition:background-color .25s,border-color .25s;}
-.ctop{display:flex;align-items:center;margin-bottom:24px;}
+.card{width:100%;max-width:452px;background:var(--card);border:1px solid var(--card-bd);border-radius:var(--r-xl);padding:36px 36px 28px;box-shadow:var(--card-shadow);animation:up .5s cubic-bezier(.2,.7,.2,1) both;transition:background-color .25s,border-color .25s;}
+:root[data-theme='dark'] .card{backdrop-filter:blur(22px) saturate(140%);-webkit-backdrop-filter:blur(22px) saturate(140%);}
+
+/* Card header: logo + controls */
+.ctop{display:flex;align-items:center;gap:12px;margin-bottom:28px;}
 .clogo{height:30px;width:auto;}
-.ctrls{margin-left:auto;display:flex;align-items:center;gap:8px;}
-.ibtn{width:36px;height:36px;border-radius:10px;border:1px solid var(--border);background:var(--input);color:var(--text2);display:grid;place-items:center;cursor:pointer;font-size:15px;transition:border-color .2s,color .2s;padding:0;}
-.ibtn:hover{color:var(--text);border-color:rgba(136,136,255,.5);}
-:root[data-theme='dark'] .tgl .moon{display:none;}:root[data-theme='light'] .tgl .sun{display:none;}
-.h2{font-size:26px;font-weight:800;margin:0 0 4px;letter-spacing:-.01em;color:var(--text);}
-.sub{font-size:14px;color:var(--text2);margin:0 0 26px;}
+.ctrls{margin-inline-start:auto;display:flex;align-items:center;gap:8px;}
+.ibtn{width:44px;height:44px;border-radius:var(--r-sm);border:1px solid var(--ctl-bd);background:var(--ctl);color:var(--text2);display:grid;place-items:center;cursor:pointer;padding:0;font:inherit;transition:border-color .2s,color .2s,background-color .2s;}
+.ibtn:hover{color:var(--text);border-color:var(--input-bd-hover);}
+.ibtn[aria-expanded='true']{color:var(--text);border-color:var(--focus);}
+:root[data-theme='dark'] .tgl .moon,:root[data-theme='light'] .tgl .sun{display:none;}
+
+/* Language menu */
+.lang{position:relative;}
+.menu{position:absolute;top:calc(100% + 8px);inset-inline-end:0;z-index:5;min-width:168px;list-style:none;padding:6px;border-radius:var(--r-md);background:var(--menu);border:1px solid var(--card-bd);box-shadow:0 16px 40px rgba(20,16,60,.18);}
+.menu[hidden]{display:none;}
+.menu button{display:flex;align-items:center;gap:10px;width:100%;min-height:44px;padding:0 12px;border:0;border-radius:10px;background:none;color:var(--text);font:inherit;font-size:14.5px;cursor:pointer;text-align:start;}
+.menu button:hover,.menu button:focus-visible{background:var(--menu-hover);}
+.menu button:focus-visible{outline-offset:-2px;}
+.menu .ck{margin-inline-start:auto;width:18px;height:18px;color:var(--focus);visibility:hidden;}
+.menu button[aria-checked='true'] .ck{visibility:visible;}
+.menu button[aria-checked='true']{font-weight:600;}
+
+/* Headings */
+.ttl{font-size:28px;font-weight:800;line-height:1.2;letter-spacing:-.015em;color:var(--text);margin-bottom:6px;}
+.sub{font-size:15px;line-height:1.5;color:var(--text2);margin-bottom:26px;}
+
+/* Form */
 .form{display:flex;flex-direction:column;}
-.lab{font-size:13px;font-weight:600;color:var(--text2);margin:0 0 8px;}
+.lab{display:block;font-size:13.5px;font-weight:600;color:var(--text);margin-bottom:8px;}
 .field{position:relative;display:flex;align-items:center;margin-bottom:18px;}
-.field .ic{position:absolute;left:15px;color:var(--muted);font-size:14px;pointer-events:none;}
-.field input{width:100%;height:50px;padding:0 46px 0 40px;border-radius:13px;background:var(--input);border:1px solid var(--input-bd);color:var(--text);font-size:15px;font-family:inherit;transition:border-color .2s,box-shadow .2s;outline:none;}
-.field input::placeholder{color:var(--ph);}
-.field input:focus{border-color:var(--accent);box-shadow:0 0 0 4px rgba(136,136,255,.16);}
-.field input[aria-invalid="true"]{border-color:var(--err-bd);}
-.eye{position:absolute;right:8px;top:50%;transform:translateY(-50%);background:none;border:0;color:var(--muted);width:34px;height:34px;border-radius:9px;cursor:pointer;display:grid;place-items:center;font-size:15px;}
+.field .fi{position:absolute;inset-inline-start:15px;color:var(--muted);pointer-events:none;}
+.field input{width:100%;height:52px;padding-inline:46px 16px;border-radius:var(--r-md);background:var(--input);border:1px solid var(--input-bd);color:var(--text);font:inherit;font-size:15.5px;outline:none;transition:border-color .2s,box-shadow .2s,background-color .2s;}
+.field.has-eye input{padding-inline-end:54px;}
+.field input:hover{border-color:var(--input-bd-hover);}
+.field input::placeholder{color:var(--ph);opacity:1;}
+.field input:focus{border-color:var(--focus);box-shadow:0 0 0 4px var(--focus-ring);}
+.field input[aria-invalid='true']{border-color:var(--err-field);}
+.field input[aria-invalid='true']:focus{box-shadow:0 0 0 4px rgba(220,38,38,.18);}
+#em{unicode-bidi:plaintext;}
+.eye{position:absolute;inset-inline-end:4px;top:50%;transform:translateY(-50%);width:44px;height:44px;border:0;border-radius:10px;background:none;color:var(--muted);display:grid;place-items:center;cursor:pointer;padding:0;}
 .eye:hover{color:var(--text);}
-.eye:focus-visible,.ibtn:focus-visible,.btn:focus-visible,.alt:focus-visible,.help:focus-visible,.foot a:focus-visible{outline:2px solid var(--accent);outline-offset:2px;}
-.row{display:flex;align-items:center;justify-content:flex-end;gap:12px;margin:-2px 0 20px;}
-.help{font-size:13px;color:var(--muted);}.help:hover{color:var(--accent);}
-.err{display:none;margin:0 0 16px;padding:11px 14px;border-radius:12px;background:var(--err-bg);border:1px solid var(--err-bd);color:var(--err);font-size:13.5px;line-height:1.45;}
+.eye .off{display:none;}.eye[aria-pressed='true'] .on{display:none;}.eye[aria-pressed='true'] .off{display:block;}
+
+.row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:-6px 0 18px;}
+.chk{display:inline-flex;align-items:center;gap:10px;min-height:44px;font-size:14px;color:var(--text2);cursor:pointer;user-select:none;}
+.chk input{width:18px;height:18px;margin:0;accent-color:#5B57D6;cursor:pointer;}
+.help{display:inline-flex;align-items:center;min-height:44px;font-size:14px;font-weight:600;color:var(--heading-2);}
+:root[data-theme='dark'] .help{color:#A9A9FF;}
+.help:hover{text-decoration:underline;text-underline-offset:3px;}
+
+.err{display:none;margin:0 0 16px;padding:11px 14px;border-radius:var(--r-sm);background:var(--err-bg);border:1px solid var(--err-bd);color:var(--err);font-size:14px;line-height:1.45;}
 .err.show{display:block;}
-.btn{position:relative;height:50px;border:0;border-radius:13px;cursor:pointer;background:linear-gradient(180deg,var(--secondary),var(--primary));color:#fff;font-size:15.5px;font-weight:700;font-family:inherit;box-shadow:0 10px 26px rgba(112,111,211,.35);transition:transform .2s,box-shadow .2s,filter .2s,opacity .2s;}
-.btn:hover{transform:translateY(-2px);box-shadow:0 16px 40px rgba(112,111,211,.55);filter:brightness(1.06);}
-.btn[disabled]{cursor:progress;opacity:.75;transform:none;}
-.btn .spin{display:none;width:16px;height:16px;margin-right:8px;vertical-align:-3px;border:2px solid rgba(255,255,255,.45);border-top-color:#fff;border-radius:50%;animation:rot .8s linear infinite;}
+
+.btn{display:flex;align-items:center;justify-content:center;gap:8px;height:52px;border:0;border-radius:var(--r-md);cursor:pointer;background:var(--btn);color:#fff;font:inherit;font-size:16px;font-weight:700;box-shadow:var(--btn-shadow);transition:transform .2s,box-shadow .2s,filter .2s,opacity .2s;}
+.btn:hover{transform:translateY(-1px);filter:brightness(1.06);box-shadow:0 14px 32px rgba(74,67,181,.38);}
+.btn:active{transform:none;}
+.btn:focus-visible{outline-offset:3px;}
+.btn[disabled]{cursor:progress;opacity:.8;transform:none;}
+.spin{display:none;width:16px;height:16px;border:2px solid rgba(255,255,255,.45);border-top-color:#fff;border-radius:50%;animation:rot .8s linear infinite;}
 .btn[disabled] .spin{display:inline-block;}
-.div{display:flex;align-items:center;gap:14px;margin:24px 0 18px;color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.12em;}
-.div::before,.div::after{content:"";flex:1;height:1px;background:var(--border);}
-.alt{display:flex;justify-content:center;align-items:center;gap:10px;height:48px;border-radius:13px;background:var(--input);border:1px solid var(--input-bd);color:var(--text2);font-size:14.5px;font-weight:600;cursor:pointer;transition:border-color .2s,color .2s,transform .2s;}
-.alt:hover{border-color:rgba(136,136,255,.5);color:var(--text);transform:translateY(-1px);}
-.roles{margin:16px 0 0;display:flex;justify-content:center;flex-wrap:wrap;gap:4px 10px;font-size:13px;color:var(--muted);}
-.roles a{color:var(--muted);}.roles a:hover{color:var(--accent);}
-.roles a:focus-visible{outline:2px solid var(--accent);outline-offset:2px;}
-.foot{margin-top:26px;padding-top:18px;border-top:1px solid var(--border);display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;justify-content:space-between;font-size:12.5px;color:var(--muted);}
-.foot a{color:var(--muted);}.foot a:hover{color:var(--accent);}
-.foot .lks{display:flex;gap:14px;}
-.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;}
+
+.foot{margin-top:28px;padding-top:12px;border-top:1px solid var(--divider);display:flex;flex-wrap:wrap;gap:0 14px;align-items:center;justify-content:space-between;font-size:13px;color:var(--muted);}
+.foot .lks{display:flex;align-items:center;gap:6px;}
+.foot .lks a{display:inline-flex;align-items:center;min-height:44px;padding:0 2px;color:var(--muted);}
+.foot .lks a:hover{color:var(--text);text-decoration:underline;text-underline-offset:3px;}
+
+/* ── Motion ─────────────────────────────────────────────────────────── */
 @keyframes bgshift{0%{transform:translate3d(0,0,0) scale(1);}100%{transform:translate3d(2%,-2%,0) scale(1.08);}}
-@keyframes flt{0%,100%{transform:translate(0,0);}50%{transform:translate(24px,-30px);}}
 @keyframes fade{from{opacity:0;transform:translateY(6px);}to{opacity:1;transform:none;}}
-@keyframes up{from{opacity:0;transform:translateY(22px);}to{opacity:1;transform:none;}}
+@keyframes up{from{opacity:0;transform:translateY(16px);}to{opacity:1;transform:none;}}
 @keyframes rot{to{transform:rotate(360deg);}}
-@media (prefers-reduced-motion:reduce){*{animation:none!important;}}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation:none!important;transition:none!important;}
+  .btn:hover{transform:none;}
+}
+
+/* ── Responsive ─────────────────────────────────────────────────────── */
+@media (max-width:1100px) and (min-width:901px){
+  .hero{padding:56px 36px;}
+  .card{padding:32px 28px 24px;}
+}
 @media (max-width:900px){
-  .split{flex-direction:column;}.hero{flex:none;padding:52px 26px 6px;background:none;text-align:center;}
-  .hero-in{max-width:100%;margin:0 auto;}.hero-d,.feats{display:none;}.hero-t{font-size:28px;}
-  .fw{padding:20px 16px 48px;align-items:flex-start;}.card{padding:30px 22px;}.shape.s3{display:none;}
+  .split{flex-direction:column;}
+  .hero{flex:none;padding:40px 20px 4px;text-align:center;}
+  .hero-in{max-width:520px;margin:0 auto;}
+  .hero-logo,.feats{display:none;}
+  .hero-t{font-size:clamp(24px,6.2vw,32px);margin-bottom:8px;}
+  .hero-t span{display:inline;}
+  .hero-d{font-size:14.5px;margin:0 auto;max-width:420px;}
+  .fw{padding:20px 16px 40px;align-items:flex-start;}
+}
+@media (max-width:480px){
+  .hero{padding-top:28px;}
+  .card{padding:24px 20px 18px;border-radius:20px;}
+  .ctop{margin-bottom:22px;}
+  .ttl{font-size:24px;}
+  .sub{margin-bottom:22px;}
+  .foot{justify-content:center;text-align:center;}
 }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <div class="bg" aria-hidden="true"><div class="grid"></div><div class="shape s1"></div><div class="shape s2"></div><div class="shape s3"></div></div>
-  <div class="split">
-    <aside class="hero">
-      <div class="hero-in">
-        <img class="hero-logo lg-l" src="/apsamo-login/logo-light.png" alt="Apsamo" width="232" height="46"><img class="hero-logo lg-d" src="/apsamo-login/logo-dark.png" alt="Apsamo" width="232" height="46">
-        <h1 class="hero-t">Welcome to Apsamo Mail</h1>
-        <p class="hero-d">Secure business email with enterprise-grade protection, collaboration, and anywhere access.</p>
-        <div class="feats">
-          <div class="feat"><div class="ic" aria-hidden="true">✉️</div><div><h2>Professional Email</h2><p>Business email for your custom domain with reliable delivery.</p></div></div>
-          <div class="feat"><div class="ic" aria-hidden="true">🛡️</div><div><h2>Advanced Protection</h2><p>Spam filtering, TLS encryption, two-factor sign-in and passkey support.</p></div></div>
-          <div class="feat"><div class="ic" aria-hidden="true">🌍</div><div><h2>Anywhere Access</h2><p>Use Webmail, Outlook, Apple Mail, Thunderbird, or your mobile devices.</p></div></div>
-        </div>
-      </div>
-    </aside>
-    <main class="fw">
-      <div class="card">
-        <div class="ctop">
-          <img class="clogo lg-l" src="/apsamo-login/logo-light.png" alt="Apsamo" width="152" height="30"><img class="clogo lg-d" src="/apsamo-login/logo-dark.png" alt="Apsamo" width="152" height="30">
-          <div class="ctrls">
-            <button type="button" class="ibtn tgl" id="tgl" aria-label="Switch between light and dark theme"><span class="sun" aria-hidden="true">☀</span><span class="moon" aria-hidden="true">🌙</span></button>
+<!-- Icon sprite (inline so icons render the same on every system) -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m3.5 7.5 8.5 6 8.5-6"/></symbol>
+  <symbol id="i-shield-check" viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.4 7.5 9.5 4.3-1.1 7.5-4.9 7.5-9.5V6L12 3z"/><path d="m8.8 12.2 2.3 2.3 4.2-4.4"/></symbol>
+  <symbol id="i-devices" viewBox="0 0 24 24"><path d="M15 15H4.5A1.5 1.5 0 0 1 3 13.5v-8A1.5 1.5 0 0 1 4.5 4h11A1.5 1.5 0 0 1 17 5.5V8"/><path d="M7 19h6M10 15v4"/><rect x="16" y="10" width="6" height="10" rx="1.5"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="m3.5 3.5 17 17"/><path d="M10.6 5.6c.5-.1.9-.1 1.4-.1 6 0 9.5 6.5 9.5 6.5a16 16 0 0 1-2.9 3.7M6.6 6.9C4 8.6 2.5 12 2.5 12S6 18.5 12 18.5c1.9 0 3.6-.6 5-1.5"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.6A8 8 0 1 1 9.4 4a6.6 6.6 0 0 0 10.6 10.6z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6 6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+</svg>
+
+<div class="bg" aria-hidden="true"><div class="grid"></div></div>
+<div class="split">
+  <section class="hero" aria-labelledby="hero-t">
+    <div class="hero-in">
+      <img class="hero-logo lg-l" src="/apsamo-login/logo-light.png" alt="Apsamo" width="222" height="44"><img class="hero-logo lg-d" src="/apsamo-login/logo-dark.png" alt="Apsamo" width="222" height="44">
+      <h1 class="hero-t" id="hero-t"><span class="l1" data-i="heroA">Welcome to</span> <span class="l2" data-i="heroB">Apsamo Mail</span></h1>
+      <p class="hero-d" data-i="heroD">Secure business email with enterprise-grade protection, collaboration, and anywhere access.</p>
+      <ul class="feats">
+        <li class="feat"><span class="tile" aria-hidden="true"><svg class="i"><use href="#i-mail"/></svg></span><div><h3 data-i="f1t">Professional Email</h3><p data-i="f1d">Business email for your custom domain with reliable delivery.</p></div></li>
+        <li class="feat"><span class="tile" aria-hidden="true"><svg class="i"><use href="#i-shield-check"/></svg></span><div><h3 data-i="f2t">Advanced Protection</h3><p data-i="f2d">Spam filtering, TLS encryption and two-factor sign-in.</p></div></li>
+        <li class="feat"><span class="tile" aria-hidden="true"><svg class="i"><use href="#i-devices"/></svg></span><div><h3 data-i="f3t">Anywhere Access</h3><p data-i="f3d">Use Webmail, Outlook, Apple Mail, Thunderbird, or your mobile devices.</p></div></li>
+      </ul>
+    </div>
+  </section>
+  <main class="fw">
+    <div class="card">
+      <div class="ctop">
+        <img class="clogo lg-l" src="/apsamo-login/logo-light.png" alt="Apsamo" width="152" height="30"><img class="clogo lg-d" src="/apsamo-login/logo-dark.png" alt="Apsamo" width="152" height="30">
+        <div class="ctrls">
+          <button type="button" class="ibtn tgl" id="tgl" aria-label="Switch to dark theme">
+            <svg class="i moon" aria-hidden="true"><use href="#i-moon"/></svg><svg class="i sun" aria-hidden="true"><use href="#i-sun"/></svg>
+          </button>
+          <div class="lang">
+            <button type="button" class="ibtn" id="lgb" aria-haspopup="true" aria-expanded="false" aria-controls="lgm" aria-label="Language: English">
+              <svg class="i" aria-hidden="true"><use href="#i-globe"/></svg>
+            </button>
+            <ul class="menu" id="lgm" role="menu" aria-labelledby="lgb" hidden>
+              <li role="none"><button type="button" role="menuitemradio" aria-checked="false" data-l="en" lang="en" dir="ltr">English<svg class="i ck" aria-hidden="true"><use href="#i-check"/></svg></button></li>
+              <li role="none"><button type="button" role="menuitemradio" aria-checked="false" data-l="ar" lang="ar" dir="rtl">العربية<svg class="i ck" aria-hidden="true"><use href="#i-check"/></svg></button></li>
+            </ul>
           </div>
         </div>
-        <h1 class="h2" id="ttl">Sign In</h1>
-        <p class="sub" id="sub">Access your Apsamo Mail account.</p>
-        <!-- No action attribute: the form posts to the page's own address
-             (/, /admin/ or /domainadmin/), which is Mailcow's login for that
-             role. So it also works without JavaScript. -->
-        <form class="form" id="f" method="post" novalidate>
-          <div class="err" id="err" role="alert" aria-live="assertive"></div>
-          <label class="lab" for="em" id="emlab">Email address</label>
-          <div class="field"><span class="ic" aria-hidden="true" id="emic">✉</span><input id="em" name="login_user" type="email" inputmode="email" placeholder="you@apsamo.com" autocomplete="username" autocapitalize="none" spellcheck="false" required></div>
-          <label class="lab" for="pw">Password</label>
-          <div class="field"><span class="ic" aria-hidden="true">🔒</span><input id="pw" name="pass_user" type="password" placeholder="Enter your password" autocomplete="current-password" required><button type="button" class="eye" id="eye" aria-label="Show password" aria-pressed="false">👁</button></div>
-          <div class="row" id="forgotrow"><a class="help" href="/reset-password">Forgot password?</a></div>
-          <button type="submit" class="btn" id="go"><span class="spin" aria-hidden="true"></span><span id="golbl">Sign In</span></button>
-        </form>
-        <div class="div">or</div>
-        <a class="alt" id="passkey" href="/?classic=1" title="Opens the mail server's sign-in page, which supports passkeys">🛡 Use Passkey</a>
-        <p class="roles" id="roles"></p>
-        <div class="foot"><span>© <span id="yr">2026</span> Apsamo Technology</span><span class="lks"><a href="https://apsamo.com/#/privacy">Privacy</a><a href="https://apsamo.com/#/terms">Terms</a><a href="https://apsamo.com/status">Status</a></span></div>
       </div>
-    </main>
-  </div>
+      <h2 class="ttl" data-i="title">Sign In</h2>
+      <p class="sub" data-i="sub">Access your Apsamo Mail account.</p>
+      <!-- One form for mailbox users, domain administrators and administrators.
+           With JavaScript the script picks the Mailcow login(s) to try (see
+           below). Without JavaScript the form posts to the page's own address
+           (/, /admin/ or /domainadmin/), which is Mailcow's login for that role.
+           Only login_user and pass_user are sent; the Remember me box has no
+           name, so it is never submitted. -->
+      <form class="form" id="f" method="post" novalidate>
+        <div class="err" id="err" role="alert" aria-live="assertive"></div>
+        <label class="lab" for="em" data-i="emLabel">Email address</label>
+        <div class="field"><svg class="i fi" aria-hidden="true"><use href="#i-mail"/></svg><input id="em" name="login_user" type="text" inputmode="email" placeholder="you@apsamo.com" autocomplete="username" autocapitalize="none" spellcheck="false" required aria-describedby="err"></div>
+        <label class="lab" for="pw" data-i="pw">Password</label>
+        <div class="field has-eye"><svg class="i fi" aria-hidden="true"><use href="#i-lock"/></svg><input id="pw" name="pass_user" type="password" placeholder="Enter your password" data-i-ph="pwph" autocomplete="current-password" required aria-describedby="err"><button type="button" class="eye" id="eye" aria-label="Show password" aria-pressed="false"><svg class="i on" aria-hidden="true"><use href="#i-eye"/></svg><svg class="i off" aria-hidden="true"><use href="#i-eye-off"/></svg></button></div>
+        <div class="row">
+          <label class="chk" for="rm"><input type="checkbox" id="rm" aria-describedby="rmhint"><span data-i="remember">Remember me</span></label>
+          <span class="sr" id="rmhint" data-i="rememberHint">Saves your email address on this device. Your password is never saved.</span>
+          <a class="help" id="forgot" href="/reset-password" data-i="forgot">Forgot password?</a>
+        </div>
+        <button type="submit" class="btn" id="go"><span class="spin" aria-hidden="true"></span><span id="golbl">Sign In</span></button>
+      </form>
+      <footer class="foot">
+        <span>© <span id="yr">2026</span> <span data-i="company">Apsamo Technology</span></span>
+        <span class="lks"><a href="https://apsamo.com/#/privacy" data-i="privacy">Privacy</a><span aria-hidden="true">·</span><a href="https://apsamo.com/#/terms" data-i="terms">Terms</a><span aria-hidden="true">·</span><a href="https://panel.apsamo.com/status" data-i="status">Status</a></span>
+      </footer>
+    </div>
+  </main>
 </div>
 <script>
 (function () {
-  var r = document.documentElement;
-  document.getElementById('yr').textContent = String(new Date().getFullYear());
+  var doc = document, r = doc.documentElement;
+  function $(id) { return doc.getElementById(id); }
+  function store(k, v) { try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) {} }
+  function load(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
 
-  document.getElementById('tgl').addEventListener('click', function () {
+  // ── Strings ──────────────────────────────────────────────────────────
+  var I18N = {
+    en: {
+      docTitle: 'Apsamo Mail — Sign in',
+      heroA: 'Welcome to', heroB: 'Apsamo Mail',
+      heroD: 'Secure business email with enterprise-grade protection, collaboration, and anywhere access.',
+      f1t: 'Professional Email', f1d: 'Business email for your custom domain with reliable delivery.',
+      f2t: 'Advanced Protection', f2d: 'Spam filtering, TLS encryption and two-factor sign-in.',
+      f3t: 'Anywhere Access', f3d: 'Use Webmail, Outlook, Apple Mail, Thunderbird, or your mobile devices.',
+      toDark: 'Switch to dark theme', toLight: 'Switch to light theme',
+      lang: 'Language: English',
+      title: 'Sign In', sub: 'Access your Apsamo Mail account.',
+      emLabel: 'Email address',
+      pw: 'Password', pwph: 'Enter your password',
+      show: 'Show password', hide: 'Hide password',
+      remember: 'Remember me', rememberHint: 'Saves your email address on this device. Your password is never saved.',
+      forgot: 'Forgot password?', signIn: 'Sign In', signing: 'Signing in…',
+      company: 'Apsamo Technology', privacy: 'Privacy', terms: 'Terms', status: 'Status',
+      needUser: 'Enter your email address.', needPw: 'Enter your password.',
+      bad: 'That email or password is not correct.',
+      network: 'Could not reach the mail server. Check your connection and try again.'
+    },
+    ar: {
+      docTitle: 'بريد Apsamo — تسجيل الدخول',
+      heroA: 'مرحبًا بك في', heroB: 'بريد Apsamo',
+      heroD: 'بريد أعمال آمن بحماية على مستوى المؤسسات، مع أدوات للتعاون ووصول من أي مكان.',
+      f1t: 'بريد إلكتروني احترافي', f1d: 'بريد أعمال على نطاقك الخاص مع تسليم موثوق للرسائل.',
+      f2t: 'حماية متقدمة', f2d: 'تصفية الرسائل المزعجة، وتشفير TLS، والتحقق بخطوتين عند تسجيل الدخول.',
+      f3t: 'وصول من أي مكان', f3d: 'استخدم بريد الويب أو Outlook أو Apple Mail أو Thunderbird أو أجهزتك المحمولة.',
+      toDark: 'التبديل إلى الوضع الداكن', toLight: 'التبديل إلى الوضع الفاتح',
+      lang: 'اللغة: العربية',
+      title: 'تسجيل الدخول', sub: 'ادخل إلى حساب بريد Apsamo الخاص بك.',
+      emLabel: 'البريد الإلكتروني',
+      pw: 'كلمة المرور', pwph: 'أدخل كلمة المرور',
+      show: 'إظهار كلمة المرور', hide: 'إخفاء كلمة المرور',
+      remember: 'تذكرني', rememberHint: 'يحفظ عنوان بريدك الإلكتروني على هذا الجهاز. لا تُحفظ كلمة المرور أبدًا.',
+      forgot: 'نسيت كلمة المرور؟', signIn: 'تسجيل الدخول', signing: 'جارٍ تسجيل الدخول…',
+      company: 'Apsamo Technology', privacy: 'الخصوصية', terms: 'الشروط', status: 'حالة الخدمة',
+      needUser: 'أدخل عنوان بريدك الإلكتروني.', needPw: 'أدخل كلمة المرور.',
+      bad: 'البريد الإلكتروني أو كلمة المرور غير صحيحة.',
+      network: 'تعذّر الوصول إلى خادم البريد. تحقق من اتصالك وحاول مرة أخرى.'
+    }
+  };
+
+  // ── Mailcow logins ───────────────────────────────────────────────────
+  // Mailcow has a separate login for each account type, each at its own
+  // address and each taking the same fields (login_user / pass_user):
+  //   mailbox user  /               then webmail (SOGo) or /user
+  //   domain admin  /domainadmin/   then /domainadmin/mailbox
+  //   admin         /admin/         then /admin/dashboard
+  // Mailcow itself decides where a successful login lands; this page only
+  // follows its redirect. Mailbox logins are always full email addresses,
+  // and Mailcow only allows letters, digits, "_", "." and "-" in admin and
+  // domain admin usernames (no "@"). So an address with "@" is tried as a
+  // mailbox only, and a bare username as admin, then domain admin. Each
+  // login is tried at most once per submit, so a wrong password costs one
+  // failed attempt (email) or two (username) in Mailcow's ban counter.
+  var LOGIN = { user: '/', admin: '/admin/', domainadmin: '/domainadmin/' };
+  function rolesFor(login) { return login.indexOf('@') > 0 ? ['user'] : ['admin', 'domainadmin']; }
+
+  var p0 = location.pathname.replace(/\/+$/, '');
+  var HERE = p0 === '/admin' ? LOGIN.admin : (p0 === '/domainadmin' ? LOGIN.domainadmin : LOGIN.user);
+
+  var form = $('f'), em = $('em'), pw = $('pw'), eye = $('eye'), rm = $('rm');
+  var err = $('err'), go = $('go'), lbl = $('golbl');
+  var lang = r.getAttribute('lang') === 'ar' ? 'ar' : 'en';
+  var T = I18N[lang];
+  var errKey = null, isBusy = false;
+
+  $('yr').textContent = String(new Date().getFullYear());
+  form.setAttribute('action', HERE); // plain POST (no JavaScript) goes to this address's Mailcow login
+
+  // ── Render all text for the current language ─────────────────────────
+  function render() {
+    T = I18N[lang];
+    r.setAttribute('lang', lang);
+    r.setAttribute('dir', lang === 'ar' ? 'rtl' : 'ltr');
+    doc.title = T.docTitle;
+    var nodes = doc.querySelectorAll('[data-i]');
+    for (var i = 0; i < nodes.length; i++) nodes[i].textContent = T[nodes[i].getAttribute('data-i')];
+    pw.setAttribute('placeholder', T.pwph);
+    lbl.textContent = isBusy ? T.signing : T.signIn;
+    eye.setAttribute('aria-label', eye.getAttribute('aria-pressed') === 'true' ? T.hide : T.show);
+    themeLabel();
+    $('lgb').setAttribute('aria-label', T.lang);
+    var items = $('lgm').querySelectorAll('[data-l]');
+    for (var j = 0; j < items.length; j++) items[j].setAttribute('aria-checked', items[j].getAttribute('data-l') === lang ? 'true' : 'false');
+    if (errKey) err.textContent = T[errKey];
+  }
+
+  // ── Theme ────────────────────────────────────────────────────────────
+  function themeLabel() {
+    $('tgl').setAttribute('aria-label', r.getAttribute('data-theme') === 'light' ? T.toDark : T.toLight);
+  }
+  $('tgl').addEventListener('click', function () {
     var n = r.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
     r.setAttribute('data-theme', n);
-    try { localStorage.setItem('apsamo_prev_theme', n); } catch (e) {}
+    store('apsamo_prev_theme', n);
+    themeLabel();
   });
 
-  var eye = document.getElementById('eye'), pw = document.getElementById('pw');
+  // ── Language menu ────────────────────────────────────────────────────
+  var lgb = $('lgb'), lgm = $('lgm');
+  function menuItems() { return Array.prototype.slice.call(lgm.querySelectorAll('[role="menuitemradio"]')); }
+  function openMenu(focusLast) {
+    lgm.hidden = false; lgb.setAttribute('aria-expanded', 'true');
+    var its = menuItems(), cur = its.filter(function (b) { return b.getAttribute('aria-checked') === 'true'; })[0];
+    (focusLast ? its[its.length - 1] : (cur || its[0])).focus();
+  }
+  function closeMenu(refocus) {
+    if (lgm.hidden) return;
+    lgm.hidden = true; lgb.setAttribute('aria-expanded', 'false');
+    if (refocus) lgb.focus();
+  }
+  lgb.addEventListener('click', function () { if (lgm.hidden) openMenu(false); else closeMenu(false); });
+  lgb.addEventListener('keydown', function (e) {
+    if (e.key === 'ArrowDown') { e.preventDefault(); openMenu(false); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); openMenu(true); }
+  });
+  lgm.addEventListener('keydown', function (e) {
+    var its = menuItems(), i = its.indexOf(doc.activeElement);
+    if (e.key === 'ArrowDown') { e.preventDefault(); its[(i + 1) % its.length].focus(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); its[(i - 1 + its.length) % its.length].focus(); }
+    else if (e.key === 'Home') { e.preventDefault(); its[0].focus(); }
+    else if (e.key === 'End') { e.preventDefault(); its[its.length - 1].focus(); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeMenu(true); }
+    else if (e.key === 'Tab') { closeMenu(false); }
+  });
+  lgm.addEventListener('click', function (e) {
+    var b = e.target.closest ? e.target.closest('[data-l]') : null;
+    if (!b) return;
+    lang = b.getAttribute('data-l');
+    store('apsamo_mail_lang', lang);
+    render();
+    closeMenu(true);
+  });
+  doc.addEventListener('click', function (e) {
+    if (!lgm.hidden && !lgm.contains(e.target) && !lgb.contains(e.target)) closeMenu(false);
+  });
+
+  // ── Show / hide password ─────────────────────────────────────────────
   eye.addEventListener('click', function () {
     var show = pw.type === 'password';
     pw.type = show ? 'text' : 'password';
-    eye.textContent = show ? '🙈' : '👁';
-    eye.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
     eye.setAttribute('aria-pressed', show ? 'true' : 'false');
+    eye.setAttribute('aria-label', show ? T.hide : T.show);
   });
 
-  var form = document.getElementById('f'), em = document.getElementById('em');
-  var err = document.getElementById('err'), go = document.getElementById('go'), lbl = document.getElementById('golbl');
-
-  // One page, three Mailcow sign-ins. The address it is opened at decides
-  // which one: Mailcow's login for each role lives at that same address.
-  var ROLES = {
-    user: {
-      base: '/', title: 'Sign In', sub: 'Access your Apsamo Mail account.',
-      label: 'Email address', icon: '✉', type: 'email', placeholder: 'you@apsamo.com',
-      bad: 'That email address and password do not match. Check both and try again.',
-      forgot: true,
-      links: [['/admin/', 'Administrator'], ['/domainadmin/', 'Domain administrator']]
-    },
-    admin: {
-      base: '/admin/', title: 'Administrator Sign In', sub: 'Manage the Apsamo mail server.',
-      label: 'Username', icon: '👤', type: 'text', placeholder: 'admin',
-      bad: 'That username and password do not match. Check both and try again.',
-      forgot: false,
-      links: [['/', 'Mailbox sign-in'], ['/domainadmin/', 'Domain administrator']]
-    },
-    domainadmin: {
-      base: '/domainadmin/', title: 'Domain Administrator Sign In', sub: 'Manage mailboxes for your domains.',
-      label: 'Username', icon: '👤', type: 'text', placeholder: 'Your domain administrator username',
-      bad: 'That username and password do not match. Check both and try again.',
-      forgot: false,
-      links: [['/', 'Mailbox sign-in'], ['/admin/', 'Administrator']]
-    }
-  };
-  var p0 = location.pathname.replace(/\/+$/, '');
-  var role = p0 === '/admin' ? 'admin' : (p0 === '/domainadmin' ? 'domainadmin' : 'user');
-  var R = ROLES[role];
-  var BASE = R.base;                       // Mailcow login URL for this role
-  var CLASSIC = BASE + '?classic=1';       // Mailcow's own page for this role (passkeys, two-factor)
-
-  if (role !== 'user') {
-    document.title = R.title + ' — Apsamo Mail';
-    document.getElementById('ttl').textContent = R.title;
-    document.getElementById('sub').textContent = R.sub;
-    document.getElementById('emlab').textContent = R.label;
-    document.getElementById('emic').textContent = R.icon;
-    em.type = R.type; em.placeholder = R.placeholder;
-    em.removeAttribute('inputmode');
-    document.getElementById('forgotrow').style.display = R.forgot ? '' : 'none';
-    lbl.textContent = 'Sign In';
+  // ── Remember me: the email / username only, never the password ───────
+  var RKEY = 'apsamo_mail_remember';
+  var remembered = load(RKEY);
+  if (remembered) {
+    em.value = remembered;
+    rm.checked = true;
+    if (window.matchMedia && window.matchMedia('(pointer: fine)').matches) pw.focus();
   }
-  form.setAttribute('action', BASE);
-  document.getElementById('passkey').setAttribute('href', CLASSIC);
-  document.getElementById('roles').innerHTML = R.links.map(function (l) {
-    return '<a href="' + l[0] + '">' + l[1] + '</a>';
-  }).join('<span aria-hidden="true">·</span>');
+  rm.addEventListener('change', function () { if (!rm.checked) store(RKEY, null); });
+  function rememberNow(login) { store(RKEY, rm.checked && login ? login : null); }
 
-  function showError(msg, field) {
-    err.textContent = msg; err.classList.add('show');
+  // ── Errors ───────────────────────────────────────────────────────────
+  function showError(k, field) {
+    errKey = k;
+    err.textContent = T[k]; err.classList.add('show');
     em.setAttribute('aria-invalid', field === 'em' || field === 'both' ? 'true' : 'false');
     pw.setAttribute('aria-invalid', field === 'pw' || field === 'both' ? 'true' : 'false');
   }
   function clearError() {
+    errKey = null;
     err.classList.remove('show'); err.textContent = '';
     em.removeAttribute('aria-invalid'); pw.removeAttribute('aria-invalid');
   }
-  function busy(on) { go.disabled = on; lbl.textContent = on ? 'Signing in…' : 'Sign In'; }
+  function busy(on) { isBusy = on; go.disabled = on; lbl.textContent = on ? T.signing : T.signIn; }
   function pathOf(u) { try { return new URL(u, location.href).pathname; } catch (e) { return '/'; } }
-  // Still on this role's login page (Mailcow did not send us anywhere)?
-  function atLogin(u) { return pathOf(u).replace(/\/+$/, '') === BASE.replace(/\/+$/, ''); }
+  // Still on that login page (Mailcow did not send us anywhere)?
+  function atLogin(u, base) { return pathOf(u).replace(/\/+$/, '') === base.replace(/\/+$/, ''); }
 
-  // Already signed in? Mailcow redirects a live session from its login page
-  // (to webmail, /user, /admin/dashboard or /domainadmin/mailbox).
+  render();
+
+  // Already signed in? Mailcow redirects a live session away from its login
+  // page (to webmail, /user, /admin/dashboard or /domainadmin/mailbox).
   if (window.fetch) {
-    fetch(CLASSIC, { credentials: 'same-origin' }).then(function (res) {
-      if (!atLogin(res.url)) location.replace(res.url);
+    fetch(HERE + '?classic=1', { credentials: 'same-origin' }).then(function (res) {
+      if (!atLogin(res.url, HERE)) location.replace(res.url);
     }).catch(function () {});
   }
 
-  form.addEventListener('submit', function (ev) {
-    if (!window.fetch || !window.URLSearchParams) return; // plain POST fallback
-    ev.preventDefault();
-    clearError();
-    var user = em.value.trim();
-    if (role === 'user' && (!user || user.indexOf('@') < 1)) { showError('Enter your full email address, for example you@apsamo.com.', 'em'); em.focus(); return; }
-    if (!user) { showError('Enter your username.', 'em'); em.focus(); return; }
-    if (!pw.value) { showError('Enter your password.', 'pw'); pw.focus(); return; }
-    busy(true);
-
+  // One login attempt. Resolves true when the browser is being sent on
+  // (signed in, or a second step to finish on Mailcow's own page), false when
+  // Mailcow kept us on its login page with no pending step (wrong details).
+  function attempt(role, login, pass) {
+    var base = LOGIN[role], classic = base + '?classic=1';
     var body = new URLSearchParams();
-    body.set('login_user', user);
-    body.set('pass_user', pw.value);
-
+    body.set('login_user', login);
+    body.set('pass_user', pass);
     // Mailcow answers a successful login with a redirect away from its login
     // page. A wrong password, or a second factor / password change that is
     // still pending, leaves us on the login page.
-    fetch(BASE, { method: 'POST', body: body, credentials: 'same-origin' })
-      .then(function (res) {
-        if (!atLogin(res.url)) { location.assign(res.url); return; }
-        // Still on the login page: ask Mailcow which case it is.
-        return fetch(CLASSIC, { credentials: 'same-origin' }).then(function (chk) {
-          if (!atLogin(chk.url)) { location.assign(chk.url); return; }
-          return chk.text().then(function (html) {
-            if (/ConfirmTFAModal|pending_tfa_setup|pending_pw_update/.test(html)) {
-              location.assign(CLASSIC); // finish two-factor / password change on Mailcow's own screen
-              return;
-            }
-            busy(false);
-            pw.value = '';
-            showError(R.bad, 'both');
-            pw.focus();
-          });
+    return fetch(base, { method: 'POST', body: body, credentials: 'same-origin' }).then(function (res) {
+      if (!atLogin(res.url, base)) { location.assign(res.url); return true; }
+      // Still on the login page: ask Mailcow which case it is.
+      return fetch(classic, { credentials: 'same-origin' }).then(function (chk) {
+        if (!atLogin(chk.url, base)) { location.assign(chk.url); return true; }
+        return chk.text().then(function (html) {
+          if (/ConfirmTFAModal|pending_tfa_setup|pending_pw_update/.test(html)) {
+            location.assign(classic); // finish two-factor / password change on Mailcow's own screen
+            return true;
+          }
+          return false;
         });
-      })
-      .catch(function () {
-        busy(false);
-        showError('Could not reach the mail server. Check your connection and try again.', 'none');
       });
+    });
+  }
+
+  form.addEventListener('submit', function (ev) {
+    if (!window.fetch || !window.URLSearchParams) { rememberNow(em.value.trim()); return; } // plain POST fallback
+    ev.preventDefault();
+    if (isBusy) return;
+    clearError();
+    var login = em.value.trim(), pass = pw.value;
+    if (!login) { showError('needUser', 'em'); em.focus(); return; }
+    if (!pass) { showError('needPw', 'pw'); pw.focus(); return; }
+    rememberNow(login);
+    busy(true);
+
+    var order = rolesFor(login);
+    (function next(i) {
+      if (i >= order.length) {
+        busy(false);
+        pw.value = '';
+        showError('bad', 'both');
+        pw.focus();
+        return;
+      }
+      attempt(order[i], login, pass).then(function (sent) {
+        if (!sent) next(i + 1);
+      }).catch(function () {
+        busy(false);
+        showError('network', 'none');
+      });
+    })(0);
   });
 })();
 </script>
