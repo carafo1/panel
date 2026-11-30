@@ -745,10 +745,20 @@ function generateMailBlock(): string {
   // Without these lines a regeneration silently replaced it with Mailcow's page.
   const loginPage = fs.existsSync('/srv/apsamo-mail-login/index.html')
     ? [
+        // One sign-in address for everyone: / detects mailbox, domain admin
+        // or admin itself. The old per-role sign-in addresses redirect there;
+        // sign-in POSTs, dashboards and ?classic=1 (two-factor) reach Mailcow.
+        `    @apsamo_login_alias {`,
+        `        host ${host}`,
+        `        method GET HEAD`,
+        `        path /admin /admin/ /domainadmin /domainadmin/`,
+        `        not query classic=*`,
+        `    }`,
+        `    redir @apsamo_login_alias / 302`,
         `    @apsamo_login {`,
         `        host ${host}`,
         `        method GET HEAD`,
-        `        path / /admin /admin/ /domainadmin /domainadmin/`,
+        `        path /`,
         `        not query classic=*`,
         `    }`,
         `    handle @apsamo_login {`,
