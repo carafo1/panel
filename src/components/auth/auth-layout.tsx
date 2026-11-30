@@ -143,16 +143,10 @@ export function AuthLayout({ children, beforeLanguageReload, onBack }: AuthLayou
                 </div>
               </div>
               {children}
-              <footer className="mt-7 flex flex-wrap items-center justify-center gap-x-3.5 border-t border-(--auth-divider) pt-3 text-[13px] text-(--auth-muted) min-[481px]:justify-between">
+              <footer className="mt-7 flex min-h-11 items-center justify-center border-t border-(--auth-divider) pt-3 text-[13px] text-(--auth-muted)">
                 <span>
                   © {year} {t('brand')}
                 </span>
-                <a
-                  href="/status"
-                  className="inline-flex min-h-11 items-center px-0.5 hover:text-(--auth-text) hover:underline hover:underline-offset-[3px]"
-                >
-                  {t('status')}
-                </a>
               </footer>
             </div>
           </div>
