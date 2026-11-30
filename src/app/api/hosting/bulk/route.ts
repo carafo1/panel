@@ -4,6 +4,7 @@ import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
 import { logAudit } from '@/lib/audit'
 import { getProjectAccess, type ProjectPermission } from '@/lib/project-access'
 import { purgeProject } from '@/lib/project-teardown'
+import { siteHostname } from '@/lib/site-address'
 import { deployProject, stopProject, restartProject } from '@/lib/vps'
 import { claimDeploySlot } from '@/lib/deploy-guard'
 
@@ -111,7 +112,7 @@ export async function POST(request: Request) {
         name: true,
         framework: true,
         status: true,
-        subdomain: true,
+        customDomain: true,
         sourceBranch: true,
       },
     })
@@ -274,7 +275,7 @@ export async function POST(request: Request) {
             metadata: {
               name: project.name,
               framework: project.framework,
-              subdomain: project.subdomain,
+              domain: siteHostname({ customDomain: project.customDomain }),
               bulk: true,
               ...(warnings.length > 0 ? { warnings } : {}),
             },

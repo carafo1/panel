@@ -8,6 +8,7 @@
  * field by spreading the record.
  */
 import { db } from '@/lib/db'
+import { scrubInternals } from '@/lib/customer-text'
 import { redactUrl } from './extract'
 import { MIGRATION_STAGES, type DetectionResult } from './types'
 import { formatBytes } from './uploads'
@@ -30,7 +31,6 @@ export interface MigrationView {
   id: string
   projectId: string
   projectName: string
-  projectSlug: string
   sourceType: string
   sourceMode: string
   sourceRef: string | null
@@ -77,6 +77,10 @@ type MigrationRow = NonNullable<
 }
 
 export function toMigrationView(row: MigrationRow): MigrationView {
+  // The progress screen is the customer's: logs and errors lose the site's
+  // container name, host folder and slug (see lib/customer-text).
+  const names = { slug: row.project?.slug ?? null }
+  const clean = (t: string | null) => (t == null ? null : scrubInternals(t, names))
   let detection: DetectionResult | null = null
   try {
     detection = row.detection ? (JSON.parse(row.detection) as DetectionResult) : null
@@ -92,8 +96,8 @@ export function toMigrationView(row: MigrationRow): MigrationView {
       label: s.label,
       status: s.status,
       order: s.order,
-      log: s.log,
-      error: s.error,
+      log: clean(s.log),
+      error: clean(s.error),
       startedAt: s.startedAt?.toISOString() ?? null,
       finishedAt: s.finishedAt?.toISOString() ?? null,
       durationMs: s.durationMs,
@@ -110,7 +114,6 @@ export function toMigrationView(row: MigrationRow): MigrationView {
     id: row.id,
     projectId: row.projectId,
     projectName: row.project?.name ?? '',
-    projectSlug: row.project?.slug ?? '',
     sourceType: row.sourceType,
     sourceMode: row.sourceMode,
     // Belt and braces: the ref is redacted on write too, but a row created by
@@ -125,7 +128,7 @@ export function toMigrationView(row: MigrationRow): MigrationView {
     currentStageLabel:
       MIGRATION_STAGES.find((s) => s.name === row.currentStage)?.label ?? null,
     progress: row.progress,
-    error: row.error,
+    error: clean(row.error),
     detection,
     warnings: detection?.warnings ?? [],
     attempts: row.attempts,

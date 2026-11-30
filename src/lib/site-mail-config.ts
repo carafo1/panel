@@ -44,7 +44,11 @@ export interface SiteMailRuntime {
   /** Mailbox login, and the envelope sender (Return-Path). */
   user: string
   password: string
-  /** Header From (the site mailbox, or an owner address allowed by sender ACL). */
+  /**
+   * Header From: an address on the owner's mail domain (allowed by the login's
+   * sender ACL). Only legacy sites whose owner has no mail domain still use
+   * the login here.
+   */
   from: string
   fromName: string | null
 }
@@ -59,6 +63,77 @@ export function isSafeHostname(h: string): boolean {
 
 export function isSafeEmail(a: string): boolean {
   return a.length <= 254 && EMAIL_RE.test(a) && !a.includes('..')
+}
+
+// ─── Sender (From) on the customer's own domain ───────────────────────────
+//
+// Visitors must only ever see the customer's own address. The site login
+// (site-…@<platform domain>) is an internal detail: it authenticates and is
+// the envelope sender, but it is never the From and never shown to customers.
+
+/** Local part a customer may choose for the From address (a safe RFC 5321 subset). */
+export const FROM_LOCAL_PART_RE = /^[a-z0-9._+-]{1,64}$/
+
+/** Shown (and returned by a refused enable) when the owner hosts no mail domain with us. */
+export const NEEDS_MAIL_DOMAIN_MESSAGE = 'To send email from your website, set up email for your domain first.'
+
+/** Lowercase, trimmed, without a trailing dot. */
+export function normalizeMailDomain(d: string | null | undefined): string {
+  return (d || '').trim().toLowerCase().replace(/\.+$/, '')
+}
+
+/** `www.example.com` -> `example.com` (a mail domain is never the www host). */
+export function stripWww(d: string): string {
+  return d.startsWith('www.') && d.split('.').length > 2 ? d.slice(4) : d
+}
+
+/** The domain part of an address, normalised ('' when there is none). */
+export function addressDomain(address: string | null | undefined): string {
+  const a = address || ''
+  const at = a.lastIndexOf('@')
+  return at < 0 ? '' : normalizeMailDomain(a.slice(at + 1))
+}
+
+/**
+ * Default From for a site: noreply@ the site's own domain when the owner hosts
+ * mail for it, otherwise noreply@ the first of the owner's mail domains. Null
+ * when the owner hosts no mail domain (the platform address is never offered).
+ * `siteDomains` in priority order (custom domain, primary, other verified).
+ */
+export function defaultFromAddress(siteDomains: (string | null | undefined)[], mailDomains: string[]): string | null {
+  const mail = mailDomains.map(normalizeMailDomain).filter(Boolean)
+  if (!mail.length) return null
+  for (const raw of siteDomains) {
+    const d = stripWww(normalizeMailDomain(raw))
+    if (d && mail.includes(d)) return `noreply@${d}`
+  }
+  return `noreply@${mail[0]}`
+}
+
+/**
+ * Mailcow sender ACL for a site login. The whole domain (`@example.com`) is
+ * allowed, so the customer can change the part before the @ without another
+ * ACL change; empty resets the login to "own address only".
+ */
+export function senderAclFor(fromAddress: string | null | undefined): string[] {
+  const d = addressDomain(fromAddress)
+  return d ? [`@${d}`] : []
+}
+
+/** Validate a customer-chosen From address. Throws Error(message); returns it lowercased. */
+export function validateFromAddress(raw: string): string {
+  const a = raw.trim().toLowerCase()
+  const at = a.lastIndexOf('@')
+  if (at < 1 || at === a.length - 1) throw new Error('fromAddress is not a valid email address')
+  const local = a.slice(0, at)
+  if (!FROM_LOCAL_PART_RE.test(local)) {
+    throw new Error('The part before @ may use only lowercase letters, digits and . _ + - (at most 64 characters)')
+  }
+  if (!/^[a-z0-9]/.test(local) || !/[a-z0-9]$/.test(local) || local.includes('..')) {
+    throw new Error('The part before @ must start and end with a letter or digit')
+  }
+  if (!isSafeEmail(a)) throw new Error('fromAddress is not a valid email address')
+  return a
 }
 
 /** The platform domain site mailboxes live on. Must exist in Mailcow. */
@@ -303,9 +378,7 @@ export function parseSiteMailAction(body: unknown): SiteMailAction {
     if (b.fromAddress === null || b.fromAddress === '') out.fromAddress = null
     else if (typeof b.fromAddress !== 'string') throw new Error('fromAddress must be a string or null')
     else {
-      const a = b.fromAddress.trim().toLowerCase()
-      if (!isSafeEmail(a)) throw new Error('fromAddress is not a valid email address')
-      out.fromAddress = a
+      out.fromAddress = validateFromAddress(b.fromAddress)
     }
   }
   if ('fromName' in b) out.fromName = cleanFromName(b.fromName)

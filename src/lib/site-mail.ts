@@ -5,10 +5,18 @@
  * (site-<slug>@<SITE_MAIL_DOMAIN>), its password encrypted in SiteMail.
  * How the site uses it is in lib/site-mail-config.ts.
  *
+ * That mailbox is only the LOGIN (and envelope sender). The From visitors see
+ * is always on a mail domain the owner hosts with us (default
+ * noreply@<site domain>), allowed through the login's sender ACL (`@domain`).
+ * The login address is never shown to customers (status, errors, deploy log).
+ * Owners without any mail domain cannot turn sending on; sites enabled before
+ * this rule keep sending as the login until a mail domain exists.
+ *
  * Lifecycle:
- *   deploy (wordpress/php)  ensureSiteMail: create once, repair if Mailcow
- *                           creation failed earlier, never re-enable a site the
- *                           owner switched off
+ *   deploy (wordpress/php)  ensureSiteMail: create once (only when the owner
+ *                           has a mail domain), repair if Mailcow creation
+ *                           failed earlier, adopt the default sender, never
+ *                           re-enable a site the owner switched off
  *   POST enable/disable/rotate/test   /api/hosting/[id]/mail
  *   project delete          removeSiteMail (lib/project-teardown)
  *
@@ -31,8 +39,13 @@ import {
   MAIL_SERVER_NOT_CONFIGURED,
 } from '@/lib/mailcow'
 import {
+  addressDomain,
+  defaultFromAddress,
   generateSiteMailPassword,
   isSiteMailMethod,
+  normalizeMailDomain,
+  NEEDS_MAIL_DOMAIN_MESSAGE,
+  senderAclFor,
   siteMailDomain,
   siteMailLocalPart,
   siteMailQuotaMB,
@@ -43,7 +56,7 @@ import {
 } from '@/lib/site-mail-config'
 
 export class SiteMailError extends Error {
-  constructor(message: string, public status = 400) {
+  constructor(message: string, public status = 400, public code?: string) {
     super(message)
   }
 }
@@ -57,61 +70,160 @@ function mailcowErrorText(err: string | undefined): string {
   return friendlyMailcowError(err).slice(0, 300)
 }
 
-/** Status shape returned to the UI (no secrets). */
+/**
+ * Status shape returned to the UI (no secrets). The internal site login
+ * (site-…@<platform domain>) is NOT part of it: customers only ever see their
+ * own address. Admins get it under `admin` for support.
+ */
 export interface SiteMailStatus {
   supported: boolean
   method: string | null
   enabled: boolean
   provisioned: boolean
-  address: string | null
+  /** The saved sender on the customer's domain (what the site uses), or null. */
   fromAddress: string | null
+  /**
+   * When fromAddress is not saved: the address the site will send as once it
+   * is turned on / saved (noreply@ the site's domain, or the first mail domain).
+   */
+  suggestedFromAddress: string | null
   fromName: string | null
-  smtpHost: string
-  smtpPort: number
   rateLimitPerHour: number | null
   lastError: string | null
   lastTest: { at: string; ok: boolean; message: string | null } | null
-  /** Domains the owner hosts mail for with us — valid choices for fromAddress. */
+  /** Domains the owner hosts mail for with us — the only valid From domains. */
   fromDomains: string[]
+  /** True when the owner hosts no mail domain: sending cannot be turned on. */
+  needsMailDomain: boolean
   /** WordPress applies immediately; PHP needs a redeploy to rebuild msmtp. */
   appliesOn: 'immediately' | 'redeploy' | null
+  /** Admins only: the internal login and mail server, for support. */
+  admin?: { loginMailbox: string | null; smtpHost: string; smtpPort: number }
 }
 
-async function ownerMailDomains(ownerId: string): Promise<string[]> {
-  const rows = await db.emailService.findMany({
-    where: { userId: ownerId, status: 'active' },
+/** A mail domain that no longer receives mail cannot be a sender. */
+const DEAD_DOMAIN_STATUSES = ['deleted', 'suspended', 'expired']
+
+/**
+ * Mail domains the owner hosts with us, sorted. Two products create them:
+ *
+ *   - Email Hosting (EmailService, status 'active')
+ *   - the site's Email tab and domain provisioning (Domain with
+ *     emailHosted=true, mailboxes in EmailMailbox) — e.g. info@ / admin@ /
+ *     support@ created when a domain is set up with a website.
+ *
+ * Only the first used to be read, so owners whose mail came from the second
+ * path got `fromDomains: []`. A Domain-backed name is skipped when an
+ * EmailService for it exists that is not the owner's active one (another
+ * tenant's, or the owner's suspended/cancelled service).
+ */
+export async function ownerMailDomains(ownerId: string): Promise<string[]> {
+  const [services, domains] = await Promise.all([
+    db.emailService.findMany({ where: { userId: ownerId, status: 'active' }, select: { domain: true } }),
+    db.domain.findMany({
+      where: { userId: ownerId, emailHosted: true, status: { notIn: DEAD_DOMAIN_STATUSES } },
+      select: { name: true },
+    }),
+  ])
+  const out = new Set(services.map((s) => normalizeMailDomain(s.domain)).filter(Boolean))
+  const extra = [...new Set(domains.map((d) => normalizeMailDomain(d.name)).filter((d) => d && !out.has(d)))]
+  if (extra.length) {
+    const blocked = await db.emailService.findMany({
+      where: { domain: { in: extra }, NOT: { userId: ownerId, status: 'active' } },
+      select: { domain: true },
+    })
+    const blockedSet = new Set(blocked.map((b) => normalizeMailDomain(b.domain)))
+    for (const d of extra) if (!blockedSet.has(d)) out.add(d)
+  }
+  return [...out].sort()
+}
+
+/** The site's own domains, most specific first: custom domain, primary, other verified. */
+async function siteDomainsFor(projectId: string, customDomain: string | null): Promise<string[]> {
+  const rows = await db.websiteDomain.findMany({
+    where: { projectId, verified: true },
     select: { domain: true },
-    orderBy: { domain: 'asc' },
+    orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
   })
-  return rows.map((r) => r.domain.toLowerCase())
+  return [customDomain, ...rows.map((r) => r.domain)].map(normalizeMailDomain).filter(Boolean)
 }
 
-export async function getSiteMailStatus(projectId: string): Promise<SiteMailStatus> {
+/** Default sender for a project, or null when the owner hosts no mail domain. */
+async function suggestedSender(projectId: string, customDomain: string | null, mailDomains: string[]): Promise<string | null> {
+  if (!mailDomains.length) return null
+  return defaultFromAddress(await siteDomainsFor(projectId, customDomain), mailDomains)
+}
+
+const LOGIN_PLACEHOLDER = "the website's sending account"
+
+/** Remove the internal login (and any other site-* platform address) from customer-facing text. */
+function redactLogin(text: string | null | undefined, login: string | null | undefined): string | null {
+  if (!text) return text ?? null
+  let out = text
+  if (login) out = out.replace(new RegExp(escapeRe(login), 'gi'), LOGIN_PLACEHOLDER)
+  const platform = siteMailDomain()
+  if (platform) out = out.replace(new RegExp(`site-[a-z0-9-]+@${escapeRe(platform)}`, 'gi'), LOGIN_PLACEHOLDER)
+  return out
+}
+
+function escapeRe(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+export async function getSiteMailStatus(projectId: string, opts: { admin?: boolean } = {}): Promise<SiteMailStatus> {
   const project = await db.project.findUnique({
     where: { id: projectId },
-    select: { userId: true, deploymentMethod: true, siteMail: true },
+    select: { userId: true, customDomain: true, deploymentMethod: true, siteMail: true },
   })
   if (!project) throw new SiteMailError('Project not found', 404)
   const m = project.siteMail
   const method = project.deploymentMethod || null
-  return {
+  const fromDomains = await ownerMailDomains(project.userId)
+  // A saved sender whose domain is no longer hosted is shown as not set.
+  const saved = m?.fromAddress && fromDomains.includes(addressDomain(m.fromAddress)) ? m.fromAddress : null
+  const shown = (t: string | null | undefined) => (opts.admin ? t ?? null : redactLogin(t, m?.address))
+  const status: SiteMailStatus = {
     supported: isSiteMailMethod(method),
     method,
     enabled: !!m?.enabled,
     provisioned: !!m?.mailboxCreated,
-    address: m?.address ?? null,
-    fromAddress: m?.fromAddress ?? null,
+    fromAddress: saved,
+    suggestedFromAddress: saved ? null : await suggestedSender(projectId, project.customDomain, fromDomains),
     fromName: m?.fromName ?? null,
-    smtpHost: siteMailSmtpHost(),
-    smtpPort: siteMailSmtpPort(),
     rateLimitPerHour: m?.rateLimitPerHour ?? null,
-    lastError: m?.lastError ?? null,
+    lastError: shown(m?.lastError),
     lastTest: m?.lastTestAt
-      ? { at: m.lastTestAt.toISOString(), ok: !!m.lastTestOk, message: m.lastTestMessage ?? null }
+      ? { at: m.lastTestAt.toISOString(), ok: !!m.lastTestOk, message: shown(m.lastTestMessage) }
       : null,
-    fromDomains: await ownerMailDomains(project.userId),
+    fromDomains,
+    needsMailDomain: fromDomains.length === 0,
     appliesOn: method === 'wordpress' ? 'immediately' : method === 'php' ? 'redeploy' : null,
   }
+  if (opts.admin) {
+    status.admin = { loginMailbox: m?.address ?? null, smtpHost: siteMailSmtpHost(), smtpPort: siteMailSmtpPort() }
+  }
+  return status
+}
+
+/**
+ * Give a provisioned site with no saved sender the default sender on the
+ * owner's domain (sender ACL first, then the database). Best-effort.
+ */
+async function adoptDefaultSender(
+  row: { id: string; address: string; fromAddress: string | null; mailboxCreated: boolean },
+  project: { id: string; userId: string; customDomain: string | null },
+  log: (m: string) => void
+): Promise<void> {
+  if (row.fromAddress || !row.mailboxCreated) return
+  const from = await suggestedSender(project.id, project.customDomain, await ownerMailDomains(project.userId))
+  if (!from) return
+  const acl = await setMailboxSenderAcl(row.address, senderAclFor(from))
+  if (!acl.success) {
+    log(`Website email: could not allow ${from} yet (${mailcowErrorText(acl.error)}). The next deploy retries.`)
+    return
+  }
+  await db.siteMail.update({ where: { id: row.id }, data: { fromAddress: from } })
+  log(`Website email sends as ${from}.`)
 }
 
 /** Pick an address no other site holds. */
@@ -147,7 +259,7 @@ async function provisionMailbox(row: { id: string; address: string; passwordEnc:
   const rl = await setMailboxRateLimit(row.address, row.rateLimitPerHour, 'h')
   if (!rl.success) problems.push(`rate limit not applied: ${mailcowErrorText(rl.error)}`)
   if (row.fromAddress) {
-    const acl = await setMailboxSenderAcl(row.address, [row.fromAddress])
+    const acl = await setMailboxSenderAcl(row.address, senderAclFor(row.fromAddress))
     if (!acl.success) problems.push(`From address not allowed yet: ${mailcowErrorText(acl.error)}`)
   }
   await db.siteMail.update({
@@ -166,7 +278,7 @@ export async function ensureSiteMail(projectId: string, log: (m: string) => void
   try {
     const project = await db.project.findUnique({
       where: { id: projectId },
-      select: { slug: true, name: true, deploymentMethod: true, siteMail: true },
+      select: { id: true, userId: true, customDomain: true, slug: true, name: true, deploymentMethod: true, siteMail: true },
     })
     if (!project || !isSiteMailMethod(project.deploymentMethod)) return null
     let row = project.siteMail
@@ -179,6 +291,13 @@ export async function ensureSiteMail(projectId: string, log: (m: string) => void
       return null
     }
     if (!row) {
+      // A new site only sends from the customer's own domain. Without one the
+      // platform address would be the From, which customers must never get.
+      const from = await suggestedSender(projectId, project.customDomain, await ownerMailDomains(project.userId))
+      if (!from) {
+        log(`Website email not set up: ${NEEDS_MAIL_DOMAIN_MESSAGE}`)
+        return null
+      }
       const address = await freeAddress(project.slug)
       try {
         row = await db.siteMail.create({
@@ -187,6 +306,7 @@ export async function ensureSiteMail(projectId: string, log: (m: string) => void
             address,
             passwordEnc: encrypt(newPassword()),
             rateLimitPerHour: siteMailRateLimitPerHour(),
+            fromAddress: from,
           },
         })
       } catch {
@@ -199,10 +319,15 @@ export async function ensureSiteMail(projectId: string, log: (m: string) => void
       const ok = await provisionMailbox(row, `Website ${project.name}`.slice(0, 100))
       if (!ok) {
         const fresh = await db.siteMail.findUnique({ where: { id: row.id }, select: { lastError: true } })
-        log(`Outgoing mail not set up yet: ${fresh?.lastError || 'mail server error'}. The next deploy retries.`)
+        log(`Outgoing mail not set up yet: ${redactLogin(fresh?.lastError, row.address) || 'mail server error'}. The next deploy retries.`)
         return null
       }
-      log(`Outgoing mail: sending as ${row.fromAddress || row.address} (${row.rateLimitPerHour}/hour).`)
+      // Deploy logs are customer-visible: never name the internal login.
+      log(row.fromAddress
+        ? `Outgoing mail: sending as ${row.fromAddress} (${row.rateLimitPerHour}/hour).`
+        : `Outgoing mail is set up (${row.rateLimitPerHour}/hour).`)
+    } else {
+      await adoptDefaultSender(row, project, log)
     }
     return getSiteMailRuntime(projectId)
   } catch (err) {
@@ -234,7 +359,7 @@ export async function getSiteMailRuntime(projectId: string): Promise<SiteMailRun
 async function projectFor(projectId: string) {
   const p = await db.project.findUnique({
     where: { id: projectId },
-    select: { id: true, userId: true, slug: true, name: true, deploymentMethod: true },
+    select: { id: true, userId: true, customDomain: true, slug: true, name: true, deploymentMethod: true },
   })
   if (!p) throw new SiteMailError('Project not found', 404)
   if (!isSiteMailMethod(p.deploymentMethod)) {
@@ -245,45 +370,70 @@ async function projectFor(projectId: string) {
 }
 
 /**
- * Turn sending on (creating the mailbox if needed) and optionally change the
- * From. `fromAddress` must be on a mail domain the PROJECT OWNER hosts with
- * us (active EmailService); null resets to the site mailbox.
+ * Turn sending on (creating the mailbox if needed) and set the From.
+ *
+ * The From is always on a mail domain the PROJECT OWNER hosts with us (see
+ * ownerMailDomains): an explicit `fromAddress` outside them is refused (422);
+ * `fromAddress: null`, or no saved sender, picks the default
+ * (noreply@<site domain> or the first mail domain). With no mail domain at
+ * all, enabling is refused (409, code NEEDS_MAIL_DOMAIN): the platform
+ * address is never used as a From for a newly enabled site.
  */
 export async function enableSiteMail(
   projectId: string,
   input: { fromAddress?: string | null; fromName?: string | null }
 ): Promise<void> {
   const p = await projectFor(projectId)
-  if (input.fromAddress) {
-    const domain = input.fromAddress.split('@')[1]
-    const domains = await ownerMailDomains(p.userId)
-    if (!domains.includes(domain)) {
-      throw new SiteMailError('The From address must be on an email domain you host with us.', 422)
-    }
+  const domains = await ownerMailDomains(p.userId)
+  if (!domains.length) throw new SiteMailError(NEEDS_MAIL_DOMAIN_MESSAGE, 409, 'NEEDS_MAIL_DOMAIN')
+  if (input.fromAddress && !domains.includes(addressDomain(input.fromAddress))) {
+    throw new SiteMailError('The From address must be on an email domain you host with us.', 422, 'FROM_DOMAIN_NOT_ALLOWED')
   }
-  let row = await db.siteMail.findUnique({ where: { projectId } })
+
+  const existing = await db.siteMail.findUnique({ where: { projectId } })
+  const savedOk = !!existing?.fromAddress && domains.includes(addressDomain(existing.fromAddress))
+  // The sender to save: the explicit one, else the default when none is saved
+  // (or the saved one's domain is no longer hosted). undefined = keep.
+  let from: string | undefined
+  if (input.fromAddress) from = input.fromAddress
+  else if (input.fromAddress === null || !savedOk) {
+    from = (await suggestedSender(projectId, p.customDomain, domains)) ?? undefined
+  }
+
+  let row = existing
   if (!row) {
     await ensureSiteMail(projectId)
     row = await db.siteMail.findUnique({ where: { projectId } })
     if (!row) throw new SiteMailError('Could not set up the sending mailbox.', 502)
   }
-  const data: { enabled: boolean; fromAddress?: string | null; fromName?: string | null } = { enabled: true }
-  if (input.fromAddress !== undefined) data.fromAddress = input.fromAddress
+  const data: { enabled: boolean; fromAddress?: string; fromName?: string | null; lastError?: null } = { enabled: true }
+  if (from !== undefined) data.fromAddress = from
   if (input.fromName !== undefined) data.fromName = input.fromName
-  row = await db.siteMail.update({ where: { id: row.id }, data })
 
   if (!row.mailboxCreated) {
+    row = await db.siteMail.update({ where: { id: row.id }, data })
     const ok = await provisionMailbox(row, `Website ${p.name}`.slice(0, 100))
-    if (!ok) throw new SiteMailError(`The mail server refused the mailbox: ${(await db.siteMail.findUnique({ where: { id: row.id } }))?.lastError || 'unknown error'}`, 502)
+    if (!ok) {
+      const lastError = (await db.siteMail.findUnique({ where: { id: row.id } }))?.lastError
+      throw new SiteMailError(`The mail server refused the mailbox: ${redactLogin(lastError, row.address) || 'unknown error'}`, 502)
+    }
     return
   }
+
+  // Mail server first, database second: a saved From the server does not
+  // allow yet would make every message from the site bounce.
   const active = await updateMailbox({ address: row.address, active: true })
-  if (!active.success) throw new SiteMailError(`Could not activate the mailbox: ${mailcowErrorText(active.error)}`, 502)
-  if (input.fromAddress !== undefined) {
-    const acl = await setMailboxSenderAcl(row.address, row.fromAddress ? [row.fromAddress] : [])
-    if (!acl.success) throw new SiteMailError(`Could not allow that From address: ${mailcowErrorText(acl.error)}`, 502)
+  if (!active.success) throw new SiteMailError(`Could not activate the mailbox: ${redactLogin(mailcowErrorText(active.error), row.address)}`, 502)
+  // The ACL allows the whole domain, so a new part before the @ alone needs
+  // no change. It is still set on every save that touches the sender: cheap,
+  // and it repairs an ACL lost on the mail server.
+  if (from !== undefined || input.fromAddress !== undefined) {
+    const target = from ?? row.fromAddress
+    const acl = await setMailboxSenderAcl(row.address, senderAclFor(target))
+    if (!acl.success) throw new SiteMailError(`Could not allow that From address: ${redactLogin(mailcowErrorText(acl.error), row.address)}`, 502)
   }
-  await db.siteMail.update({ where: { id: row.id }, data: { lastError: null } })
+  data.lastError = null
+  await db.siteMail.update({ where: { id: row.id }, data })
 }
 
 /** Stop sending: deactivate the mailbox (kept, so enabling again is instant). */
@@ -300,7 +450,7 @@ export async function disableSiteMail(projectId: string): Promise<void> {
   }
   if (row.mailboxCreated) {
     const res = await updateMailbox({ address: row.address, active: false })
-    if (!res.success) throw new SiteMailError(`Could not deactivate the mailbox: ${mailcowErrorText(res.error)}`, 502)
+    if (!res.success) throw new SiteMailError(`Could not deactivate the mailbox: ${redactLogin(mailcowErrorText(res.error), row.address)}`, 502)
   }
   await db.siteMail.update({ where: { id: row.id }, data: { enabled: false } })
 }
@@ -312,7 +462,7 @@ export async function rotateSiteMailPassword(projectId: string): Promise<void> {
   if (!row || !row.mailboxCreated) throw new SiteMailError('Outgoing mail is not set up for this site yet.', 409)
   const password = newPassword()
   const res = await updateMailbox({ address: row.address, password })
-  if (!res.success) throw new SiteMailError(`The mail server refused the new password: ${mailcowErrorText(res.error)}`, 502)
+  if (!res.success) throw new SiteMailError(`The mail server refused the new password: ${redactLogin(mailcowErrorText(res.error), row.address)}`, 502)
   await db.siteMail.update({ where: { id: row.id }, data: { passwordEnc: encrypt(password), lastError: null } })
 }
 
@@ -402,7 +552,8 @@ export async function sendSiteMailTest(
     where: { id: row.id },
     data: { lastTestOk: result.ok, lastTestMessage: result.message.slice(0, 300) },
   })
-  return { ...result, to }
+  // Shown to the customer: SMTP replies can quote the internal login.
+  return { ...result, message: redactLogin(result.message, row.address) ?? '', to }
 }
 
 /** Project deletion: remove the mailbox. Returns a warning or null. Never throws. */
@@ -413,7 +564,7 @@ export async function removeSiteMail(projectId: string): Promise<string | null> 
     if (row.mailboxCreated) {
       const res = await deleteMailbox(row.address)
       if (!res.success && !/access_denied/i.test(res.error || '')) {
-        return `Sending mailbox ${row.address} could not be deleted: ${mailcowErrorText(res.error)}`
+        return `The website's sending account could not be deleted: ${redactLogin(mailcowErrorText(res.error), row.address)}`
       }
     }
     await db.siteMail.delete({ where: { id: row.id } }).catch(() => {})

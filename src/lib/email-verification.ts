@@ -10,6 +10,7 @@
  * ════════════════════════════════════════════════════════════════════════════
  */
 import crypto from 'crypto'
+import { panelBaseUrl } from '@/lib/brand-config'
 import { db } from '@/lib/db'
 
 export const VERIFICATION_TTL_MS = 48 * 60 * 60 * 1000
@@ -26,7 +27,7 @@ export function newVerificationToken(): { token: string; data: { emailVerificati
 }
 
 export function verificationUrl(token: string): string {
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000'
+  const appUrl = panelBaseUrl()
   return `${appUrl}?verify_token=${token}`
 }
 

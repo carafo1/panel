@@ -12,6 +12,7 @@
  * limits are set by an admin (Admin → Discounts → Referral programme).
  */
 import crypto from 'crypto'
+import { panelBaseUrl } from '@/lib/brand-config'
 import { db } from '@/lib/db'
 import { adjustCredit } from '@/lib/credit'
 import { createNotification } from '@/lib/notifications'
@@ -165,7 +166,7 @@ export async function referralSummary(userId: string) {
       include: { referred: { select: { email: true } } },
     }),
   ])
-  const base = (process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000').replace(/\/+$/, '')
+  const base = panelBaseUrl()
   return {
     enabled: settings.enabled,
     code,

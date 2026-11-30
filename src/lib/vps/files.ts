@@ -775,8 +775,10 @@ export async function exportArchive(
     const tr = await guardedExec(client, rp.base, [[abs, 'list']], tarCmd, 300000)
     if (tr.exitCode !== 0 || !/__APSAMO_OK__/.test(tr.stdout)) {
       await exec(client, `rm -f ${shellQuote(tarTmp)}`, { timeoutMs: 10000 })
-      const detail = (tr.stderr || tr.stdout || zr.stderr || zr.stdout || '').trim().slice(0, 300)
-      throw new Error(`Archive failed: ${detail || 'unknown error'}`)
+      // failureDetail strips the site's host path, so the customer never sees
+      // `/opt/...` server internals in the message.
+      const detail = failureDetail(tr.stderr || tr.stdout ? tr : zr, rp.base)
+      throw new FileOperationError(`The download could not be prepared: ${detail || 'unknown error'}`)
     }
     const content = await getFile(client, tarTmp)
     await exec(client, `rm -f ${shellQuote(tarTmp)}`, { timeoutMs: 10000 })
@@ -837,7 +839,7 @@ export async function importArchive(
     const problems = listing && listing.exitCode === 0 ? findUnsafeArchiveEntries(listing.stdout) : null
     if (problems === null || problems.length > 0) {
       await exec(client, `rm -f ${shellQuote(tmp)}`, { timeoutMs: 10000 }).catch(() => {})
-      throw new Error(unsafeArchiveMessage(problems))
+      throw new FileOperationError(unsafeArchiveMessage(problems))
     }
 
     const extractCmd = useTar
@@ -856,11 +858,10 @@ export async function importArchive(
       await exec(client, `rm -f ${shellQuote(tmp)}`, { timeoutMs: 10000 })
     }
     if (r.exitCode !== 0 || !/__APSAMO_OK__/.test(r.stdout)) {
-      const detail = (r.stderr || r.stdout || '').trim().slice(0, 300)
-      throw new Error(
-        `Extract failed: ${detail || 'unknown error'}` +
-          (!useTar ? ' (is `unzip` installed on the server?)' : '')
-      )
+      // Host paths stripped (failureDetail); the operator hint stays in the log.
+      console.error('[files] import extract failed', { projectId, stderr: (r.stderr || r.stdout || '').slice(0, 500) })
+      const detail = failureDetail(r, rp.base)
+      throw new FileOperationError(`The archive could not be extracted: ${detail || 'unknown error'}`)
     }
   })
   return { ok: true, message: `Imported ${originalName || 'archive'}` }

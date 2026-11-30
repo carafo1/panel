@@ -333,7 +333,7 @@ function TwoFactorCard({ enabled, onToggle }: TwoFactorCardProps) {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = 'deployhub-backup-codes.txt'
+    a.download = 'apsamo-backup-codes.txt'
     document.body.appendChild(a)
     a.click()
     document.body.removeChild(a)

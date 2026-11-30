@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { panelBaseUrl } from '@/lib/brand-config'
 import { db } from '@/lib/db'
 import { sendPasswordResetEmail } from '@/lib/email'
 import { withRateLimit } from '@/lib/rate-limit'
@@ -36,7 +37,7 @@ async function forgotPasswordHandler(request: Request) {
 
     // Built from the configured app URL, never the request's Host header, so a
     // forged Host cannot point the emailed link at another site.
-    const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000'
+    const appUrl = panelBaseUrl()
     const resetUrl = `${appUrl}?reset_token=${resetToken}`
 
     await sendPasswordResetEmail(user.email, resetUrl)

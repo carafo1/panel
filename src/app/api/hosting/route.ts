@@ -77,7 +77,9 @@ export async function GET(request: Request) {
           orderBy: { createdAt: 'desc' },
           take: 1,
         },
-        domains: true,
+        // Never the transfer (EPP) code or registrar internals: this list goes to
+        // everyone with view access, team members included.
+        domains: { select: { id: true, name: true, status: true, expiresAt: true, autoRenew: true, emailHosted: true } },
         websiteDomains: { select: { domain: true, isPrimary: true, verified: true } },
         team: { select: { id: true, name: true } },
       },
@@ -89,12 +91,13 @@ export async function GET(request: Request) {
     let result = projects.map((p) => ({
       id: p.id,
       name: p.name,
-      slug: p.slug,
+      // The slug and the internal site key (`subdomain`) name nothing the
+      // customer owns — admins only.
+      ...(userIsAdmin ? { slug: p.slug, subdomain: p.subdomain } : {}),
       description: p.description,
       framework: p.framework,
       stack: p.stack,
       status: p.status,
-      subdomain: p.subdomain,
       customDomain: p.customDomain,
       // The public address: the site's real domain, or null ("No domain
       // connected"). Clients must use this, never `subdomain`.
@@ -128,8 +131,20 @@ export async function GET(request: Request) {
             region: p.server.region,
           }
         : null,
+      // A summary only — the full row carried the raw build log (container
+      // names, server paths) into every customer's website list.
       lastDeployment: p.deployments[0]
-        ? { ...p.deployments[0], deployUrl: publicUrlOrNull(p.deployments[0].deployUrl) }
+        ? {
+            id: p.deployments[0].id,
+            status: p.deployments[0].status,
+            branch: p.deployments[0].branch,
+            commit: p.deployments[0].commit,
+            triggeredBy: p.deployments[0].triggeredBy,
+            duration: p.deployments[0].duration,
+            createdAt: p.deployments[0].createdAt,
+            updatedAt: p.deployments[0].updatedAt,
+            deployUrl: publicUrlOrNull(p.deployments[0].deployUrl),
+          }
         : null,
       domains: p.domains,
       // Shared projects are labelled so members can tell them from their own.

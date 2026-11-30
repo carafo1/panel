@@ -33,6 +33,7 @@
  * realistic-looking fake credentials so the UI works end-to-end.
  */
 import crypto from 'crypto'
+import { scrubInternals } from '@/lib/customer-text'
 import { db } from '@/lib/db'
 import { encrypt, decrypt } from '@/lib/encryption'
 import {
@@ -637,7 +638,7 @@ export async function testDatabaseConnection(
     } catch (err) {
       return {
         ok: false,
-        message: `SQLite error: ${err instanceof Error ? err.message : String(err)}`,
+        message: `SQLite error: ${scrubInternals(err instanceof Error ? err.message : String(err))}`,
       }
     }
   }

@@ -91,12 +91,13 @@ export async function GET(
       project: {
         id: project.id,
         name: project.name,
-        slug: project.slug,
+        // The slug and the internal site key (`subdomain`) name nothing the
+        // customer owns — admins only.
+        ...(userIsAdmin ? { slug: project.slug, subdomain: project.subdomain } : {}),
         description: project.description,
         framework: project.framework,
         stack: project.stack,
         status: project.status,
-        subdomain: project.subdomain,
         customDomain: project.customDomain,
         // The public address (real domain) or null — "No domain connected".
         address: siteHostname(project),
@@ -465,7 +466,9 @@ export async function DELETE(
       metadata: {
         name: project.name,
         framework: project.framework,
-        subdomain: project.subdomain,
+        // The customer reads their own audit log: the real domain, never the
+        // internal site key.
+        domain: siteHostname(project),
         ...(warnings.length > 0 ? { warnings } : {}),
       },
     })

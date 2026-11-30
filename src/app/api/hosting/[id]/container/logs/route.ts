@@ -3,6 +3,7 @@ import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
 import { requireProjectAccess } from '@/lib/project-access'
 import { getContainerLogs } from '@/lib/vps/deployer'
+import { isAdmin } from '@/lib/security'
 
 /**
  * GET /api/hosting/[id]/container/logs?tail=200&since=1h
@@ -72,7 +73,8 @@ export async function GET(
     return NextResponse.json({
       projectId: id,
       projectName: project.name,
-      containerName: project.containerName,
+      // The internal container name is for admins only.
+      ...(isAdmin(decoded.role) ? { containerName: project.containerName } : {}),
       tail,
       since: since ?? null,
       logs,

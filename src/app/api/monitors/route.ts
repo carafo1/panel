@@ -8,7 +8,7 @@ import { publicUrlOrNull, isPlatformHostname } from '@/lib/site-address'
 /**
  * GET /api/monitors
  * List all uptime monitors owned by the authenticated user (via their
- * projects). Includes the parent project's name + subdomain so the UI can
+ * projects). Includes the parent project's name + domain so the UI can
  * show "Project → URL" rows.
  */
 export async function GET(request: Request) {
@@ -41,7 +41,6 @@ export async function GET(request: Request) {
           select: {
             id: true,
             name: true,
-            subdomain: true,
             customDomain: true,
           },
         },
@@ -171,7 +170,7 @@ export async function POST(request: Request) {
       where: { id: created.id },
       include: {
         project: {
-          select: { id: true, name: true, subdomain: true, customDomain: true },
+          select: { id: true, name: true, customDomain: true },
         },
       },
     })

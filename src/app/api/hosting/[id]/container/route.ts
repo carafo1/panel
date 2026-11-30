@@ -3,6 +3,8 @@ import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
 import { requireProjectAccess } from '@/lib/project-access'
 import { getContainerStatus } from '@/lib/vps/deployer'
+import { isAdmin } from '@/lib/security'
+import { scrubInternals } from '@/lib/customer-text'
 
 /**
  * GET /api/hosting/[id]/container
@@ -41,7 +43,7 @@ export async function GET(
 
     const project = await db.project.findUnique({
       where: { id },
-      select: { id: true, userId: true, name: true, status: true },
+      select: { id: true, userId: true, name: true, status: true, slug: true, subdomain: true, containerName: true, deployPath: true },
     })
     if (!project) {
       return NextResponse.json(
@@ -50,7 +52,13 @@ export async function GET(
       )
     }
 
-    const status = await getContainerStatus(id)
+    const raw = await getContainerStatus(id)
+    // Customers see their website's name, not `deployhub-<slug>`, and no
+    // host-side port mappings (the site is reached through its domain).
+    const status =
+      raw && !isAdmin(decoded.role)
+        ? { ...raw, name: project.name, image: scrubInternals(raw.image, project), ports: [] as string[] }
+        : raw
 
     return NextResponse.json({
       projectId: id,

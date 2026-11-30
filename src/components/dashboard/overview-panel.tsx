@@ -40,7 +40,6 @@ interface QuotaCheck {
 interface HostingResource {
   projectId: string
   name: string
-  slug: string
   status: string
   /** False when the container could not be inspected — show "—", not 0. */
   measured: boolean

@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { authenticateRequest } from '@/lib/auth'
 import { requireProjectAccess } from '@/lib/project-access'
+import { logScrubberFor } from '@/lib/log-scrub'
+import { isAdmin } from '@/lib/security'
 
 /**
  * Deployment Stages Endpoint
@@ -31,6 +33,7 @@ export async function GET(
 
     const access = await requireProjectAccess(decoded, projectId, 'view')
     if (!access.ok) return access.response
+    const scrub = await logScrubberFor(projectId, isAdmin(decoded.role))
 
     const url = new URL(request.url)
     const explicitDeploymentId = url.searchParams.get('deploymentId')
@@ -67,8 +70,8 @@ export async function GET(
         name: s.name,
         label: s.label,
         status: s.status,
-        message: s.message,
-        log: s.log,
+        message: scrub(s.message),
+        log: scrub(s.log),
         order: s.order,
         startedAt: s.startedAt?.toISOString() ?? null,
         completedAt: s.completedAt?.toISOString() ?? null,
@@ -77,7 +80,7 @@ export async function GET(
       deployment: {
         id: deployment.id,
         status: deployment.status,
-        buildLog: deployment.buildLog,
+        buildLog: scrub(deployment.buildLog),
       },
     })
   } catch (error) {

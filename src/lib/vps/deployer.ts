@@ -39,6 +39,8 @@
  * containerId + simulated build logs, so the dashboard UX is intact.
  */
 import { stat } from 'fs/promises'
+import { scrubInternals } from '@/lib/customer-text'
+import { generateLaravelEnv, MANAGED_LARAVEL_ENV_MARKER } from './laravel-env'
 import path from 'path'
 import { UPLOAD_ROOT } from '../migration/uploads'
 import { db } from '@/lib/db'
@@ -283,7 +285,7 @@ export async function deployProject(req: DeployRequest): Promise<DeployResult> {
   req.onStreamChunk = (chunk) => {
     callerOnStreamChunk?.(chunk)
     const line = chunk.data.replace(/\n+$/, '')
-    if (line) broadcastDeploymentLog(deploymentId, line)
+    if (line) broadcastDeploymentLog(deploymentId, line, project ?? undefined)
   }
 
   const project = await db.project.findUnique({
@@ -308,7 +310,7 @@ export async function deployProject(req: DeployRequest): Promise<DeployResult> {
   const stageLog = (msg: string) => {
     buildLog.push(msg)
     log(msg)
-    broadcastDeploymentLog(deploymentId, msg)
+    broadcastDeploymentLog(deploymentId, msg, project)
   }
 
   async function runStage<T>(
@@ -611,12 +613,18 @@ require_once ABSPATH . 'wp-settings.php';
     { timeoutMs: 15000 }
   )
   const state = existing.stdout.trim()
+  // Every value must be real before a working config is replaced: a missing
+  // name/user, or a password that failed to decrypt, would otherwise write
+  // 'wp' / '' over it and take the site down just like a missing host.
+  const credentialsComplete = Boolean(
+    freshDb?.databaseHost && freshDb.databaseName && freshDb.databaseUser && dbPass
+  )
   if (state === 'CUSTOM') {
     log("Kept the site's own wp-config.php (not managed by the panel).")
-  } else if (state === 'MANAGED' && !freshDb?.databaseHost) {
-    log('WARNING: no database on record for this site — kept the existing wp-config.php instead of writing placeholder values.')
+  } else if (state === 'MANAGED' && !credentialsComplete) {
+    log('WARNING: the database details on record are incomplete — kept the existing wp-config.php instead of writing placeholder values.')
   } else {
-    if (!freshDb?.databaseHost) {
+    if (!credentialsComplete) {
       log('WARNING: no provisioned database found on the project row — wp-config will contain placeholder DB values.')
     }
     await unlinkSymlinks(client, site, ['wp-config.php'])
@@ -740,7 +748,7 @@ export async function applySiteMailConfig(
     return {
       applied: false,
       requiresRedeploy: true,
-      message: `Saved, but the site could not be updated (${err instanceof Error ? err.message : String(err)}). Redeploy to apply.`,
+      message: `Saved, but the site could not be updated (${scrubInternals(err instanceof Error ? err.message : String(err))}). Redeploy to apply.`,
     }
   }
 }
@@ -995,8 +1003,9 @@ async function deployMethodProject(
   await runStage('plan', 'Planning deployment…', async () => {
     stageLog(`Method: ${method.name} (${methodId})`)
     stageLog(`Source: ${project.deploymentSource || 'manual'}`)
-    stageLog(`Container: ${containerName} (port ${containerPort} → host ${externalPort})`)
-    stageLog(`Deploy path: ${deployPath}`)
+    // Container name, ports and the host folder are internal: the console
+    // keeps them for operators; the customer's build log does not.
+    console.log(`[deploy ${projectId}] container ${containerName} (${containerPort} -> ${externalPort}) at ${deployPath}`)
     if (project.resourceCpuCores) stageLog(`Resources: ${project.resourceCpuCores} CPU, ${project.resourceRamMB || '?'}MB RAM, ${project.resourceStorageGB || '?'}GB storage`)
   })
 
@@ -1413,9 +1422,41 @@ async function deployMethodProject(
   if (methodId === 'laravel') {
     await runStage('run_migrations', 'Writing .env + running migrations…', async () => {
       await withConnection(creds, async (client) => {
-        const envContent = generateLaravelEnv(project, await intendedSiteHost(projectId))
+        // The customer's own .env (from their repo or edited by them) holds
+        // their APP_KEY and settings: replacing it on every deploy reset the
+        // key and wrote placeholder DB values. Only a missing file or one the
+        // panel wrote is (re)generated.
+        const envState = await exec(
+          client,
+          `f=${shellQuote(`${deployPath}/.env`)}; if [ -f "$f" ] && [ ! -L "$f" ]; then grep -q ${shellQuote(MANAGED_LARAVEL_ENV_MARKER)} "$f" && echo MANAGED || echo CUSTOM; else echo NONE; fi`,
+          { timeoutMs: 15000 }
+        )
+        if (envState.stdout.trim() === 'CUSTOM') {
+          stageLog("Kept the site's own .env (not managed by the panel).")
+          return
+        }
+        let dbPassword = ''
+        if (project.databasePassword) {
+          try {
+            const { decrypt } = await import('@/lib/encryption')
+            dbPassword = decrypt(project.databasePassword)
+          } catch {
+            dbPassword = ''
+          }
+        }
+        // Keep the key a previous deploy generated (rewriting APP_KEY= empty
+        // made the post-install step generate a new one every deploy).
+        let appKey = ''
+        if (envState.stdout.trim() === 'MANAGED') {
+          const k = await exec(client, `grep -m1 -E '^APP_KEY=' ${shellQuote(`${deployPath}/.env`)} 2>/dev/null || true`, { timeoutMs: 15000 })
+          appKey = k.stdout.trim().replace(/^APP_KEY=/, '').replace(/^['"]|['"]$/g, '')
+        }
+        const envContent = generateLaravelEnv(project, await intendedSiteHost(projectId), dbPassword, appKey)
+        if (!/^DB_HOST=/m.test(envContent)) {
+          stageLog('WARNING: no complete database on record for this site — the .env was written without database settings.')
+        }
         await unlinkSymlinks(client, deployPath, ['.env'])
-        await putFile(client, `${deployPath}/.env`, envContent, { mode: 0o644 })
+        await putFile(client, `${deployPath}/.env`, envContent, { mode: 0o640 })
         // We'll actually run the migrations AFTER the container is up — for
         // now just stage the .env. Mark as completed; the post_install stage
         // will run `php artisan migrate`.
@@ -1670,7 +1711,9 @@ async function deployMethodProject(
       await withConnection(creds, async (client) => {
         const cmds = [
           `docker exec ${shellQuote(containerName)} sh -c 'composer install --no-dev --optimize-autoloader 2>&1 || true'`,
-          `docker exec ${shellQuote(containerName)} sh -c 'php artisan key:generate --force 2>&1 || true'`,
+          // Only when the app has no key yet: regenerating it on every deploy
+          // signed every user out and made encrypted data unreadable.
+          `docker exec ${shellQuote(containerName)} sh -c 'if grep -qE "^APP_KEY=.+" .env 2>/dev/null; then echo "APP_KEY already set"; else php artisan key:generate --force 2>&1 || true; fi'`,
           `docker exec ${shellQuote(containerName)} sh -c 'php artisan migrate --force 2>&1 || true'`,
           `docker exec ${shellQuote(containerName)} sh -c 'php artisan config:cache 2>&1 || true'`,
           `docker exec ${shellQuote(containerName)} sh -c 'php artisan storage:link 2>&1 || true'`,
@@ -1741,7 +1784,7 @@ async function deployMethodProject(
       )
       const state = inspect.stdout.trim()
       if (state !== 'running') throw new Error(`Container state is ${state}, expected running`)
-      stageLog(`Container ${containerName} verified running.`)
+      stageLog('Container verified running.')
       await verifyHttpUpstream(client, { externalPort, containerName, containerPort, stageLog })
     })
   })
@@ -1821,7 +1864,7 @@ async function deployLegacyProject(
 
   await runStage('plan', 'Planning deployment…', async () => {
     stageLog(`Stack: ${stack.name} (legacy pipeline)`)
-    stageLog(`Container: ${containerName} (port ${containerPort} → host ${externalPort})`)
+    console.log(`[deploy ${projectId}] container ${containerName} (${containerPort} -> ${externalPort})`)
   })
 
   // DEMO MODE
@@ -2177,9 +2220,10 @@ export async function stopProject(projectId: string): Promise<{ ok: boolean; mes
     await db.project.update({ where: { id: projectId }, data: { status: 'stopped' } })
     return { ok: true, message: 'Container stopped' }
   } catch (err) {
+    // Returned to the customer: Compose/SSH output loses internal names.
     return {
       ok: false,
-      message: err instanceof Error ? err.message : String(err),
+      message: scrubInternals(err instanceof Error ? err.message : String(err), project),
     }
   }
 }
@@ -2202,9 +2246,10 @@ export async function restartProject(projectId: string): Promise<{ ok: boolean; 
     })
     return { ok: true, message: 'Container restarted' }
   } catch (err) {
+    // Returned to the customer: Compose/SSH output loses internal names.
     return {
       ok: false,
-      message: err instanceof Error ? err.message : String(err),
+      message: scrubInternals(err instanceof Error ? err.message : String(err), project),
     }
   }
 }
@@ -2431,11 +2476,13 @@ export async function removeProjectContainer(projectId: string): Promise<{ ok: b
       sslCertExpiry: null,
     },
   })
+  if (!removalVerified) console.error(`[removeProjectContainer] ${projectId}: container ${containerName} not confirmed removed — check for an orphan holding its port.`)
   return removalVerified
     ? { ok: true, message: 'Container removed' }
     : {
         ok: false,
-        message: `Project record cleaned up, but container ${containerName} could not be confirmed removed on the server — check for an orphan holding its port.`,
+        // Customer-facing (delete warnings): no container name here.
+        message: "The website was deleted, but removing its container on the server could not be confirmed. The details were logged for our team.",
       }
 }
 
@@ -3380,35 +3427,6 @@ networks:
 `
 }
 
-// ─── Laravel .env generation ─────────────────────────────────────────────
-
-function generateLaravelEnv(project: { name: string; databaseHost?: string | null; databaseName?: string | null; databaseUser?: string | null; databasePassword?: string | null }, host: string | null): string {
-  // The site's own domain; never the internal platform subdomain.
-  const url = host ? `https://${host}` : 'http://localhost'
-  // databasePassword is encrypted at rest — we can't decrypt here without
-  // importing decrypt. The deployer's post_install step (which has access
-  // to the encryption module) injects the real value via docker exec.
-  return `APP_NAME=${project.name}
-APP_ENV=production
-APP_KEY=
-APP_DEBUG=false
-APP_URL=${url}
-LOG_CHANNEL=stack
-LOG_LEVEL=info
-DB_CONNECTION=mysql
-DB_HOST=${project.databaseHost || 'db'}
-DB_PORT=3306
-DB_DATABASE=${project.databaseName || 'laravel'}
-DB_USERNAME=${project.databaseUser || 'laravel'}
-DB_PASSWORD=CHANGE_ME
-BROADCAST_DRIVER=log
-CACHE_DRIVER=file
-QUEUE_CONNECTION=sync
-SESSION_DRIVER=file
-SESSION_LIFETIME=120
-`
-}
-
 // ─── Placeholder app generation ──────────────────────────────────────────
 
 function generatePlaceholderApp(methodId: DeploymentMethodId | string, projectName: string): Record<string, string> {
@@ -3554,16 +3572,16 @@ function generateDemoBuildLog(
   const method = project.deploymentMethod || project.stack
   return `APSAMO Panel deployment log
 ==========================
-Project: ${project.name} (${project.slug})
+Project: ${project.name}
 Method:  ${method} (${stackName})
 Target:  ${url ?? 'no domain connected (not routed)'}
 
 [1/13] Planning deployment…                                       OK
-[2/13] Creating project directory /opt/deployhub/projects/${project.slug}… OK
+[2/13] Creating the site folder…                                  OK
 [3/13] Downloading source…                                        OK
 [4/13] Provisioning database…                                     ${method === 'wordpress' || method === 'laravel' ? 'OK (MariaDB container)' : 'skipped'}
 [5/13] Writing Dockerfile…                                        OK
-[6/13] Writing docker-compose.yml (container: ${containerName})… OK
+[6/13] Writing docker-compose.yml…                                OK
 [7/13] docker compose build --progress=plain
  => [internal] load build definition from Dockerfile              0.1s
  => [internal] load metadata for docker.io/library/${method === 'php' || method === 'wordpress' || method === 'laravel' ? 'php:8.2-apache' : method === 'python' ? 'python:3.11-slim' : method === 'static' ? 'nginx:alpine' : 'node:20-alpine'}  1.2s
@@ -3573,8 +3591,8 @@ Target:  ${url ?? 'no domain connected (not routed)'}
  => exporting to image                                             0.4s
 [7/13] Build complete in 5.4s
 [8/13] docker compose up -d
-[8/13] Container ${containerName} started (port ${containerPort} → host ${externalPort})
-[9/13] Connecting to deployhub docker network…                    OK
+[8/13] Container started
+[9/13] Connecting to the platform network…                       OK
 [10/13] Configuring Caddy reverse proxy…                          OK
 [11/13] SSL auto-provisioned via Let's Encrypt (Caddy ACME)       OK
 [12/13] Post-install setup…                                       ${method === 'wordpress' ? 'WordPress core installed' : method === 'laravel' ? 'migrations + config cache' : 'skipped'}

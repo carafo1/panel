@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { authenticateRequest } from '@/lib/auth'
 import { logAudit } from '@/lib/audit'
+import { scrubInternals } from '@/lib/customer-text'
 import { requireProjectAccess } from '@/lib/project-access'
 import { rollbackMigration } from '@/lib/migration'
 import { loadMigrationFor, toMigrationView } from '@/lib/migration/view'
@@ -47,7 +48,7 @@ export async function POST(
     const logLines: string[] = []
     const result = await rollbackMigration(id, {
       onLog: (line) => {
-        logLines.push(line)
+        logLines.push(scrubInternals(line, { slug: row.project?.slug }))
         console.log(`[migration ${id.slice(0, 8)}] ${line}`)
       },
     })
