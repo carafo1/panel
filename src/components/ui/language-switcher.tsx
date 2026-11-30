@@ -14,7 +14,16 @@ export function setLocaleCookie(locale: Locale) {
   document.cookie = `${LOCALE_COOKIE}=${locale}; Path=/; Max-Age=31536000; SameSite=Lax${secure}`
 }
 
-export function LanguageSwitcher({ className, compact = false }: { className?: string; compact?: boolean }) {
+export function LanguageSwitcher({
+  className,
+  compact = false,
+  beforeReload,
+}: {
+  className?: string
+  compact?: boolean
+  /** Runs just before the reload, e.g. to keep the current view in the URL. */
+  beforeReload?: () => void
+}) {
   const locale = useLocale() as Locale
   const t = useTranslations('language')
   const next: Locale = locale === 'ar' ? 'en' : 'ar'
@@ -23,6 +32,7 @@ export function LanguageSwitcher({ className, compact = false }: { className?: s
       type="button"
       onClick={() => {
         setLocaleCookie(next)
+        beforeReload?.()
         window.location.reload()
       }}
       className={cn(
