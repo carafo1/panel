@@ -88,6 +88,16 @@ step "Pausing background worker"
 systemctl stop apsamo-worker 2>/dev/null || true
 ok "Worker paused"
 
+# If any step below fails (e.g. the build is killed for lack of memory), the
+# old build keeps serving, so the worker must run again too: imports, the
+# 5-minute sweeps and billing would otherwise stay stopped until someone
+# notices.
+restart_worker_on_failure() {
+  systemctl start apsamo-worker 2>/dev/null || true
+  echo "Update failed — the previous build keeps running and the worker was started again." >&2
+}
+trap restart_worker_on_failure ERR
+
 # ── Pre-update backup ─────────────────────────────────────────────────────
 if [[ "$BACKUP" == "1" ]]; then
   step "Creating pre-update backup"
@@ -132,8 +142,12 @@ ok "Seed complete"
 
 # ── Build ─────────────────────────────────────────────────────────────────
 step "Building production bundle"
-bun run build
+# Keep the build's JavaScript heap bounded so it collects garbage instead of
+# growing until the kernel kills it on a small server (exit 137).
+NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=2048}" bun run build
 ok "Build complete"
+# From here on the normal path starts (or deliberately holds) the worker.
+trap - ERR
 
 # ── Restart services ──────────────────────────────────────────────────────
 step "Restarting services"
