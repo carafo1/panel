@@ -346,6 +346,7 @@ export default function OverviewPanel() {
           ? 'No change this week'
           : 'No projects yet',
       trendUp: newThisWeek.projects > 0,
+      trendBad: false,
       tab: 'hosting' as DashboardTab,
     },
     {
@@ -361,6 +362,7 @@ export default function OverviewPanel() {
           ? 'No change this week'
           : 'No domains yet',
       trendUp: newThisWeek.domains > 0,
+      trendBad: false,
       tab: 'domains' as DashboardTab,
     },
     {
@@ -374,6 +376,7 @@ export default function OverviewPanel() {
           ? `${successPct}% reached live`
           : 'No deployments yet',
       trendUp: successPct !== null && successPct >= 80,
+      trendBad: successPct !== null && successPct < 80,
       tab: 'deployments' as DashboardTab,
     },
     {
@@ -390,6 +393,7 @@ export default function OverviewPanel() {
         ? `${uptime.monitors} monitor${uptime.monitors === 1 ? '' : 's'}`
         : 'Not monitored yet',
       trendUp: uptime ? uptime.pct >= 99 : false,
+      trendBad: uptime ? uptime.pct < 99 : false,
       tab: 'monitoring' as DashboardTab,
     },
   ]
@@ -444,17 +448,35 @@ export default function OverviewPanel() {
               </div>
               <div className="flex-1 min-w-0">
                 <p className="text-sm text-muted-foreground">{card.title}</p>
-                <p className={`text-2xl font-bold mt-0.5 ${card.title === 'Deployments' && !loading ? 'number-pulse' : ''}`}>{loading ? '...' : card.value}</p>
-                <div className="flex items-center gap-1 mt-1">
-                  {card.trendUp ? (
-                    <TrendingUp className="size-3 text-indigo-500" />
+                <p className={`text-2xl font-bold mt-0.5 ${card.title === 'Deployments' && !loading ? 'number-pulse' : ''}`}>
+                  {loading ? (
+                    <span className="inline-block h-7 w-10 animate-pulse rounded bg-muted align-middle" aria-label="Loading" />
                   ) : (
-                    <TrendingDown className="size-3 text-red-500" />
+                    card.value
                   )}
-                  <span className={`text-[11px] font-medium ${card.trendUp ? 'text-indigo-600' : 'text-red-600'}`}>
-                    {card.trend}
-                  </span>
-                </div>
+                </p>
+                {loading ? (
+                  // Neutral placeholder while loading: the empty-state text
+                  // ("No projects yet") used to flash in red before the data came.
+                  <div className="mt-2 h-3 w-24 animate-pulse rounded bg-muted" aria-hidden="true" />
+                ) : (
+                  <div className="flex items-center gap-1 mt-1">
+                    {card.trendUp ? (
+                      <TrendingUp className="size-3 text-indigo-500" aria-hidden="true" />
+                    ) : card.trendBad ? (
+                      <TrendingDown className="size-3 text-red-500" aria-hidden="true" />
+                    ) : null}
+                    {/* Red only when something is actually wrong; neutral facts
+                        ("No change this week", "Not monitored yet") stay muted. */}
+                    <span
+                      className={`text-[11px] font-medium ${
+                        card.trendUp ? 'text-indigo-600' : card.trendBad ? 'text-red-600' : 'text-muted-foreground'
+                      }`}
+                    >
+                      {card.trend}
+                    </span>
+                  </div>
+                )}
               </div>
               <ArrowUpRight className="size-4 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity relative z-10" />
             </button>
