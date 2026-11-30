@@ -1,0 +1,75 @@
+# Builds the production panel on GitHub for every push to main and publishes
+# it as a release asset, so the server only downloads and installs it
+# (deploy/scripts/update.sh). Building on the 4 GB server is killed for lack
+# of memory next to the mail system.
+#
+# The release is tagged build-<commit sha>; update.sh fetches the build for
+# the exact commit it pulled and checks its sha256. The build holds no
+# secrets: it is compiled with throwaway values and reads the real ones from
+# /opt/apsamo/.env at runtime. Only NEXT_PUBLIC_* values are baked in.
+#
+# Runs on ubuntu-24.04 with Bun 1.4.4 to match the server (Ubuntu 24.04,
+# glibc 2.39, OpenSSL 3), so native modules (Prisma engine, better-sqlite3,
+# ssh2, sharp) are the right Linux builds.
+name: Release build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: release-build-${{ github.sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Generate Prisma client
+        run: bunx prisma generate
+
+      - name: Build
+        run: |
+          export JWT_SECRET="$(openssl rand -base64 32)"
+          export ENCRYPTION_KEY="$(openssl rand -hex 32)"
+          bun run build
+        env:
+          DATABASE_URL: file:./release-build.db
+          NEXT_TELEMETRY_DISABLED: '1'
+          NEXT_PUBLIC_APP_URL: ${{ vars.NEXT_PUBLIC_APP_URL || 'https://panel.apsamo.com' }}
+
+      - name: Package
+        run: bash deploy/scripts/package-build.sh "$GITHUB_SHA" dist
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="build-${GITHUB_SHA}"
+          gh release delete "$tag" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$tag" dist/panel-build.tgz dist/panel-build.tgz.sha256 \
+            --target "$GITHUB_SHA" --prerelease \
+            --title "Panel build ${GITHUB_SHA::7}" \
+            --notes "Production build of ${GITHUB_SHA}. Installed by deploy/scripts/update.sh; not for manual download."
+
+      - name: Remove old builds (keep the last 10)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --limit 200 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | startswith("build-"))] | sort_by(.createdAt) | reverse | .[10:] | .[].tagName' \
+          | while read -r t; do [ -n "$t" ] && gh release delete "$t" --yes --cleanup-tag || true; done
