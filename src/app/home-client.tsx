@@ -581,15 +581,20 @@ export default function HomeClient({
   return (
     <div className="min-h-screen flex flex-col">
       {!isPanelHostView && (
-        <LandingPage
-          onGetStarted={() => openAuthOrRedirect('register')}
-          onLogin={() => openAuthOrRedirect('login')}
-        />
+        // While the full-page sign-in screen covers it, the landing page is
+        // inert: no tabbing into it and hidden from screen readers.
+        <div inert={showAuthModal} className="contents">
+          <LandingPage
+            onGetStarted={() => openAuthOrRedirect('register')}
+            onLogin={() => openAuthOrRedirect('login')}
+          />
+        </div>
       )}
       {(showAuthModal || isPanelHostView) && (
         <AuthModal
           mode={authMode}
           initialResetToken={linkResetToken ?? undefined}
+          dismissible={!isPanelHostView}
           onModeChange={(mode) => {
             setAuthMode(mode)
           }}

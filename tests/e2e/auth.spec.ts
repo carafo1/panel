@@ -16,7 +16,10 @@ test('a wrong password is refused with a visible error and no session', async ({
 
   await signIn(page, CUSTOMER.email, 'definitely-not-the-password')
 
-  await expect(page.getByText('Invalid email or password')).toBeVisible()
+  // Shown in the form itself (announced as an alert) as well as in the toast.
+  // (filtered by text: Next.js's route announcer is also role="alert")
+  await expect(page.getByRole('alert').filter({ hasText: 'Invalid email or password' })).toBeVisible()
+  await expect(page.getByLabel('Password', { exact: true })).toHaveAttribute('aria-invalid', 'true')
   // Still on the sign-in form, not in the dashboard.
   await expect(page.getByLabel('Password', { exact: true })).toBeVisible()
   await expect(sidebar(page)).toHaveCount(0)

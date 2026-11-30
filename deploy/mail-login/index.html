@@ -67,7 +67,7 @@
   --text:#17153A;--text2:#535A72;--muted:#5C6378;
   --heading-2:#4A43B5;
   --feat:#fff;--feat-bd:#E9E7F7;--feat-shadow:0 1px 2px rgba(30,26,71,.04),0 8px 24px rgba(46,38,120,.06);
-  --input:#FBFBFE;--input-bd:#D9D7EB;--input-bd-hover:#BDB9E0;--ph:#767D93;
+  --input:#FBFBFE;--input-bd:#D9D7EB;--input-bd-hover:#BDB9E0;--ph:#6B7186;
   --ctl:#fff;--ctl-bd:#E2E0F2;--menu:#fff;--menu-hover:#F1F0FC;
   --focus:#5B57D6;--focus-ring:rgba(91,87,214,.22);
   --divider:#E7E5F3;
@@ -136,8 +136,7 @@ svg.i{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-widt
 :root[data-theme='dark'] .card{backdrop-filter:blur(22px) saturate(140%);-webkit-backdrop-filter:blur(22px) saturate(140%);}
 
 /* Card header: logo + controls */
-.ctop{display:flex;align-items:center;gap:12px;margin-bottom:28px;}
-.clogo{height:30px;width:auto;}
+.ctop{display:flex;align-items:center;justify-content:flex-end;gap:12px;margin-bottom:20px;}
 .ctrls{margin-inline-start:auto;display:flex;align-items:center;gap:8px;}
 .ibtn{width:44px;height:44px;border-radius:var(--r-sm);border:1px solid var(--ctl-bd);background:var(--ctl);color:var(--text2);display:grid;place-items:center;cursor:pointer;padding:0;font:inherit;transition:border-color .2s,color .2s,background-color .2s;}
 .ibtn:hover{color:var(--text);border-color:var(--input-bd-hover);}
@@ -218,7 +217,8 @@ svg.i{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-widt
   .split{flex-direction:column;}
   .hero{flex:none;padding:40px 20px 4px;text-align:center;}
   .hero-in{max-width:520px;margin:0 auto;}
-  .hero-logo,.feats{display:none;}
+  .feats{display:none;}
+  .hero-logo{height:34px;width:auto;margin:0 auto 14px;}
   .hero-t{font-size:clamp(24px,6.2vw,32px);margin-bottom:8px;}
   .hero-t span{display:inline;}
   .hero-d{font-size:14.5px;margin:0 auto;max-width:420px;}
@@ -266,7 +266,6 @@ svg.i{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-widt
   <main class="fw">
     <div class="card">
       <div class="ctop">
-        <img class="clogo lg-l" src="/apsamo-login/logo-light.png" alt="Apsamo" width="152" height="30"><img class="clogo lg-d" src="/apsamo-login/logo-dark.png" alt="Apsamo" width="152" height="30">
         <div class="ctrls">
           <button type="button" class="ibtn tgl" id="tgl" aria-label="Switch to dark theme">
             <svg class="i moon" aria-hidden="true"><use href="#i-moon"/></svg><svg class="i sun" aria-hidden="true"><use href="#i-sun"/></svg>

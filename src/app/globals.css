@@ -392,3 +392,163 @@
 .custom-scrollbar::-webkit-scrollbar-thumb:hover {
   background: rgba(112, 111, 211, 0.5);
 }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   SIGN-IN SCREEN (src/components/auth/*)
+   Same tokens as the Apsamo Mail sign-in page (deploy/mail-login/index.html)
+   so the two products read as one brand. Light is the default; `.dark` (set
+   by next-themes on <html>) switches to the dark set.
+   ═══════════════════════════════════════════════════════════════════════════ */
+.auth-screen {
+  --auth-bg: #f5f4ff;
+  --auth-card: #ffffff;
+  --auth-card-bd: #e7e5f6;
+  --auth-card-shadow: 0 1px 2px rgba(30, 26, 71, 0.04), 0 24px 60px rgba(46, 38, 120, 0.1);
+  --auth-text: #17153a;
+  --auth-text-2: #535a72;
+  --auth-muted: #5c6378;
+  --auth-heading-2: #4a43b5;
+  --auth-link: #4a43b5;
+  --auth-feat: #ffffff;
+  --auth-feat-bd: #e9e7f7;
+  --auth-feat-shadow: 0 1px 2px rgba(30, 26, 71, 0.04), 0 8px 24px rgba(46, 38, 120, 0.06);
+  --auth-input: #fbfbfe;
+  --auth-input-bd: #d9d7eb;
+  --auth-input-bd-hover: #bdb9e0;
+  --auth-ph: #6b7186;
+  --auth-ctl: #ffffff;
+  --auth-ctl-bd: #e2e0f2;
+  --auth-focus: #5b57d6;
+  --auth-focus-ring: rgba(91, 87, 214, 0.22);
+  --auth-divider: #e7e5f3;
+  --auth-soft: #f1f0fc;
+  --auth-grid-line: rgba(74, 67, 181, 0.07);
+  --auth-glow-1: rgba(136, 136, 255, 0.3);
+  --auth-glow-2: rgba(178, 160, 255, 0.28);
+  --auth-glow-3: rgba(200, 210, 250, 0.55);
+  --auth-err-bg: #fef2f2;
+  --auth-err-bd: #fecaca;
+  --auth-err: #b91c1c;
+  --auth-err-field: #dc2626;
+  --auth-ok-bg: #f1f0fc;
+  --auth-ok-bd: #dcd9f6;
+  --auth-btn: linear-gradient(180deg, #6a67d6 0%, #4a43b5 100%);
+  --auth-btn-shadow: 0 10px 24px rgba(74, 67, 181, 0.3);
+  --auth-tile: linear-gradient(140deg, #8c87f7 0%, #625ae0 50%, #433aae 100%);
+  /* position (fixed) comes from the component's utility classes. */
+  isolation: isolate;
+  background: var(--auth-bg);
+  color: var(--auth-text);
+}
+.dark .auth-screen {
+  --auth-bg: #0b1020;
+  --auth-card: rgba(23, 27, 47, 0.82);
+  --auth-card-bd: rgba(255, 255, 255, 0.08);
+  --auth-card-shadow: 0 30px 80px rgba(8, 10, 25, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --auth-text: #ffffff;
+  --auth-text-2: #b8bed6;
+  --auth-muted: #9aa2c2;
+  --auth-heading-2: #b8bed6;
+  --auth-link: #a9a9ff;
+  --auth-feat: rgba(255, 255, 255, 0.045);
+  --auth-feat-bd: rgba(255, 255, 255, 0.08);
+  --auth-feat-shadow: none;
+  --auth-input: rgba(255, 255, 255, 0.045);
+  --auth-input-bd: rgba(255, 255, 255, 0.14);
+  --auth-input-bd-hover: rgba(255, 255, 255, 0.24);
+  --auth-ph: #8a93b2;
+  --auth-ctl: rgba(255, 255, 255, 0.045);
+  --auth-ctl-bd: rgba(255, 255, 255, 0.1);
+  --auth-focus: #8888ff;
+  --auth-focus-ring: rgba(136, 136, 255, 0.22);
+  --auth-divider: rgba(255, 255, 255, 0.08);
+  --auth-soft: rgba(255, 255, 255, 0.07);
+  --auth-grid-line: rgba(255, 255, 255, 0.045);
+  --auth-glow-1: rgba(112, 111, 211, 0.3);
+  --auth-glow-2: rgba(136, 136, 255, 0.22);
+  --auth-glow-3: rgba(30, 26, 71, 0.55);
+  --auth-err-bg: rgba(239, 68, 68, 0.12);
+  --auth-err-bd: rgba(239, 68, 68, 0.4);
+  --auth-err: #fca5a5;
+  --auth-err-field: #f87171;
+  --auth-ok-bg: rgba(136, 136, 255, 0.1);
+  --auth-ok-bd: rgba(136, 136, 255, 0.28);
+}
+.auth-screen :focus-visible {
+  outline: 2px solid var(--auth-focus);
+  outline-offset: 2px;
+}
+/* Headings receive focus from script on a view change (for screen readers);
+   they are not controls, so no ring. */
+.auth-screen [tabindex='-1']:focus-visible {
+  outline: none;
+}
+:lang(ar) .auth-screen * {
+  letter-spacing: 0 !important;
+}
+/* Faint grid + soft glow behind everything. */
+.auth-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+}
+.auth-backdrop::before {
+  content: '';
+  position: absolute;
+  inset: -20%;
+  background:
+    radial-gradient(40% 40% at 18% 28%, var(--auth-glow-1), transparent 60%),
+    radial-gradient(35% 35% at 82% 20%, var(--auth-glow-2), transparent 60%),
+    radial-gradient(45% 45% at 70% 85%, var(--auth-glow-3), transparent 60%);
+  animation: auth-bg-shift 18s ease-in-out infinite alternate;
+}
+.auth-backdrop::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-size: 44px 44px;
+  background-image:
+    linear-gradient(var(--auth-grid-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--auth-grid-line) 1px, transparent 1px);
+  -webkit-mask-image: radial-gradient(circle at 50% 40%, #000 30%, transparent 80%);
+  mask-image: radial-gradient(circle at 50% 40%, #000 30%, transparent 80%);
+}
+.dark .auth-card {
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  backdrop-filter: blur(22px) saturate(140%);
+}
+.dark .auth-hero-title {
+  background: linear-gradient(90deg, #fff, #b8bed6);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.auth-rise {
+  animation: auth-rise 0.5s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+.auth-fade {
+  animation: auth-fade 0.6s ease both;
+}
+@keyframes auth-bg-shift {
+  0% { transform: translate3d(0, 0, 0) scale(1); }
+  100% { transform: translate3d(2%, -2%, 0) scale(1.08); }
+}
+@keyframes auth-fade {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes auth-rise {
+  from { opacity: 0; transform: translateY(16px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .auth-screen *,
+  .auth-screen *::before,
+  .auth-screen *::after,
+  .auth-backdrop::before {
+    animation: none !important;
+    transition: none !important;
+  }
+}
