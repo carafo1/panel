@@ -395,13 +395,21 @@ if [[ "${SKIP_MAILCOW:-0}" != "1" ]]; then
 
 # ─── Mailcow webmail / admin (added by setup-email.sh) ────────────────
 ${MAIL_SITES} {
-    # Apsamo Mail sign-in page for every Mailcow login on the mail host:
-    # mailboxes (/), administrator (/admin/) and domain administrator
-    # (/domainadmin/). ?classic=1 shows Mailcow's own page (passkeys, 2FA).
+    # One sign-in address for everyone: https://${MAIL_HOSTNAME}/ shows the
+    # Apsamo Mail page, which detects mailbox, domain admin or admin itself.
+    # The old per-role sign-in addresses redirect there; sign-in POSTs, the
+    # dashboards and ?classic=1 (Mailcow's own page, 2FA) still reach Mailcow.
+    @apsamo_login_alias {
+        host ${MAIL_HOSTNAME}
+        method GET HEAD
+        path /admin /admin/ /domainadmin /domainadmin/
+        not query classic=*
+    }
+    redir @apsamo_login_alias / 302
     @apsamo_login {
         host ${MAIL_HOSTNAME}
         method GET HEAD
-        path / /admin /admin/ /domainadmin /domainadmin/
+        path /
         not query classic=*
     }
     handle @apsamo_login {

@@ -21,7 +21,7 @@
 #     3. bun install (in case deps changed)
 #     4. bun run db:push (in case schema changed)
 #     5. bun run seed (re-seed plans/servers/templates if missing)
-#     6. bun run build (production rebuild)
+#     6. Download the build made on GitHub for this commit (BUILD_ON_SERVER=1 builds here)
 #     7. Restart services in order: realtime → worker → panel
 #
 #   The panel will be down for ~30 seconds during restart. For zero-downtime
@@ -141,11 +141,50 @@ bun run scripts/seed-templates-and-payment.ts 2>/dev/null || warn "seed script (
 ok "Seed complete"
 
 # ── Build ─────────────────────────────────────────────────────────────────
-step "Building production bundle"
-# Keep the build's JavaScript heap bounded so it collects garbage instead of
-# growing until the kernel kills it on a small server (exit 137).
-NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=2048}" bun run build
-ok "Build complete"
+# The build is made on GitHub (.github/workflows/release-build.yml) and
+# downloaded here: building on this server next to the mail system runs out
+# of memory, and a killed build used to leave the panel without its files.
+# The running build is only replaced once the new one is complete and
+# verified. BUILD_ON_SERVER=1 builds here instead (manual override).
+SA="$INSTALL_DIR/.next/standalone"
+if [[ "${BUILD_ON_SERVER:-0}" == "1" ]]; then
+  step "Building production bundle (on this server)"
+  NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=2048}" bun run build
+  ok "Build complete"
+else
+  step "Installing the production build for $CURRENT"
+  FULL_SHA="$(git rev-parse HEAD)"
+  REPO_PATH="$(git remote get-url origin | sed -E 's#^(https://|git@)github\.com[:/]##; s#\.git$##')"
+  BASE_URL="https://github.com/$REPO_PATH/releases/download/build-$FULL_SHA"
+  WORK="$(mktemp -d /tmp/apsamo-build.XXXXXX)"
+  WAIT_MIN="${PREBUILT_WAIT_MINUTES:-25}"
+  deadline=$(( $(date +%s) + WAIT_MIN * 60 ))
+  until curl -fsSL --retry 3 -o "$WORK/panel-build.tgz.sha256" "$BASE_URL/panel-build.tgz.sha256" 2>/dev/null; do
+    if (( $(date +%s) >= deadline )); then
+      err "No build published for $FULL_SHA after $WAIT_MIN minutes (GitHub Actions → Release build)."
+      rm -rf "$WORK"
+      false
+    fi
+    echo "  waiting for GitHub to finish building $CURRENT…"
+    sleep 30
+  done
+  curl -fsSL --retry 3 -o "$WORK/panel-build.tgz" "$BASE_URL/panel-build.tgz"
+  ( cd "$WORK" && sha256sum -c panel-build.tgz.sha256 >/dev/null ) || { err "Checksum mismatch for the downloaded build."; rm -rf "$WORK"; false; }
+  mkdir -p "$WORK/x"
+  tar -xzf "$WORK/panel-build.tgz" -C "$WORK/x"
+  [[ -f "$WORK/x/standalone/server.js" ]] || { err "The downloaded build has no server.js."; rm -rf "$WORK"; false; }
+  [[ "$(cat "$WORK/x/standalone/BUILD_COMMIT" 2>/dev/null)" == "$FULL_SHA" ]] || { err "The downloaded build is for another commit."; rm -rf "$WORK"; false; }
+  # Swap in place (same filesystem): the old build stays as standalone.prev
+  # for a rollback.
+  mkdir -p "$INSTALL_DIR/.next"
+  rm -rf "$SA.next"
+  mv "$WORK/x/standalone" "$SA.next"
+  rm -rf "$WORK"
+  rm -rf "$SA.prev"
+  [[ -d "$SA" ]] && mv "$SA" "$SA.prev"
+  mv "$SA.next" "$SA"
+  ok "Build installed (previous build kept as .next/standalone.prev)"
+fi
 # From here on the normal path starts (or deliberately holds) the worker.
 trap - ERR
 
@@ -205,13 +244,34 @@ for svc in $SERVICES; do
   fi
 done
 
-# Quick HTTP check
-HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:3000/ 2>/dev/null || echo "000")
-if [[ "$HTTP_CODE" == "200" ]]; then
-  ok "Panel HTTP check: 200 OK"
+# HTTP check: the page and one of its static files must load. If the new
+# build does not come up within a minute, put the previous one back.
+panel_ok() {
+  local code asset
+  code=$(curl -s -o /tmp/apsamo-home.html -w "%{http_code}" --max-time 10 http://localhost:3000/ 2>/dev/null || echo "000")
+  [[ "$code" == "200" ]] || return 1
+  asset=$(grep -oE '/_next/static/[^"]+\.(css|js)' /tmp/apsamo-home.html | head -1)
+  [[ -z "$asset" ]] && return 0
+  [[ "$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 "http://localhost:3000$asset" 2>/dev/null)" == "200" ]]
+}
+HTTP_OK=0
+for _ in $(seq 1 12); do
+  if panel_ok; then HTTP_OK=1; break; fi
+  sleep 5
+done
+if [[ "$HTTP_OK" == "1" ]]; then
+  ok "Panel HTTP check: page and static files load"
+elif [[ -d "$SA.prev" ]]; then
+  err "The new build did not come up — rolling back to the previous build."
+  rm -rf "$SA.failed"; mv "$SA" "$SA.failed"; mv "$SA.prev" "$SA"
+  systemctl restart apsamo-panel
+  sleep 8
+  if panel_ok; then warn "Rolled back: the previous build is serving again (failed build kept in .next/standalone.failed)."; else err "Rollback did not come up either — check: journalctl -u apsamo-panel -n 50; tail -50 $INSTALL_DIR/logs/panel.log"; fi
+  exit 1
 else
-  warn "Panel HTTP check: $HTTP_CODE (may still be warming up)"
+  err "Panel HTTP check failed (check: tail -50 $INSTALL_DIR/logs/panel.log)"
 fi
+rm -f /tmp/apsamo-home.html
 
 echo ""
 echo "${BOLD}══════════════════════════════════════════════${NC}"
