@@ -216,6 +216,13 @@ async function main() {
 
   await seedPaymentMethods()
 
+  // Email hosting plans (Starter/Business/Professional). Nothing created them
+  // before, so the Email Hosting page told customers "no plans available".
+  // Existing rows keep the price and copy an admin may have changed.
+  const { seedEmailPlans } = await import('../src/lib/email-hosting')
+  const emailPlans = await seedEmailPlans()
+  console.log(`[seed-email-plans] created=${emailPlans.created}, updated=${emailPlans.updated}`)
+
   const totalTemplates = await db.template.count()
   console.log(`[seed-templates] total templates in DB: ${totalTemplates}`)
   process.exit(0)
