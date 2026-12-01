@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useId } from 'react'
 import { toast } from 'sonner'
 import { apiFetch, useAuthStore, ApiRequestError } from '@/store/auth-store'
 import {
@@ -9,8 +9,9 @@ import {
   ArrowLeftRight,
   FileText, Database, Server, Mail, KeyRound, Power, Send, Eye, EyeOff,
   ShieldCheck, ShieldOff, Sparkles, Download, ShoppingBag, Wallet,
-  TrendingUp, Calendar, ExternalLink, ChevronRight, Zap, BadgeDollarSign,
+  TrendingUp, Calendar, ExternalLink, ChevronRight, Zap, BadgeDollarSign, Link2,
 } from 'lucide-react'
+import { normalizeDomainInput } from '@/lib/hostname-zone'
 import {
   Card, CardContent, CardDescription, CardHeader, CardTitle,
 } from '@/components/ui/card'
@@ -139,6 +140,21 @@ function useDomainQuote(domain: string | null, kind: string, years: number) {
   return { methods, quote, loading, error }
 }
 
+/**
+ * The server's own reason for a failed call. Validation answers carry a
+ * generic "Validation failed" message with the real reason in errors[0], so
+ * prefer that one.
+ */
+function serverMessage(err: unknown, fallback = 'Please try again.'): string {
+  if (err instanceof ApiRequestError) {
+    const errors = Array.isArray(err.body.errors) ? (err.body.errors as Array<{ message?: unknown }>) : []
+    const first = errors.find((e) => typeof e?.message === 'string' && e.message)?.message as string | undefined
+    if (first && (!err.message || /^validation failed$/i.test(err.message))) return first
+    return err.message || first || fallback
+  }
+  return (err as Error)?.message || fallback
+}
+
 /** Toast for a failed checkout call, keeping the server's reason visible. */
 function checkoutErrorToast(err: unknown) {
   const status = err instanceof ApiRequestError ? err.status : undefined
@@ -163,27 +179,33 @@ function RegistrantFields({
 }) {
   const set = (k: keyof Registrant) => (e: React.ChangeEvent<HTMLInputElement>) =>
     onChange({ ...value, [k]: e.target.value })
+  const uid = useId()
+  const id = (k: keyof Registrant) => `${uid}-${k}`
 
   return (
     <div className="space-y-3">
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="space-y-1.5">
-          <Label className="text-xs">First name *</Label>
-          <Input value={value.firstName} onChange={set('firstName')} disabled={disabled} />
+          <Label htmlFor={id('firstName')} className="text-xs">First name *</Label>
+          <Input id={id('firstName')} autoComplete="given-name" required value={value.firstName} onChange={set('firstName')} disabled={disabled} />
         </div>
         <div className="space-y-1.5">
-          <Label className="text-xs">Last name *</Label>
-          <Input value={value.lastName} onChange={set('lastName')} disabled={disabled} />
+          <Label htmlFor={id('lastName')} className="text-xs">Last name *</Label>
+          <Input id={id('lastName')} autoComplete="family-name" required value={value.lastName} onChange={set('lastName')} disabled={disabled} />
         </div>
       </div>
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="space-y-1.5">
-          <Label className="text-xs">Email *</Label>
-          <Input type="email" value={value.email} onChange={set('email')} disabled={disabled} />
+          <Label htmlFor={id('email')} className="text-xs">Email *</Label>
+          <Input id={id('email')} type="email" autoComplete="email" required value={value.email} onChange={set('email')} disabled={disabled} />
         </div>
         <div className="space-y-1.5">
-          <Label className="text-xs">Phone *</Label>
+          <Label htmlFor={id('phone')} className="text-xs">Phone *</Label>
           <Input
+            id={id('phone')}
+            type="tel"
+            autoComplete="tel"
+            required
             placeholder="+252612345678"
             value={value.phone}
             onChange={set('phone')}
@@ -192,31 +214,34 @@ function RegistrantFields({
         </div>
       </div>
       <div className="space-y-1.5">
-        <Label className="text-xs">Organization (optional)</Label>
-        <Input value={value.organization} onChange={set('organization')} disabled={disabled} />
+        <Label htmlFor={id('organization')} className="text-xs">Organization (optional)</Label>
+        <Input id={id('organization')} autoComplete="organization" value={value.organization} onChange={set('organization')} disabled={disabled} />
       </div>
       <div className="space-y-1.5">
-        <Label className="text-xs">Street address *</Label>
-        <Input value={value.address1} onChange={set('address1')} disabled={disabled} />
+        <Label htmlFor={id('address1')} className="text-xs">Street address *</Label>
+        <Input id={id('address1')} autoComplete="address-line1" required value={value.address1} onChange={set('address1')} disabled={disabled} />
       </div>
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="space-y-1.5">
-          <Label className="text-xs">City *</Label>
-          <Input value={value.city} onChange={set('city')} disabled={disabled} />
+          <Label htmlFor={id('city')} className="text-xs">City *</Label>
+          <Input id={id('city')} autoComplete="address-level2" required value={value.city} onChange={set('city')} disabled={disabled} />
         </div>
         <div className="space-y-1.5">
-          <Label className="text-xs">State / region</Label>
-          <Input value={value.state} onChange={set('state')} disabled={disabled} />
+          <Label htmlFor={id('state')} className="text-xs">State / region</Label>
+          <Input id={id('state')} autoComplete="address-level1" value={value.state} onChange={set('state')} disabled={disabled} />
         </div>
       </div>
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="space-y-1.5">
-          <Label className="text-xs">Postal code *</Label>
-          <Input value={value.postalCode} onChange={set('postalCode')} disabled={disabled} />
+          <Label htmlFor={id('postalCode')} className="text-xs">Postal code *</Label>
+          <Input id={id('postalCode')} autoComplete="postal-code" required value={value.postalCode} onChange={set('postalCode')} disabled={disabled} />
         </div>
         <div className="space-y-1.5">
-          <Label className="text-xs">Country code *</Label>
+          <Label htmlFor={id('country')} className="text-xs">Country code *</Label>
           <Input
+            id={id('country')}
+            autoComplete="country"
+            required
             placeholder="SO"
             maxLength={2}
             value={value.country}
@@ -378,9 +403,34 @@ interface Domain {
   whoisPrivacy: boolean | null
   locked: boolean | null
   premium: boolean
-  nameservers?: string | null
+  /** The API returns an array; older payloads sent a JSON string. */
+  nameservers?: string[] | string | null
   dnsRecords?: DnsRecord[]
   projectId?: string | null
+}
+
+/**
+ * A domain one of the customer's websites uses that has no row in My Domains
+ * yet (GET /api/domains → websiteDomains). "Manage DNS" creates the row.
+ */
+interface WebsiteOnlyDomain {
+  name: string
+  status: string
+  mode: 'external'
+  sites: Array<{ projectId: string; projectName: string; hostname: string; verified: boolean }>
+}
+
+function parseNameservers(v: Domain['nameservers']): string[] {
+  if (Array.isArray(v)) return v.filter((n): n is string => typeof n === 'string')
+  if (typeof v === 'string' && v.trim()) {
+    try {
+      const parsed = JSON.parse(v)
+      return Array.isArray(parsed) ? parsed.filter((n): n is string => typeof n === 'string') : []
+    } catch {
+      return v.split(/[\s,]+/).filter(Boolean)
+    }
+  }
+  return []
 }
 
 interface DnsRecord {
@@ -467,6 +517,9 @@ export default function DomainsPanel() {
   const [tab, setTab] = useState<Tab>('search')
   const [selectedDomainId, setSelectedDomainId] = useState<string | null>(null)
   const [transferOpen, setTransferOpen] = useState(false)
+  const [connectOpen, setConnectOpen] = useState(false)
+  /** Bumped to make My Domains reload after a domain is connected. */
+  const [domainsVersion, setDomainsVersion] = useState(0)
   const [globalMarkup, setGlobalMarkup] = useState<number | null>(null)
   const { user } = useAuthStore()
   const isAdmin = user?.role === 'admin' || user?.role === 'super_admin'
@@ -508,7 +561,7 @@ export default function DomainsPanel() {
             Search and register new domains, or connect one you already own
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {/* Markup is the reseller margin — admin-only. Showing it to a
               customer reveals our profit on every domain (and the old
               "markup loading…" placeholder leaked into their view). */}
@@ -518,12 +571,27 @@ export default function DomainsPanel() {
               {`$${globalMarkup.toFixed(2)} markup applied`}
             </Badge>
           )}
+          <Button variant="outline" size="sm" onClick={() => setConnectOpen(true)}>
+            <Link2 className="h-4 w-4 me-1.5" aria-hidden="true" />
+            Connect a domain you own
+          </Button>
           <Button variant="outline" size="sm" onClick={() => setTransferOpen(true)}>
-            <Send className="h-4 w-4 me-1.5" />
+            <Send className="h-4 w-4 me-1.5" aria-hidden="true" />
             Transfer Domain
           </Button>
         </div>
       </div>
+
+      {connectOpen && (
+        <ConnectDomainDialog
+          onClose={() => setConnectOpen(false)}
+          onConnected={(id) => {
+            setConnectOpen(false)
+            setDomainsVersion((v) => v + 1)
+            setSelectedDomainId(id)
+          }}
+        />
+      )}
 
       {transferOpen && (
         <TransferDomainDialog
@@ -560,7 +628,11 @@ export default function DomainsPanel() {
           <SearchTab onRegistered={() => setTab('orders')} />
         </TabsContent>
         <TabsContent value="domains" className="mt-6">
-          <DomainsListTab onSelect={setSelectedDomainId} />
+          <DomainsListTab
+            key={domainsVersion}
+            onSelect={setSelectedDomainId}
+            onConnect={() => setConnectOpen(true)}
+          />
         </TabsContent>
         <TabsContent value="orders" className="mt-6">
           <OrdersTab onSearch={() => setTab('search')} onOpenDomain={setSelectedDomainId} />
@@ -1220,6 +1292,115 @@ function RegisterDialog({
   )
 }
 
+// ─── Connect a domain you own ─────────────────────────────────────────────────
+
+/**
+ * Adds a domain registered elsewhere to My Domains (POST /api/domains). No
+ * registrar call and no payment: it only creates the record that lets the
+ * customer manage its DNS here and use it for websites and email.
+ */
+function ConnectDomainDialog({
+  onClose,
+  onConnected,
+}: {
+  onClose: () => void
+  onConnected: (id: string) => void
+}) {
+  const [domain, setDomain] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+
+  const submit = async () => {
+    const name = normalizeDomainInput(domain)
+    setDomain(name)
+    if (!name) {
+      setError('Enter the domain you own, like example.com.')
+      return
+    }
+    if (!/^([a-z0-9-]+\.)+[a-z]{2,}$/.test(name)) {
+      setError('That does not look like a domain. Use a format like example.com.')
+      return
+    }
+    setError(null)
+    setSaving(true)
+    try {
+      const data = await apiFetch<{ domain: { id: string; name: string }; created: boolean }>('/domains', {
+        method: 'POST',
+        body: JSON.stringify({ domain: name }),
+      })
+      toast.success(data.created ? `${data.domain.name} added to My Domains` : `${data.domain.name} is already in My Domains`)
+      onConnected(data.domain.id)
+    } catch (err) {
+      setError(serverMessage(err, 'The domain could not be added. Try again.'))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && !saving && onClose()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Link2 className="h-5 w-5 text-indigo-500" aria-hidden="true" />
+            Connect a domain you own
+          </DialogTitle>
+          <DialogDescription>
+            For a domain registered with another provider. It stays registered there; you
+            manage its DNS here and can use it for websites and email. Nothing is charged.
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          noValidate
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void submit()
+          }}
+        >
+          <div className="space-y-2">
+            <Label htmlFor="connect-domain-name">Domain</Label>
+            <Input
+              id="connect-domain-name"
+              placeholder="example.com"
+              value={domain}
+              onChange={(e) => {
+                setDomain(e.target.value)
+                setError(null)
+              }}
+              onBlur={() => setDomain((v) => normalizeDomainInput(v))}
+              className="font-mono"
+              autoFocus
+              autoCapitalize="off"
+              autoComplete="off"
+              spellCheck={false}
+              aria-invalid={!!error}
+              aria-describedby={error ? 'connect-domain-error connect-domain-hint' : 'connect-domain-hint'}
+            />
+            {error && (
+              <p id="connect-domain-error" role="alert" className="text-sm text-destructive">
+                {error}
+              </p>
+            )}
+            <p id="connect-domain-hint" className="text-xs text-muted-foreground">
+              Enter the main domain (example.com), not a subdomain.
+            </p>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose} disabled={saving}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={saving || !domain.trim()}>
+              {saving ? <Loader2 className="h-4 w-4 animate-spin me-2" aria-hidden="true" /> : <Link2 className="h-4 w-4 me-2" aria-hidden="true" />}
+              Connect domain
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 // ─── Transfer Domain Dialog (standalone — opens from main panel header) ───────
 
 function TransferDomainDialog({
@@ -1400,10 +1581,12 @@ function TransferDomainDialog({
 
 // ─── Domains List Tab ─────────────────────────────────────────────────────────
 
-function DomainsListTab({ onSelect }: { onSelect: (id: string) => void }) {
+function DomainsListTab({ onSelect, onConnect }: { onSelect: (id: string) => void; onConnect: () => void }) {
   const [domains, setDomains] = useState<Domain[]>([])
+  const [websiteOnly, setWebsiteOnly] = useState<WebsiteOnlyDomain[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [linking, setLinking] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -1413,6 +1596,7 @@ function DomainsListTab({ onSelect }: { onSelect: (id: string) => void }) {
       // Handle both array and envelope responses
       const list = Array.isArray(data) ? data : data.data || data.domains || []
       setDomains(list)
+      setWebsiteOnly(Array.isArray(data?.websiteDomains) ? data.websiteDomains : [])
     } catch (err) {
       setLoadError((err as Error).message || 'Please try again.')
     } finally {
@@ -1446,16 +1630,36 @@ function DomainsListTab({ onSelect }: { onSelect: (id: string) => void }) {
     )
   }
 
-  if (domains.length === 0) {
+  // Creates (or reuses) the external Domain row for a website's domain, then
+  // opens it so its DNS can be managed.
+  const manage = async (name: string) => {
+    setLinking(name)
+    try {
+      const data = await apiFetch<{ domain: { id: string } }>('/domains', {
+        method: 'POST',
+        body: JSON.stringify({ domain: name }),
+      })
+      onSelect(data.domain.id)
+    } catch (err) {
+      toast.error(`Could not open ${name}`, { description: serverMessage(err) })
+    } finally {
+      setLinking(null)
+    }
+  }
+
+  if (domains.length === 0 && websiteOnly.length === 0) {
     return (
       <Card>
         <CardContent className="flex flex-col items-center justify-center py-16 text-center">
-          <Globe className="h-12 w-12 text-muted-foreground mb-3" />
+          <Globe className="h-12 w-12 text-muted-foreground mb-3" aria-hidden="true" />
           <h3 className="font-semibold text-lg">No domains yet</h3>
           <p className="text-sm text-muted-foreground mt-1 max-w-sm">
-            Search for a domain and register it to get started. A new domain appears here once
-            its payment is confirmed; until then you can follow it under Orders.
+            Register a new domain under Search, or connect one you already own. A new registration
+            appears here once its payment is confirmed; until then you can follow it under Orders.
           </p>
+          <Button variant="outline" size="sm" className="mt-4" onClick={onConnect}>
+            <Link2 className="h-3.5 w-3.5 me-1.5" aria-hidden="true" /> Connect a domain you own
+          </Button>
         </CardContent>
       </Card>
     )
@@ -1463,6 +1667,49 @@ function DomainsListTab({ onSelect }: { onSelect: (id: string) => void }) {
 
   return (
     <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      {websiteOnly.map((w) => (
+        <Card key={`website-${w.name}`} data-testid="website-domain-card">
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base flex items-center gap-2 min-w-0">
+              <Globe className="h-4 w-4 text-indigo-500 flex-shrink-0" aria-hidden="true" />
+              <span className="truncate">{w.name}</span>
+            </CardTitle>
+            <div className="flex items-center gap-2 mt-2 flex-wrap">
+              <Badge className={statusColor(w.status)} variant="outline">
+                {statusLabel(w.status)}
+              </Badge>
+              <ModeBadge mode="external" />
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-3 text-sm">
+            <div>
+              <div className="text-xs text-muted-foreground">Used by</div>
+              <ul className="mt-1 space-y-0.5">
+                {w.sites.map((site) => (
+                  <li key={`${site.projectId}-${site.hostname}`} className="flex items-center justify-between gap-2">
+                    <span className="truncate font-mono text-xs">{site.hostname}</span>
+                    <span className="truncate text-xs text-muted-foreground">{site.projectName}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              className="w-full"
+              onClick={() => void manage(w.name)}
+              disabled={linking === w.name}
+            >
+              {linking === w.name ? (
+                <Loader2 className="h-3.5 w-3.5 me-1.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Database className="h-3.5 w-3.5 me-1.5" aria-hidden="true" />
+              )}
+              Manage DNS
+            </Button>
+          </CardContent>
+        </Card>
+      ))}
       {domains.map((d) => {
         const days = daysUntil(d.expiresAt)
         const expiringSoon = days !== null && days < 30 && days >= 0
@@ -1588,14 +1835,16 @@ function ModeBadge({ mode }: { mode?: 'managed' | 'external' }) {
   if (mode === 'managed') {
     return (
       <Badge variant="outline" className="bg-indigo-500/15 text-indigo-600 border-indigo-500/30 text-[10px]">
-        Registered with us
+        <ShieldCheck className="h-3 w-3 me-1" aria-hidden="true" />
+        Registered here
       </Badge>
     )
   }
   if (mode === 'external') {
     return (
-      <Badge variant="outline" className="bg-sky-500/15 text-sky-700 dark:text-sky-400 border-sky-500/30 text-[10px]">
-        Connected
+      <Badge variant="outline" className="border-dashed border-muted-foreground/40 bg-transparent text-muted-foreground text-[10px]">
+        <ExternalLink className="h-3 w-3 me-1" aria-hidden="true" />
+        External
       </Badge>
     )
   }
@@ -1890,18 +2139,22 @@ function OverviewSection({ domain }: { domain: Domain }) {
   )
 }
 
-function NameserversSection({ domain, onUpdated }: { domain: Domain; onUpdated: () => void }) {
-  const [nameservers, setNameservers] = useState<string[]>(['', ''])
-  const [saving, setSaving] = useState(false)
+/** At least two rows, so there is always somewhere to type. */
+function padNameservers(ns: string[]): string[] {
+  return ns.length >= 2 ? ns : [...ns, '', ''].slice(0, 2)
+}
 
+function NameserversSection({ domain, onUpdated }: { domain: Domain; onUpdated: () => void }) {
+  const current = parseNameservers(domain.nameservers)
+  const [nameservers, setNameservers] = useState<string[]>(() => padNameservers(current))
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const currentKey = current.join(',')
+
+  // Show what the registry has now; refresh when the domain reloads.
   useEffect(() => {
-    try {
-      const ns = domain.nameservers ? JSON.parse(domain.nameservers) : []
-      setNameservers(ns.length >= 2 ? ns : [...ns, '', ''].slice(0, 2))
-    } catch {
-      setNameservers(['', ''])
-    }
-  }, [domain.nameservers])
+    setNameservers(padNameservers(currentKey ? currentKey.split(',') : []))
+  }, [currentKey])
 
   const update = (i: number, val: string) => {
     const next = [...nameservers]
@@ -1913,20 +2166,26 @@ function NameserversSection({ domain, onUpdated }: { domain: Domain; onUpdated: 
   const remove = (i: number) => nameservers.length > 2 && setNameservers(nameservers.filter((_, idx) => idx !== i))
 
   const save = async () => {
-    const clean = nameservers.map((n) => n.trim()).filter(Boolean)
-    if (clean.length < 2) { toast.error('At least 2 nameservers required'); return }
+    const clean = nameservers.map((n) => n.trim().toLowerCase().replace(/\.$/, '')).filter(Boolean)
+    if (clean.length < 2) {
+      setError('Enter at least two nameservers.')
+      return
+    }
+    setError(null)
     setSaving(true)
     try {
-      await apiFetch(`/domains/${domain.id}/nameservers`, {
+      const data = await apiFetch<{ data?: { nameservers?: string[] } }>(`/domains/${domain.id}/nameservers`, {
         method: 'PUT',
         body: JSON.stringify({ nameservers: clean }),
       })
+      // Keep what was saved on screen (the server echoes it back).
+      setNameservers(padNameservers(data?.data?.nameservers ?? clean))
       toast.success('Nameservers updated', {
-        description: `${clean.length} nameservers configured via Apsamo`,
+        description: `${domain.name} now uses ${clean.join(', ')}. Changes can take a few hours to spread.`,
       })
       onUpdated()
     } catch (err) {
-      toast.error('Failed to update nameservers', { description: (err as Error).message })
+      setError(serverMessage(err, 'The nameservers could not be saved. Try again.'))
     } finally {
       setSaving(false)
     }
@@ -1939,26 +2198,45 @@ function NameserversSection({ domain, onUpdated }: { domain: Domain; onUpdated: 
           <Server className="h-5 w-5 text-indigo-500" />
           Custom Nameservers
         </CardTitle>
-        <CardDescription>Set the authoritative nameservers for this domain (2–13 allowed)</CardDescription>
+        <CardDescription>
+          {current.length > 0
+            ? <>Currently: <span className="font-mono">{current.join(', ')}</span></>
+            : 'Set the authoritative nameservers for this domain (2–13 allowed)'}
+        </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
         {nameservers.map((ns, i) => (
           <div key={i} className="flex gap-2">
-            <div className="flex items-center gap-2 text-sm text-muted-foreground w-8">ns{i + 1}</div>
+            <Label htmlFor={`ns-${domain.id}-${i}`} className="flex items-center text-sm font-normal text-muted-foreground w-8 shrink-0">
+              ns{i + 1}
+            </Label>
             <Input
+              id={`ns-${domain.id}-${i}`}
               placeholder={`ns${i + 1}.example.com`}
               value={ns}
-              onChange={(e) => update(i, e.target.value)}
+              onChange={(e) => {
+                update(i, e.target.value)
+                setError(null)
+              }}
               className="font-mono"
+              autoCapitalize="off"
+              spellCheck={false}
+              aria-invalid={!!error}
+              aria-describedby={error ? `ns-${domain.id}-error` : undefined}
             />
             {nameservers.length > 2 && (
-              <Button variant="outline" size="icon" onClick={() => remove(i)}>
-                <Trash2 className="h-4 w-4" />
+              <Button variant="outline" size="icon" onClick={() => remove(i)} aria-label={`Remove nameserver ${i + 1}`}>
+                <Trash2 className="h-4 w-4" aria-hidden="true" />
               </Button>
             )}
           </div>
         ))}
-        <div className="flex gap-2">
+        {error && (
+          <p id={`ns-${domain.id}-error`} role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        )}
+        <div className="flex flex-wrap gap-2">
           {nameservers.length < 13 && (
             <Button variant="outline" size="sm" onClick={add}>
               <Plus className="h-4 w-4 me-1" /> Add Nameserver
@@ -2038,6 +2316,7 @@ function DnsSection({ domain, onUpdated }: { domain: Domain; onUpdated: () => vo
           !(
             r.type === 'MX' ||
             r.name === '_dmarc' ||
+            (r.type === 'CNAME' && (r.name === 'autodiscover' || r.name === 'autoconfig')) ||
             (r.type === 'TXT' && r.name === '@' && r.value?.startsWith('v=spf1')) ||
             // Replace DKIM only with a real key; always drop a placeholder
             // that an older version of this screen may have saved.
@@ -2065,7 +2344,7 @@ function DnsSection({ domain, onUpdated }: { domain: Domain; onUpdated: () => vo
       toast.success('DNS records saved', { description: `${records.length} records synced to Apsamo` })
       onUpdated()
     } catch (err) {
-      toast.error('Failed to save DNS', { description: (err as Error).message })
+      toast.error('Failed to save DNS', { description: serverMessage(err) })
     } finally {
       setSaving(false)
     }
@@ -2074,7 +2353,7 @@ function DnsSection({ domain, onUpdated }: { domain: Domain; onUpdated: () => vo
   return (
     <Card>
       <CardHeader>
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <CardTitle className="flex items-center gap-2 text-lg">
               <Database className="h-5 w-5 text-indigo-500" />
@@ -2088,52 +2367,110 @@ function DnsSection({ domain, onUpdated }: { domain: Domain; onUpdated: () => vo
         </div>
       </CardHeader>
       <CardContent className="space-y-3">
-        <div className="rounded-md border max-h-96 overflow-y-auto">
-          <Table>
-            <TableHeader className="sticky top-0 bg-background">
-              <TableRow>
-                <TableHead className="w-24">Type</TableHead>
-                <TableHead className="w-28">Name</TableHead>
-                <TableHead>Value</TableHead>
-                <TableHead className="w-20">TTL</TableHead>
-                <TableHead className="w-16">Prio</TableHead>
-                <TableHead className="w-10"></TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {records.map((r, i) => (
-                <TableRow key={i}>
-                  <TableCell>
-                    <Select value={r.type} onValueChange={(v) => updateRecord(i, 'type', v)}>
-                      <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        {RECORD_TYPES.map((t) => <SelectItem key={t} value={t}>{t}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
-                  </TableCell>
-                  <TableCell>
-                    <Input className="h-8 text-xs font-mono" value={r.name} onChange={(e) => updateRecord(i, 'name', e.target.value)} />
-                  </TableCell>
-                  <TableCell>
-                    <Input className="h-8 text-xs font-mono" value={r.value} onChange={(e) => updateRecord(i, 'value', e.target.value)} />
-                  </TableCell>
-                  <TableCell>
-                    <Input className="h-8 text-xs font-mono" type="number" value={r.ttl} onChange={(e) => updateRecord(i, 'ttl', Number(e.target.value))} />
-                  </TableCell>
-                  <TableCell>
-                    <Input className="h-8 text-xs font-mono" type="number" value={r.priority || ''} onChange={(e) => updateRecord(i, 'priority', Number(e.target.value))} />
-                  </TableCell>
-                  <TableCell>
-                    <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => removeRecord(i)}>
-                      <Trash2 className="h-3 w-3 text-red-500" />
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
-        <div className="flex gap-2">
+        {records.length === 0 ? (
+          <p className="rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground">
+            No DNS records yet. Add one, or use Email DNS to add the mail records.
+          </p>
+        ) : (
+          /* One row per record. Below md each record is a small card with
+             labelled fields; from md the fields line up as columns. */
+          <div className="rounded-md border md:max-h-[28rem] md:overflow-y-auto">
+            <div className="sticky top-0 z-10 hidden grid-cols-[6rem_9rem_minmax(0,1fr)_6rem_5rem_2.5rem] gap-2 border-b bg-background px-3 py-2 text-xs font-medium text-muted-foreground md:grid" aria-hidden="true">
+              <span>Type</span>
+              <span>Name</span>
+              <span>Value</span>
+              <span>TTL</span>
+              <span>Priority</span>
+              <span />
+            </div>
+            <ul className="divide-y" aria-label={`DNS records for ${domain.name}`}>
+              {records.map((r, i) => {
+                const fid = (f: string) => `dns-${domain.id}-${i}-${f}`
+                const label = `record ${i + 1}`
+                return (
+                  <li
+                    key={i}
+                    className="grid grid-cols-2 gap-2 p-3 md:grid-cols-[6rem_9rem_minmax(0,1fr)_6rem_5rem_2.5rem] md:items-center"
+                  >
+                    <div className="space-y-1 md:space-y-0">
+                      <Label htmlFor={fid('type')} className="text-xs text-muted-foreground md:sr-only">Type</Label>
+                      <Select value={r.type} onValueChange={(v) => updateRecord(i, 'type', v)}>
+                        <SelectTrigger id={fid('type')} className="h-9 w-full text-xs" aria-label={`Type, ${label}`}>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {RECORD_TYPES.map((t) => <SelectItem key={t} value={t}>{t}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1 md:space-y-0">
+                      <Label htmlFor={fid('name')} className="text-xs text-muted-foreground md:sr-only">Name</Label>
+                      <Input
+                        id={fid('name')}
+                        className="h-9 text-xs font-mono"
+                        value={r.name}
+                        onChange={(e) => updateRecord(i, 'name', e.target.value)}
+                        aria-label={`Name, ${label}`}
+                        autoCapitalize="off"
+                        spellCheck={false}
+                      />
+                    </div>
+                    <div className="col-span-2 space-y-1 md:col-span-1 md:space-y-0">
+                      <Label htmlFor={fid('value')} className="text-xs text-muted-foreground md:sr-only">Value</Label>
+                      <Input
+                        id={fid('value')}
+                        className="h-9 text-xs font-mono"
+                        value={r.value}
+                        onChange={(e) => updateRecord(i, 'value', e.target.value)}
+                        aria-label={`Value, ${label}`}
+                        autoCapitalize="off"
+                        spellCheck={false}
+                      />
+                    </div>
+                    <div className="space-y-1 md:space-y-0">
+                      <Label htmlFor={fid('ttl')} className="text-xs text-muted-foreground md:sr-only">TTL (seconds)</Label>
+                      <Input
+                        id={fid('ttl')}
+                        className="h-9 text-xs font-mono"
+                        type="number"
+                        inputMode="numeric"
+                        value={r.ttl}
+                        onChange={(e) => updateRecord(i, 'ttl', Number(e.target.value))}
+                        aria-label={`TTL in seconds, ${label}`}
+                      />
+                    </div>
+                    <div className="space-y-1 md:space-y-0">
+                      <Label htmlFor={fid('priority')} className="text-xs text-muted-foreground md:sr-only">Priority</Label>
+                      <Input
+                        id={fid('priority')}
+                        className="h-9 text-xs font-mono"
+                        type="number"
+                        inputMode="numeric"
+                        value={r.priority || ''}
+                        onChange={(e) => updateRecord(i, 'priority', Number(e.target.value))}
+                        aria-label={`Priority, ${label}`}
+                        placeholder={r.type === 'MX' || r.type === 'SRV' ? 'Required' : '—'}
+                      />
+                    </div>
+                    <div className="col-span-2 flex justify-end md:col-span-1">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-9 text-red-600 hover:text-red-700 md:w-9 md:px-0"
+                        onClick={() => removeRecord(i)}
+                        aria-label={`Delete ${r.type} record ${r.name || '@'}${r.value ? ` → ${r.value}` : ''}`}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span className="md:sr-only">Delete</span>
+                      </Button>
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        )}
+        <div className="flex flex-wrap gap-2">
           <Button variant="outline" size="sm" onClick={addRecord}>
             <Plus className="h-4 w-4 me-1" /> Add Record
           </Button>
@@ -2228,10 +2565,15 @@ function SecuritySection({ domain, onUpdated }: { domain: Domain; onUpdated: () 
         method: 'PUT',
         body: JSON.stringify({ [bodyKey]: value }),
       })
-      toast.success(`${field} ${value ? 'enabled' : 'disabled'}`)
+      const words: Record<typeof field, [string, string]> = {
+        whoisPrivacy: ['WHOIS privacy turned on', 'WHOIS privacy turned off'],
+        locked: ['Registrar lock turned on', 'Registrar lock turned off'],
+        autoRenew: ['Auto-renew turned on', 'Auto-renew turned off'],
+      }
+      toast.success(words[field][value ? 0 : 1], { description: domain.name })
       onUpdated()
     } catch (err) {
-      toast.error('Update failed', { description: (err as Error).message })
+      toast.error('That change was not saved', { description: serverMessage(err) })
     } finally {
       setBusy(null)
     }
@@ -2331,18 +2673,25 @@ function SecurityToggle({
   disabled: boolean
   onToggle: (v: boolean) => void
 }) {
+  const uid = useId()
   return (
-    <div className="flex items-center justify-between">
+    <div className="flex items-center justify-between gap-3">
       <div className="flex items-start gap-3">
         <div className={`mt-0.5 rounded-md p-1.5 ${checked ? 'bg-indigo-500/15' : 'bg-muted'}`}>
-          <Icon className={`h-4 w-4 ${checked ? 'text-indigo-500' : 'text-muted-foreground'}`} />
+          <Icon className={`h-4 w-4 ${checked ? 'text-indigo-500' : 'text-muted-foreground'}`} aria-hidden="true" />
         </div>
         <div>
-          <div className="font-medium text-sm">{title}</div>
-          <div className="text-xs text-muted-foreground">{description}</div>
+          <Label htmlFor={`${uid}-switch`} className="font-medium text-sm">{title}</Label>
+          <div id={`${uid}-desc`} className="text-xs text-muted-foreground">{description}</div>
         </div>
       </div>
-      <Switch checked={checked} disabled={disabled} onCheckedChange={onToggle} />
+      <Switch
+        id={`${uid}-switch`}
+        checked={checked}
+        disabled={disabled}
+        onCheckedChange={onToggle}
+        aria-describedby={`${uid}-desc`}
+      />
     </div>
   )
 }
@@ -2879,6 +3228,20 @@ function OrderListItem({
 
 // ─── Invoices Tab ─────────────────────────────────────────────────────────────
 
+/**
+ * The domain an invoice is for. A registration invoice is issued before the
+ * domain exists, so its domain link is empty until the registration
+ * completes; the line item still names the domain.
+ */
+function invoiceDomain(inv: Invoice): string | null {
+  if (inv.domainName) return inv.domainName
+  for (const item of inv.items || []) {
+    const m = /\b((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})\b/i.exec(item.description || '')
+    if (m) return m[1].toLowerCase()
+  }
+  return null
+}
+
 function InvoicesTab() {
   const [invoices, setInvoices] = useState<Invoice[]>([])
   const [loading, setLoading] = useState(true)
@@ -2941,7 +3304,7 @@ function InvoicesTab() {
               {invoices.map((inv) => (
                 <TableRow key={inv.id} className="cursor-pointer hover:bg-accent/50" onClick={() => setSelected(inv)}>
                   <TableCell className="font-mono text-sm">{inv.number}</TableCell>
-                  <TableCell>{inv.domainName || '—'}</TableCell>
+                  <TableCell>{invoiceDomain(inv) || '—'}</TableCell>
                   <TableCell className="text-end font-mono">${inv.total} {inv.currency}</TableCell>
                   <TableCell>
                     <Badge variant="outline" className={inv.status === 'paid' ? 'bg-indigo-500/15 text-indigo-600 border-indigo-500/30' : ''}>

@@ -60,6 +60,10 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     if (lookup.ok && generated.dkim.value) {
       records.push({ type: 'TXT', name: generated.dkim.name, value: generated.dkim.value, ttl: 3600, priority: null })
     }
+    // Mail-client autodiscovery (Outlook/phones, Thunderbird).
+    for (const c of [generated.autodiscover, generated.autoconfig]) {
+      records.push({ type: c.type, name: c.name, value: noDot(c.value), ttl: 3600, priority: null })
+    }
 
     return NextResponse.json({
       domain: domain.name,

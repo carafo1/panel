@@ -100,6 +100,8 @@ export async function GET(
           name: records.dkim.name,
           value: dkimValue,
         },
+        autodiscover: records.autodiscover,
+        autoconfig: records.autoconfig,
       },
       // Expose whether the DKIM value is real or a placeholder so the UI can
       // style it differently (e.g. warning chip vs success chip).

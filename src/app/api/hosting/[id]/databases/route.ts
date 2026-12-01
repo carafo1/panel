@@ -3,7 +3,14 @@ import { authenticateRequest } from '@/lib/auth'
 import { enforceLimit, enforceOverage } from '@/lib/plan-limits'
 import { requireProjectAccess } from '@/lib/project-access'
 import { logAudit } from '@/lib/audit'
-import { provisionProjectDatabase, listProjectDatabases } from '@/lib/vps'
+import { db } from '@/lib/db'
+import {
+  provisionProjectDatabase,
+  listProjectDatabases,
+  DatabaseRequestError,
+  NO_SERVER_DATABASE_MESSAGE,
+} from '@/lib/vps'
+import { validateDatabaseName } from '@/lib/db-engine/names'
 
 /**
  * Project Databases Endpoint (collection)
@@ -13,6 +20,10 @@ import { provisionProjectDatabase, listProjectDatabases } from '@/lib/vps'
  *                                                   (?reveal=true to decrypt passwords)
  *   POST /api/hosting/[id]/databases              — provision a new DB container
  *                                                   body: { type?: 'mysql'|'mariadb'|'postgres', name? }
+ *
+ * `name` is optional; when given it must match ^[a-z][a-z0-9_]{0,47}$ and not
+ * be an engine-reserved name (400 otherwise). A website that is not on a
+ * server yet answers 409.
  */
 
 export async function GET(
@@ -74,7 +85,26 @@ export async function POST(
         : rawType === 'postgres' || rawType === 'postgresql'
           ? 'postgres'
           : 'mariadb'
-    const name = typeof body?.name === 'string' && body.name.trim() ? body.name.trim() : undefined
+    // Validated HERE, server-side, before anything is created: the name
+    // reaches docker flags, an in-container shell and (SQLite) a file path.
+    // Omitted / empty means "generate one".
+    let name: string | undefined
+    const rawName: unknown = body?.name
+    const nameGiven =
+      rawName !== undefined && rawName !== null && !(typeof rawName === 'string' && !rawName.trim())
+    if (nameGiven) {
+      const check = validateDatabaseName(typeof rawName === 'string' ? rawName.trim() : rawName, type)
+      if (!check.ok) {
+        return NextResponse.json({ error: check.error, code: 'INVALID_DATABASE_NAME' }, { status: 400 })
+      }
+      name = check.name
+    }
+
+    // A website that is not on a server yet has nowhere to run a database.
+    const site = await db.project.findUnique({ where: { id: projectId }, select: { serverId: true } })
+    if (!site?.serverId) {
+      return NextResponse.json({ error: NO_SERVER_DATABASE_MESSAGE, code: 'NO_SERVER' }, { status: 409 })
+    }
 
     const pdb = await provisionProjectDatabase(projectId, { type, name })
 
@@ -104,8 +134,11 @@ export async function POST(
       { status: 201 }
     )
   } catch (error) {
-    const msg = 'Internal server error'
+    // Known, customer-actionable failures keep their message and status.
+    if (error instanceof DatabaseRequestError) {
+      return NextResponse.json({ error: error.message }, { status: error.status })
+    }
     console.error('Create database error:', error)
-    return NextResponse.json({ error: msg }, { status: 500 })
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }

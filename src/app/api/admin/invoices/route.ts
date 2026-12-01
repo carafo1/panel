@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { verifyToken, extractTokenFromHeader, requireAdminRole } from '@/lib/auth'
 import { logAudit } from '@/lib/audit'
 import { db } from '@/lib/db'
-import { markInvoicePaid, nextInvoiceNumber } from '@/lib/invoices'
+import { markInvoicePaid, nextInvoiceNumber, fulfilDomainOrderForInvoice } from '@/lib/invoices'
 import { refundInvoice, recordInvoicePayment } from '@/lib/refunds'
 import { calculateTax } from '@/lib/tax'
 import { createNotification } from '@/lib/notifications'
@@ -316,6 +316,14 @@ export async function PATCH(request: Request) {
       })
       if (!result.success) {
         return NextResponse.json({ error: result.error }, { status: 400 })
+      }
+      // A payment that clears a domain invoice delivers the domain, exactly
+      // as mark_paid and a gateway payment do (idempotent; never throws).
+      if (result.fullySettled) {
+        await fulfilDomainOrderForInvoice(
+          { id: invoice.id, number: invoice.number, orderId: invoice.orderId, userId: invoice.userId },
+          body.gateway || 'manual'
+        )
       }
       await logAudit({
         userId: auth.decoded.userId,

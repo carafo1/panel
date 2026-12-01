@@ -330,7 +330,101 @@ export async function markInvoicePaid(
   const { onInvoiceSettled } = await import('@/lib/billing-enforcement')
   await onInvoiceSettled(invoiceId)
 
+  // A paid domain invoice delivers its domain, whichever way it was settled.
+  await fulfilDomainOrderForInvoice(
+    { id: invoice.id, number: invoice.number, orderId: invoice.orderId, userId: invoice.userId },
+    opts.gateway
+  )
+
   return updated
+}
+
+/**
+ * Deliver the DomainOrder behind a just-settled invoice.
+ *
+ * A gateway payment reaches the registrar through provisionForPayment, but an
+ * invoice settled any other way — an admin's "mark paid", an approved bank
+ * transfer — used to flip to paid while its registration/renewal/transfer
+ * order sat in pending_payment forever. This runs the SAME fulfilment
+ * (fulfilDomainOrder) so every settlement path delivers.
+ *
+ * Idempotent and safe to race with the gateway path:
+ *   - only an order still in a claimable state (pending_payment /
+ *     retry_pending) is touched; completed, processing, held or cancelled
+ *     orders are left alone;
+ *   - fulfilDomainOrder itself claims the order with a conditional update and
+ *     refuses whenever the registrar was already called, so two settlements
+ *     can never register (and pay for) the name twice;
+ *   - fulfilDomainOrder settles the invoice it belongs to with
+ *     markInvoicePaid, which returns early here because the invoice is
+ *     already paid — no recursion.
+ *
+ * Never throws: the money is recorded either way, and a failed fulfilment is
+ * left on the order (failed / manual_review) for the existing reconciliation.
+ */
+export async function fulfilDomainOrderForInvoice(
+  invoice: { id: string; number: string; orderId: string | null; userId: string },
+  gateway: string
+): Promise<void> {
+  if (!invoice.orderId) return
+  try {
+    const order = await db.domainOrder.findUnique({
+      where: { id: invoice.orderId },
+      select: {
+        id: true,
+        userId: true,
+        status: true,
+        domainName: true,
+        type: true,
+        registrarCalledAt: true,
+      },
+    })
+    if (!order || order.userId !== invoice.userId) return
+    const { fulfilDomainOrder, CLAIMABLE_ORDER_STATUSES } = await import('@/lib/domain-checkout')
+    // Same rule as the gateway path (provisionForPayment): a failed order
+    // whose registrar call never happened is safe to retry, so it is requeued
+    // conditionally. One that reached the registrar is never retried blindly.
+    if (order.status === 'failed' && !order.registrarCalledAt) {
+      const requeued = await db.domainOrder.updateMany({
+        where: { id: order.id, status: 'failed', registrarCalledAt: null },
+        data: { status: 'retry_pending' },
+      })
+      if (requeued.count === 1) order.status = 'retry_pending'
+    }
+    if (!(CLAIMABLE_ORDER_STATUSES as readonly string[]).includes(order.status)) return
+
+    console.log(
+      `[invoices] invoice ${invoice.number} settled via ${gateway}: fulfilling domain order ${order.id} (${order.type} ${order.domainName})`
+    )
+    const result = await fulfilDomainOrder(order.id, { gateway })
+    const { logAudit } = await import('@/lib/audit')
+    await logAudit({
+      userId: invoice.userId,
+      action: 'domain_order.fulfil_on_invoice_paid',
+      resource: 'domain_order',
+      resourceId: order.id,
+      status: result.success ? 'success' : 'failure',
+      metadata: {
+        invoiceId: invoice.id,
+        invoiceNumber: invoice.number,
+        gateway,
+        domain: order.domainName,
+        type: order.type,
+        alreadyFulfilled: result.success ? !!result.alreadyFulfilled : undefined,
+        error: result.success ? undefined : result.error,
+      },
+    }).catch(() => {})
+    if (!result.success) {
+      console.error(
+        `[invoices] domain order ${order.id} not fulfilled after invoice ${invoice.number} was paid: ${result.error}`
+      )
+    }
+  } catch (err) {
+    console.error(
+      `[invoices] domain fulfilment after invoice ${invoice.number} was paid failed:`,
+      err instanceof Error ? err.message : err
+    )
+  }
 }
 
 /** Invoice statuses that still expect money. */

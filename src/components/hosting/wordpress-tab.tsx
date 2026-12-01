@@ -27,6 +27,7 @@ import {
   Palette,
   Puzzle,
 } from 'lucide-react'
+import { useConfirmDialog } from '@/components/hosting/confirm-dialog'
 import { toast } from 'sonner'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -103,8 +104,9 @@ export function WordPressTab({ projectId }: { projectId: string }) {
     void load()
   }, [load])
 
+  const [ask, confirmDialog] = useConfirmDialog()
   const run = async (key: string, body: Record<string, unknown>, opts: { reload?: boolean; confirm?: string } = {}) => {
-    if (opts.confirm && !window.confirm(opts.confirm)) return null
+    if (opts.confirm && !(await ask({ title: 'Are you sure?', body: opts.confirm, cta: 'Continue' }))) return null
     setBusy(key)
     try {
       const r = await call<ActionResult>(base, { method: 'POST', body: JSON.stringify(body) })
@@ -469,6 +471,7 @@ export function WordPressTab({ projectId }: { projectId: string }) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {confirmDialog}
     </Card>
   )
 }

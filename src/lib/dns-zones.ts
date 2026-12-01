@@ -404,3 +404,52 @@ export async function deleteRecordSets(
     ? { ok: true, detail: `deleted ${rrsets.length} record set(s)` }
     : { ok: false, detail: `delete failed: ${JSON.stringify(res.body).slice(0, 180)}` }
 }
+
+/**
+ * Replace whole RRsets (name + type) in a zone we host, leaving every other
+ * record untouched. Callers pass the COMPLETE desired content of each RRset —
+ * PowerDNS REPLACE drops whatever is not listed — so a caller adding one TXT
+ * value to a name that already has others must include those too.
+ */
+export async function replaceRecordSets(
+  zone: string,
+  rrsets: Array<{ name: string; type: ZoneRecord['type']; contents: string[]; ttl?: number }>
+): Promise<{ ok: boolean; detail: string }> {
+  if (rrsets.length === 0) return { ok: true, detail: 'nothing to write' }
+  const res = await pdns(`/zones/${fqdn(zone)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({
+      rrsets: rrsets.map((r) => ({
+        name: fqdn(r.name),
+        type: r.type,
+        ttl: r.ttl ?? 3600,
+        changetype: 'REPLACE',
+        records: r.contents.map((content) => ({ content, disabled: false })),
+      })),
+    }),
+  })
+  return res.ok
+    ? { ok: true, detail: `wrote ${rrsets.length} record set(s)` }
+    : { ok: false, detail: `write failed (HTTP ${res.status}): ${JSON.stringify(res.body).slice(0, 180)}` }
+}
+
+/**
+ * A TXT value in PowerDNS content form: quoted, and split into 255-byte
+ * character-strings. A 2048-bit DKIM key (~400 chars) is rejected as a single
+ * string, so splitting is required, not cosmetic.
+ */
+export function toTxtContent(value: string): string {
+  const escaped = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+  const chunks: string[] = []
+  for (let i = 0; i < value.length; i += 255) chunks.push(value.slice(i, i + 255))
+  if (chunks.length === 0) chunks.push('')
+  return chunks.map((c) => `"${escaped(c)}"`).join(' ')
+}
+
+/** The logical value of a PowerDNS TXT content: character-strings joined. */
+export function fromTxtContent(content: string): string {
+  const parts = [...content.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) =>
+    m[1].replace(/\\(.)/g, '$1')
+  )
+  return parts.length ? parts.join('') : content.trim()
+}

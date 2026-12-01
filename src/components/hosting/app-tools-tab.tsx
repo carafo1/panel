@@ -7,6 +7,7 @@
  */
 import { useCallback, useEffect, useState } from 'react'
 import { Loader2, Play, FileText, AlertTriangle, TerminalSquare } from 'lucide-react'
+import { useConfirmDialog } from '@/components/hosting/confirm-dialog'
 import { toast } from 'sonner'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -56,8 +57,9 @@ export function AppToolsTab({ projectId }: { projectId: string }) {
     void load()
   }, [load])
 
+  const [ask, confirmDialog] = useConfirmDialog()
   const run = async (tool: { id: string; label: string; confirm?: string }) => {
-    if (tool.confirm && !window.confirm(tool.confirm)) return
+    if (tool.confirm && !(await ask({ title: `Run ${tool.label}?`, body: tool.confirm, cta: 'Run' }))) return
     setBusy(tool.id)
     try {
       const res = await fetch(url, {
@@ -136,6 +138,7 @@ export function AppToolsTab({ projectId }: { projectId: string }) {
           </>
         )}
       </CardContent>
+      {confirmDialog}
     </Card>
   )
 }

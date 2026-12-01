@@ -56,6 +56,8 @@ type NavItem = {
   label: string
   icon: React.ElementType
   hint?: string
+  /** Shown only to admins (the Admin area refuses everyone else). */
+  adminOnly?: boolean
 }
 
 const NAV_ITEMS: NavItem[] = [
@@ -70,7 +72,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'monitoring', label: 'Monitoring', icon: Activity, hint: 'Uptime checks' },
   { id: 'teams', label: 'Teams', icon: Users, hint: 'Team members' },
   { id: 'analytics', label: 'Analytics', icon: BarChart3, hint: 'Traffic insights' },
-  { id: 'admin', label: 'Admin', icon: Shield, hint: 'Admin panel' },
+  { id: 'admin', label: 'Admin', icon: Shield, hint: 'Admin panel', adminOnly: true },
   { id: 'settings', label: 'Settings', icon: Settings, hint: 'Account settings' },
   { id: 'assistant', label: 'AI Assistant', icon: Sparkles, hint: 'AI helper' },
 ]
@@ -78,7 +80,9 @@ const NAV_ITEMS: NavItem[] = [
 export function CommandPalette() {
   const [open, setOpen] = useState(false)
   const { setDashboardTab } = useAppStore()
-  const { logout } = useAuthStore()
+  const { logout, user } = useAuthStore()
+  const isAdmin = user?.role === 'admin' || user?.role === 'super_admin'
+  const navItems = NAV_ITEMS.filter((item) => !item.adminOnly || isAdmin)
   const { theme, setTheme } = useTheme()
 
   // ── Keyboard shortcut: Cmd+K / Ctrl+K ──────────────────────────────
@@ -217,7 +221,7 @@ export function CommandPalette() {
 
         {/* ── Navigation ──────────────────────────────────────────── */}
         <CommandGroup heading="Navigation">
-          {NAV_ITEMS.map((item) => {
+          {navItems.map((item) => {
             const Icon = item.icon
             return (
               <CommandItem

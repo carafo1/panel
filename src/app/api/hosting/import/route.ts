@@ -97,6 +97,33 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: choice.error, code: choice.code }, { status: choice.status })
     }
 
+    // ── Server assignment ────────────────────────────────────────────
+    // Up front, before any upload lookup or project row: a website that
+    // cannot be placed on a server cannot receive an import, and starting
+    // one only to roll it back helps nobody.
+    const candidates = await db.server.findMany({
+      where: { status: 'active' },
+      include: { _count: { select: { projects: true } } },
+    })
+    candidates.sort((a, b) => {
+      if (a.dockerInstalled !== b.dockerInstalled) return a.dockerInstalled ? -1 : 1
+      const pa = a._count?.projects ?? 0
+      const pb = b._count?.projects ?? 0
+      if (pa !== pb) return pa - pb
+      return a.createdAt.getTime() - b.createdAt.getTime()
+    })
+    const server = candidates[0]
+    if (!server) {
+      return NextResponse.json(
+        {
+          error:
+            'No server is available to host this website yet — it cannot be created on a server, so nothing was imported. Please try again later or contact support.',
+          code: 'NO_SERVER',
+        },
+        { status: 409 }
+      )
+    }
+
     const source = getSourceDefinition(body.sourceType)
     if (!source) {
       return NextResponse.json(
@@ -198,26 +225,6 @@ export async function POST(request: Request) {
     // pending domain and connected once DNS proves ownership.
     const customDomain: string | null = choice.customDomain
     const externalDomain: string | null = choice.externalDomain
-
-    // ── Server assignment ────────────────────────────────────────────
-    const candidates = await db.server.findMany({
-      where: { status: 'active' },
-      include: { _count: { select: { projects: true } } },
-    })
-    candidates.sort((a, b) => {
-      if (a.dockerInstalled !== b.dockerInstalled) return a.dockerInstalled ? -1 : 1
-      const pa = a._count?.projects ?? 0
-      const pb = b._count?.projects ?? 0
-      if (pa !== pb) return pa - pb
-      return a.createdAt.getTime() - b.createdAt.getTime()
-    })
-    const server = candidates[0]
-    if (!server) {
-      return NextResponse.json(
-        { error: 'No active servers are available. Add one in the admin panel first.' },
-        { status: 400 }
-      )
-    }
 
     // ── Create the project shell ─────────────────────────────────────
     //

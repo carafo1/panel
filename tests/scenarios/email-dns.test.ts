@@ -60,8 +60,13 @@ describe('GET /api/domains/[id]/email-dns', () => {
       'MX @',
       'TXT @',
       'TXT _dmarc',
+      'CNAME autodiscover',
+      'CNAME autoconfig',
     ])
     expect(body.records[0].value).toBe('mail.example.com')
+    // Same DMARC policy the panel publishes; no forensic reports to admin@.
+    expect(body.records[2].value).toBe(`v=DMARC1; p=quarantine; rua=mailto:postmaster@${domainName}`)
+    expect(body.records[3].value).toBe('mail.example.com')
     expect(body.dkim).toMatchObject({ available: false, reason: 'mailcow_not_configured' })
     expect(body.dkim.message.length).toBeGreaterThan(10)
   })

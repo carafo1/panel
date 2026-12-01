@@ -83,6 +83,10 @@ export interface BackupResult {
   sizeBytes: number
   status: 'completed' | 'partial' | 'failed'
   message: string
+  /** Set when nothing ran because another backup of the site was in progress. */
+  busy?: boolean
+  /** Set when the disk guard refused the backup. */
+  insufficientSpace?: boolean
 }
 
 export interface BackupRow {
@@ -118,14 +122,217 @@ function projectSlug(name: string, slug?: string | null): string {
 
 // ─── Create ──────────────────────────────────────────────────────────────
 
+export type BackupType = 'manual' | 'pre-deploy' | 'scheduled'
+
+export interface CreateBackupOptions {
+  type?: BackupType
+  note?: string
+  onLog?: (m: string) => void
+  /**
+   * How long to wait for another backup of the same site to finish before
+   * giving up. Default: 0 for 'scheduled' (skip, the next sweep retries) and
+   * 5 minutes for manual / pre-deploy (a person or a deploy is waiting).
+   */
+  lockWaitMs?: number
+  /** Disk measurement; defaults to measureDiskSpace (tests inject one). */
+  spaceProbe?: (projectId: string) => Promise<DiskSpace | 'not_applicable' | null>
+}
+
+// ─── One backup per site at a time ──────────────────────────────────────
+
+/**
+ * Two archives of the same site at once (a daily backup overlapping a manual
+ * one or a pre-deploy one) double the disk and I/O load, and both write
+ * into the same directory. A lease row in CronLock serialises them across
+ * every panel process. The TTL is only a safety net for a crashed process;
+ * the lease is released as soon as the backup ends.
+ */
+const BACKUP_LOCK_TTL_MS = 2 * 60 * 60 * 1000
+const backupLockName = (projectId: string) => `backup:${projectId}`
+
+export async function acquireBackupLock(projectId: string): Promise<string | null> {
+  const name = backupLockName(projectId)
+  const holder = `${process.pid}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`
+  const now = new Date()
+  const until = new Date(now.getTime() + BACKUP_LOCK_TTL_MS)
+  const taken = await db.cronLock.updateMany({
+    where: { name, lockedUntil: { lte: now } },
+    data: { holder, lockedUntil: until },
+  })
+  if (taken.count === 1) return holder
+  // Row exists with an unexpired lease: held. (Checked first so the common
+  // busy case does not go through a failing insert.)
+  if (await db.cronLock.findUnique({ where: { name }, select: { name: true } })) return null
+  try {
+    await db.cronLock.create({ data: { name, holder, lockedUntil: until } })
+    return holder
+  } catch {
+    return null // held by another backup that has not finished
+  }
+}
+
+export async function releaseBackupLock(projectId: string, holder: string): Promise<void> {
+  await db.cronLock
+    .updateMany({ where: { name: backupLockName(projectId), holder }, data: { lockedUntil: new Date(0), holder: null } })
+    .catch(() => {})
+}
+
+/** Is a backup of this site running right now (lease held and unexpired)? */
+export async function isBackupRunning(projectId: string): Promise<boolean> {
+  const row = await db.cronLock.findUnique({ where: { name: backupLockName(projectId) } })
+  return Boolean(row && row.lockedUntil.getTime() > Date.now())
+}
+
 /**
  * Create a backup of the project's deployPath + any database containers.
  * Streams progress via `onLog`. Persists a WebsiteBackup row.
+ *
+ * Never runs two backups of one site at once. When another is in progress
+ * the result is `{ status: 'failed', busy: true }` with no row written.
  */
 export async function createBackup(
   projectId: string,
-  opts: { type?: 'manual' | 'pre-deploy'; note?: string; onLog?: (m: string) => void } = {}
+  opts: CreateBackupOptions = {}
 ): Promise<BackupResult> {
+  const waitMs = opts.lockWaitMs ?? (opts.type === 'scheduled' ? 0 : 5 * 60 * 1000)
+  const deadline = Date.now() + waitMs
+  let holder = await acquireBackupLock(projectId)
+  while (!holder && Date.now() < deadline) {
+    await sleep(Math.min(5000, Math.max(0, deadline - Date.now())))
+    holder = await acquireBackupLock(projectId)
+  }
+  if (!holder) {
+    opts.onLog?.('Another backup of this website is still running; not starting a second one.')
+    return {
+      id: '',
+      filename: '',
+      sizeBytes: 0,
+      status: 'failed',
+      busy: true,
+      message: 'Another backup of this website is still running. Please try again in a few minutes.',
+    }
+  }
+  try {
+    const refused = await checkDiskSpace(projectId, opts)
+    if (refused) return refused
+    return await runBackup(projectId, opts)
+  } finally {
+    await releaseBackupLock(projectId, holder)
+  }
+}
+
+/**
+ * Disk guard, run under the site's backup lock before any archive is written.
+ * Returns a refusal, or null to go ahead.
+ */
+async function checkDiskSpace(projectId: string, opts: CreateBackupOptions): Promise<BackupResult | null> {
+  const type = opts.type || 'manual'
+  if (type === 'pre-deploy') return null
+  const kind = type === 'scheduled' ? 'scheduled' : 'manual'
+  const probe = opts.spaceProbe ?? measureDiskSpace
+  let space: DiskSpace | 'not_applicable' | null
+  try {
+    space = await probe(projectId)
+  } catch {
+    space = null
+  }
+  if (space === 'not_applicable') return null
+
+  let reason: string | null = null
+  if (space === null) {
+    // Cannot tell: a person asked for a manual backup, so let it run as it
+    // always has; an unattended nightly one does not risk the disk blind.
+    if (kind === 'manual') return null
+    reason = 'could not measure free disk space'
+  } else {
+    const d = diskSafetyDecision(space, kind)
+    if (d.ok) return null
+    reason =
+      `not enough disk space: ${fmtGB(space.freeBytes)} free, backup estimated at ${fmtGB(space.estimateBytes)}, ` +
+      `must leave ${fmtGB(d.floorBytes)} free`
+  }
+
+  opts.onLog?.(`Backup not started: ${reason}.`)
+  console.error(`[backups] ${type} backup of project ${projectId} refused: ${reason}`)
+  if (kind === 'manual') {
+    return { id: '', filename: '', sizeBytes: 0, status: 'failed', insufficientSpace: true, message: NOT_ENOUGH_SPACE_CUSTOMER }
+  }
+  // Scheduled: leave a failed row so the customer's list, the retry rule and
+  // the admin's failed-backup report all see that last night was skipped.
+  const filename = `${new Date().toISOString().replace(/[:.]/g, '-')}-skipped.tar.gz`
+  const row = await db.websiteBackup.create({
+    data: {
+      projectId,
+      filename,
+      sizeBytes: 0,
+      status: 'failed',
+      type: 'scheduled',
+      note: `Skipped: ${reason}`.slice(0, 500),
+    },
+  })
+  return {
+    id: row.id,
+    filename,
+    sizeBytes: 0,
+    status: 'failed',
+    insufficientSpace: true,
+    message: `Skipped: ${reason}`,
+  }
+}
+
+/**
+ * Free space on the filesystem the archive goes to, and the site's size, read
+ * over the same transport createBackup uses (local shell or SSH). Returns
+ * 'not_applicable' for demo servers and null when it cannot be measured.
+ */
+export async function measureDiskSpace(projectId: string): Promise<DiskSpace | 'not_applicable' | null> {
+  const project = await db.project.findUnique({
+    where: { id: projectId },
+    include: { server: true, websiteDatabases: true },
+  })
+  if (!project || !project.serverId) return 'not_applicable'
+  const localMode = isLocalHost(project.server?.sshHost)
+  if (!localMode && (project.server ? isServerInDemoMode(project.server) : true)) return 'not_applicable'
+
+  const backupDir = localMode
+    ? BACKUP_DIR(projectId)
+    : `/opt/deployhub/backups/${projectSlug(project.name, project.slug)}`
+  const source = project.deployPath || (localMode ? PROJECT_ROOT(projectId) : null)
+  if (!source) return 'not_applicable' // nothing deployed: runBackup refuses anyway
+
+  if (localMode) await ensureDir(backupDir)
+  const creds: SshCredentials = await getServerCredentials(project.serverId)
+  return await withConnection(creds, async (client) => {
+    const df = await exec(client, `mkdir -p ${shellQuote(backupDir)} && df -PB1 ${shellQuote(backupDir)}`, {
+      timeoutMs: 20000,
+    })
+    const fs = parseDfBytes(df.stdout)
+    if (df.exitCode !== 0 || !fs) return null
+
+    const du = await exec(client, `du -sb ${shellQuote(source)} 2>/dev/null | cut -f1`, { timeoutMs: 120000 })
+    let estimate = parseInt(du.stdout.trim(), 10) || 0
+
+    for (const dbRow of project.websiteDatabases) {
+      const ref = dbRow.externalRef || ''
+      if (!ref) continue
+      if ((dbRow.type || '').toLowerCase() === 'sqlite') {
+        const st = await exec(client, `stat -c %s ${shellQuote(ref)} 2>/dev/null || echo 0`, { timeoutMs: 10000 })
+        estimate += parseInt(st.stdout.trim(), 10) || 0
+        continue
+      }
+      // The database's data directory: larger than its dump, so a safe upper bound.
+      const d = await exec(
+        client,
+        `docker exec ${shellQuote(ref)} sh -c 'du -sb /var/lib/mysql /var/lib/postgresql/data 2>/dev/null' | awk '{s+=$1} END {print s+0}'`,
+        { timeoutMs: 60000 }
+      )
+      estimate += parseInt(d.stdout.trim(), 10) || 0
+    }
+    return { ...fs, estimateBytes: estimate }
+  })
+}
+
+async function runBackup(projectId: string, opts: CreateBackupOptions): Promise<BackupResult> {
   const log = (m: string) => opts.onLog?.(m)
   const project = await db.project.findUnique({
     where: { id: projectId },
@@ -1041,8 +1248,8 @@ export async function deleteBackup(
  *
  * When the plan sets neither (or there is no active subscription), a default
  * applies instead of keeping everything forever: the newest
- * DEFAULT_KEEP_PRE_DEPLOY pre-deploy backups and the newest DEFAULT_KEEP_MANUAL
- * of every other type (manual, scheduled). On a single small VPS an unbounded
+ * DEFAULT_KEEP_PRE_DEPLOY pre-deploy backups, the newest DEFAULT_KEEP_SCHEDULED
+ * scheduled (daily) ones and the newest DEFAULT_KEEP_MANUAL of every other type. On a single small VPS an unbounded
  * backup directory is how the disk fills.
  *
  * Never deleted, whatever the rules say:
@@ -1055,6 +1262,113 @@ export async function deleteBackup(
  */
 export const DEFAULT_KEEP_MANUAL = 10
 export const DEFAULT_KEEP_PRE_DEPLOY = 5
+/** Daily automatic backups kept per site: never more than one week of dailies. */
+export const DEFAULT_KEEP_SCHEDULED = 7
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/**
+ * Which scheduled backups to keep. Pure.
+ *
+ *   - Daily: the newest min(retentionDays, 7) successful ones from the last
+ *     7 days.
+ *   - Weekly roll-up: when the plan promises more than 7 days, the newest
+ *     successful backup of each calendar week (UTC, epoch-aligned) that is
+ *     older than 7 days and still inside the plan's retention.
+ *     A 30-day plan therefore keeps ~7 + 4 archives instead of 30.
+ *   - Failed rows (no archive, no disk) are kept for 7 days so the failure
+ *     stays visible, then dropped.
+ *
+ * `retentionDays` null = no plan rule: 7 dailies, no roll-up.
+ */
+export function scheduledKeepSet(
+  rows: Array<{ id: string; createdAt: Date | string; status: string }>,
+  now: Date,
+  retentionDays: number | null
+): Set<string> {
+  const keep = new Set<string>()
+  const age = (r: { createdAt: Date | string }) => now.getTime() - new Date(r.createdAt).getTime()
+  const newestFirst = [...rows].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+  const dailyCap = Math.min(retentionDays ?? DEFAULT_KEEP_SCHEDULED, DEFAULT_KEEP_SCHEDULED)
+  const horizon = Math.max(retentionDays ?? DEFAULT_KEEP_SCHEDULED, DEFAULT_KEEP_SCHEDULED) * DAY_MS
+
+  let daily = 0
+  const weeks = new Set<number>()
+  for (const r of newestFirst) {
+    const a = age(r)
+    if (r.status === 'failed' || r.status === 'pending' || r.status === 'running') {
+      if (a < DEFAULT_KEEP_SCHEDULED * DAY_MS || r.status !== 'failed') keep.add(r.id)
+      continue
+    }
+    if (a < DEFAULT_KEEP_SCHEDULED * DAY_MS) {
+      if (daily < dailyCap) {
+        keep.add(r.id)
+        daily++
+      }
+      continue
+    }
+    if (retentionDays && retentionDays > DEFAULT_KEEP_SCHEDULED && a < horizon) {
+      const week = Math.floor(new Date(r.createdAt).getTime() / (7 * DAY_MS))
+      if (!weeks.has(week)) {
+        weeks.add(week)
+        keep.add(r.id)
+      }
+    }
+  }
+  return keep
+}
+
+// ─── Disk safety ─────────────────────────────────────────────────────────
+
+const GB = 1024 ** 3
+/** No backup of any kind may leave less than this free. */
+export const MIN_FREE_BYTES = 10 * GB
+/** Scheduled backups also keep this share of the filesystem free. */
+export const MIN_FREE_FRACTION_SCHEDULED = 0.15
+
+export interface DiskSpace {
+  /** Filesystem size and free space where the archive will be written. */
+  totalBytes: number
+  freeBytes: number
+  /** Estimated archive size: site files + database data (uncompressed, so conservative). */
+  estimateBytes: number
+}
+
+export const NOT_ENOUGH_SPACE_CUSTOMER =
+  'There is not enough free disk space on the server to create this backup safely. ' +
+  'Delete an older backup or contact support.'
+
+/**
+ * Pure: may a backup of this kind run with this much space? The backup must
+ * leave at least the floor free AFTER it is written:
+ *   scheduled: max(10 GB, 15% of the filesystem)
+ *   manual:    10 GB
+ * (pre-deploy is not checked here: refusing it would block the deploy.)
+ */
+export function diskSafetyDecision(
+  space: DiskSpace,
+  kind: 'scheduled' | 'manual'
+): { ok: boolean; floorBytes: number; freeAfterBytes: number } {
+  const floorBytes =
+    kind === 'scheduled'
+      ? Math.max(MIN_FREE_BYTES, Math.ceil(space.totalBytes * MIN_FREE_FRACTION_SCHEDULED))
+      : MIN_FREE_BYTES
+  const freeAfterBytes = space.freeBytes - Math.max(0, space.estimateBytes)
+  return { ok: freeAfterBytes >= floorBytes, floorBytes, freeAfterBytes }
+}
+
+/** Parse `df -PB1 <dir>` output: [total, free] in bytes, or null. */
+export function parseDfBytes(out: string): { totalBytes: number; freeBytes: number } | null {
+  const line = out.trim().split('\n').filter(Boolean).pop() || ''
+  const cols = line.trim().split(/\s+/)
+  // Filesystem 1-blocks Used Available Capacity Mounted-on
+  if (cols.length < 6) return null
+  const total = Number(cols[1])
+  const free = Number(cols[3])
+  if (!Number.isFinite(total) || !Number.isFinite(free) || total <= 0) return null
+  return { totalBytes: total, freeBytes: free }
+}
+
+const fmtGB = (b: number) => `${(b / GB).toFixed(1)} GB`
 
 export async function pruneBackups(
   projectId: string
@@ -1104,11 +1418,23 @@ export async function pruneBackups(
 
   const doomed = new Set<string>()
 
+  // Scheduled (daily) backups follow their own rule in both policies — at
+  // most 7 dailies plus a weekly roll-up (scheduledKeepSet) — so they neither
+  // fill the disk with 30 full archives nor evict the customer's manual ones.
+  const scheduled = rows.filter((r) => r.type === 'scheduled')
+  const keepScheduled = scheduledKeepSet(
+    scheduled,
+    new Date(),
+    policy === 'plan' && retentionDays && retentionDays > 0 ? retentionDays : null
+  )
+  for (const r of scheduled) if (!keepScheduled.has(r.id)) doomed.add(r.id)
+  const unscheduled = rows.filter((r) => r.type !== 'scheduled')
+
   if (policy === 'plan') {
     if (retentionDays && retentionDays > 0) {
       const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000
-      for (const r of rows.slice(1)) {
-        if (new Date(r.createdAt).getTime() < cutoff) doomed.add(r.id)
+      for (const r of unscheduled) {
+        if (r.id !== rows[0].id && new Date(r.createdAt).getTime() < cutoff) doomed.add(r.id)
       }
     }
 
@@ -1118,8 +1444,8 @@ export async function pruneBackups(
     }
   } else {
     // Default: count per bucket, newest first; everything past the limit goes.
-    const preDeploy = rows.filter((r) => r.type === 'pre-deploy')
-    const others = rows.filter((r) => r.type !== 'pre-deploy')
+    const preDeploy = unscheduled.filter((r) => r.type === 'pre-deploy')
+    const others = unscheduled.filter((r) => r.type !== 'pre-deploy')
     for (const r of preDeploy.slice(DEFAULT_KEEP_PRE_DEPLOY)) doomed.add(r.id)
     for (const r of others.slice(DEFAULT_KEEP_MANUAL)) doomed.add(r.id)
   }
@@ -1145,7 +1471,7 @@ export async function pruneBackups(
   if (deleted > 0) {
     const rule =
       policy === 'default'
-        ? `default: keep ${DEFAULT_KEEP_MANUAL} manual + ${DEFAULT_KEEP_PRE_DEPLOY} pre-deploy`
+        ? `default: keep ${DEFAULT_KEEP_MANUAL} manual + ${DEFAULT_KEEP_SCHEDULED} scheduled + ${DEFAULT_KEEP_PRE_DEPLOY} pre-deploy`
         : `plan: ${retentionDays ? `${retentionDays} days` : 'no age limit'}, ${maxBackups ? `max ${maxBackups}` : 'no count limit'}`
     console.log(
       `[backups] retention (${rule}) pruned ${deleted} backup(s) of project ${projectId}: ${removed.join(', ')}`

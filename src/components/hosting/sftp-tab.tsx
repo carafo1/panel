@@ -10,6 +10,7 @@
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { AlertTriangle, Check, FolderLock, KeyRound, Loader2, Lock, Plus, Power, RefreshCw, TerminalSquare } from 'lucide-react'
+import { useConfirmDialog } from '@/components/hosting/confirm-dialog'
 import { toast } from 'sonner'
 import { apiFetch } from '@/store/auth-store'
 import { useAppStore } from '@/store/app-store'
@@ -90,8 +91,9 @@ export function SftpTab({ projectId }: { projectId: string }) {
       setBusy(false)
     }
   }
+  const [ask, confirmDialog] = useConfirmDialog()
   const disable = async () => {
-    if (!confirm('Turn off SFTP for this website? Open SFTP sessions are closed.')) return
+    if (!(await ask({ title: 'Turn off SFTP for this website?', body: 'Open SFTP sessions are closed and no key can connect until you turn it on again.', cta: 'Turn off SFTP', destructive: true }))) return
     setBusy(true)
     try {
       await apiFetch(`/hosting/${projectId}/sftp`, { method: 'DELETE' })
@@ -269,6 +271,7 @@ export function SftpTab({ projectId }: { projectId: string }) {
           </>
         )}
       </CardContent>
+      {confirmDialog}
     </Card>
   )
 }

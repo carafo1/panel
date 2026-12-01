@@ -222,6 +222,21 @@ async function saveBlob(res: Response, fallbackName: string) {
 
 export function FileManager({ projectId }: { projectId: string }) {
   const base = `/api/hosting/${projectId}/files`
+  // Whether the plan includes SFTP decides what we suggest for files over the
+  // upload limit. null = not known yet (say nothing about SFTP).
+  const [sftpAllowed, setSftpAllowed] = useState<boolean | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    fetch(`/api/hosting/${projectId}/sftp`, { credentials: 'same-origin', cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!cancelled) setSftpAllowed(typeof d?.planAllows === 'boolean' ? d.planAllows : false)
+      })
+      .catch(() => !cancelled && setSftpAllowed(false))
+    return () => {
+      cancelled = true
+    }
+  }, [projectId])
 
   // ── Listing ──────────────────────────────────────────────────────────
   const [path, setPath] = useState('')
@@ -358,7 +373,9 @@ export function FileManager({ projectId }: { projectId: string }) {
       const id = ++uploadSeq.current
       // The server refuses anything over the proxy limit; say so before sending it.
       if (file.size > PROXY_BODY_LIMIT_BYTES) {
-        const error = `${file.name} is too large to upload here (max ${formatMegabytes(PROXY_BODY_LIMIT_BYTES)}). Use SFTP access, or Import Site for a full website archive.`
+        const error = sftpAllowed
+          ? `${file.name} is too large to upload here (max ${formatMegabytes(PROXY_BODY_LIMIT_BYTES)}). Use SFTP access, or Import Site for a full website archive.`
+          : `${file.name} is too large to upload here (max ${formatMegabytes(PROXY_BODY_LIMIT_BYTES)}). Use Import Site for a full website archive, or upgrade to a plan with SFTP.`
         setUploads((list) => [...list, { id, name: file.name, progress: 0, state: 'error', error }])
         toast.error(error)
         continue
@@ -1134,7 +1151,7 @@ export function FileManager({ projectId }: { projectId: string }) {
             {totals.bytes > 0 && ` · ${formatBytes(totals.bytes)}`}
             {filter && ` · showing ${visible.length}`}
           </span>
-          <span>Larger than {formatMegabytes(PROXY_BODY_LIMIT_BYTES)}? Use SFTP below.</span>
+          {sftpAllowed && <span>Larger than {formatMegabytes(PROXY_BODY_LIMIT_BYTES)}? Use SFTP below.</span>}
         </div>
       )}
 

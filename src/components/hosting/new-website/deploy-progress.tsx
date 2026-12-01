@@ -15,6 +15,7 @@ import { Check, Copy, ExternalLink, Eye, EyeOff, LifeBuoy, Loader2, RefreshCw } 
 import { Button } from '@/components/ui/button'
 import { useAppStore } from '@/store/app-store'
 import { explainFailure } from './friendly-errors'
+import { DomainConnectInstructions } from '../domain-connect-instructions'
 import { formatDuration } from './format'
 import {
   LogBlock,
@@ -224,7 +225,7 @@ export function DeployProgress({
       <OutcomeBanner tone="success" title={pendingDomain ? `Almost online at ${pendingDomain.domain}` : 'No domain connected'}>
         <p>
           {pendingDomain
-            ? 'Add the DNS records below at your domain provider. The site goes online on your domain by itself once they are in place.'
+            ? 'Make the change shown below for your domain. The site goes online on your domain by itself once it is in place.'
             : 'Connect a domain in Domains & SSL to put it online.'}
         </p>
       </OutcomeBanner>
@@ -312,7 +313,7 @@ export function DeployProgress({
           {state === 'live' && isWordPress && wpAdmin && (liveUrl || pendingDomain) && (
             <WordPressLogin url={liveUrl ?? `https://${pendingDomain!.domain}`} {...wpAdmin} />
           )}
-          {state === 'live' && pendingDomain && <DnsRecords pending={pendingDomain} />}
+          {state === 'live' && pendingDomain && <DnsRecords projectId={projectId} pending={pendingDomain} />}
         </>
       }
       actions={actions}
@@ -400,45 +401,89 @@ function WordPressLogin({ url, user, password }: { url: string; user: string; pa
   )
 }
 
-function DnsRecords({ pending }: { pending: PendingDomain }) {
-  const ips = pending.aRecord.value.filter(Boolean)
-  const rows = [
-    ...(ips.length > 0 ? [{ type: pending.aRecord.type, name: pending.aRecord.name, value: ips.join(', ') }] : []),
-    { type: pending.txtRecord.type, name: pending.txtRecord.name, value: pending.txtRecord.value },
-  ]
+/**
+ * How to connect the chosen domain, read from the domain record the site was
+ * created with (its connection method, our nameservers, the server address),
+ * so this screen and Domains & SSL always give the same instructions.
+ */
+function DnsRecords({ projectId, pending }: { projectId: string; pending: PendingDomain }) {
+  const [info, setInfo] = useState<
+    | { state: 'loading' }
+    | {
+        state: 'ready'
+        method: string | null
+        nameservers: string[]
+        ips: string[]
+        txtPrefix: string | null
+        token: string | null
+      }
+  >({ state: 'loading' })
+
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      const fallback = {
+        state: 'ready' as const,
+        method: null,
+        nameservers: [],
+        ips: pending.aRecord.value.filter(Boolean),
+        txtPrefix: pending.txtRecord.name.endsWith(`.${pending.domain}`)
+          ? pending.txtRecord.name.slice(0, -(pending.domain.length + 1))
+          : null,
+        token: pending.txtRecord.value || null,
+      }
+      try {
+        const res = await fetch(`/api/hosting/${projectId}/domains`, { credentials: 'same-origin', cache: 'no-store' })
+        const data = await res.json().catch(() => null)
+        if (cancelled) return
+        if (!res.ok || !data) {
+          setInfo(fallback)
+          return
+        }
+        const row = (data.domains as Array<{ domain: string; connectionMethod?: string; verificationToken?: string | null }> | undefined)?.find(
+          (d) => d.domain.toLowerCase() === pending.domain.toLowerCase()
+        )
+        setInfo({
+          state: 'ready',
+          method: row?.connectionMethod ?? null,
+          nameservers: data.connectTarget?.nameservers ?? [],
+          ips: data.connectTarget?.advanced?.ips ?? fallback.ips,
+          txtPrefix: data.connectTarget?.advanced?.txtPrefix ?? fallback.txtPrefix,
+          token: row?.verificationToken ?? fallback.token,
+        })
+      } catch {
+        if (!cancelled) setInfo(fallback)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [projectId, pending])
+
   return (
-    <div className="rounded-lg border p-4">
+    <div className="rounded-lg border p-4" data-testid="wizard-connect-domain">
       <p className="text-sm font-semibold">Connect {pending.domain}</p>
       <p className="mt-0.5 text-xs text-muted-foreground">
-        Add {rows.length === 1 ? 'this record' : 'these records'} where your domain is registered. It connects by
-        itself once {rows.length === 1 ? 'it is' : 'they are'} visible — DNS changes can take a while to spread. Until then your site works
-        on the address above.
-        {ips.length === 0 && ' The A record (your server address) is shown on the website’s Domains page.'}
+        Your site goes online on {pending.domain} by itself once this change is visible. DNS changes can take a
+        while to spread. Until then the site is not reachable by visitors. The same steps are on the website&rsquo;s
+        Domains &amp; SSL page.
       </p>
-      <div className="mt-3 overflow-x-auto">
-        <table className="w-full min-w-[28rem] text-xs">
-          <thead>
-            <tr className="text-start text-muted-foreground">
-              <th scope="col" className="pb-1.5 pe-3 text-start font-medium">Type</th>
-              <th scope="col" className="pb-1.5 pe-3 text-start font-medium">Name</th>
-              <th scope="col" className="pb-1.5 text-start font-medium">Value</th>
-            </tr>
-          </thead>
-          <tbody className="font-mono">
-            {rows.map((r) => (
-              <tr key={r.type} className="border-t">
-                <td className="py-1.5 pe-3">{r.type}</td>
-                <td className="break-all py-1.5 pe-3">{r.name}</td>
-                <td className="py-1.5">
-                  <span className="flex items-center gap-1 break-all">
-                    {r.value}
-                    <CopyButton value={r.value} label={`${r.type} value`} />
-                  </span>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      <div className="mt-3">
+        {info.state === 'loading' ? (
+          <div className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
+            <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden />
+            Loading the connection steps…
+          </div>
+        ) : (
+          <DomainConnectInstructions
+            domain={pending.domain}
+            method={info.method}
+            nameservers={info.nameservers}
+            ips={info.ips}
+            txtPrefix={info.txtPrefix}
+            verificationToken={info.token}
+          />
+        )}
       </div>
     </div>
   )

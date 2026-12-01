@@ -25,7 +25,7 @@ import {
   provisionRetryDelayMs,
   type ProvisionStatus,
 } from '@/lib/provision-on-payment'
-import { acquireCronLease } from '@/lib/renewals'
+import { acquireCronLease, releaseCronLease } from '@/lib/renewals'
 import { ACTIVE_DEPLOY_STATUSES, reapStaleDeployments } from '@/lib/deploy-guard'
 import { getDomainInfo, isDynadotDemoMode } from '@/lib/dynadot'
 import { runInfraReconcile, type InfraDeps, type InfraReconcileSummary } from '@/lib/infra-reconcile'
@@ -247,6 +247,11 @@ const MINUTE = 60 * 1000
 export const UNPROVISIONED_GRACE_MS = 5 * MINUTE
 export const PROVISION_SWEEP_INTERVAL_MS = 5 * MINUTE
 export const RECONCILE_INTERVAL_MS = 60 * MINUTE
+/** How often the nightly-backup scheduler looks for sites whose slot came. */
+export const BACKUP_SWEEP_INTERVAL_MS = 5 * MINUTE
+/** Safety TTL of the "a backup run is in progress" lease (released on finish). */
+const BACKUP_RUN_LEASE_MS = 3 * 60 * MINUTE
+export const EMAIL_DNS_INTERVAL_MS = 60 * MINUTE
 const SWEEP_BATCH = 20
 
 /** Exact text activatePayment writes into the metadata JSON. */
@@ -350,6 +355,8 @@ export interface ReconcileSummary {
   stuckProjects: Array<{ id: string; userId: string; name: string; action: 'marked_error' | 'report_only' }>
   /** Email services still 'pending' after 15 minutes. */
   pendingEmail: Array<{ id: string; userId: string; domain: string; lastError: string | null }>
+  /** Daily automatic backups that failed in the last 48 hours. */
+  failedBackups: Array<{ id: string; projectId: string; projectName: string; createdAt: Date; reason: string | null }>
   reapedDeployments: number
   /** Failed domain orders made retryable (registrar never called). */
   requeuedDomainOrders: number
@@ -364,7 +371,9 @@ export async function reconcileReport(now = new Date()) {
   const hourAgo = new Date(now.getTime() - 60 * MINUTE)
   const quarterAgo = new Date(now.getTime() - 15 * MINUTE)
 
-  const [payments, orders, pendingEmail] = await Promise.all([
+  const twoDaysAgo = new Date(now.getTime() - 48 * 60 * MINUTE)
+
+  const [payments, orders, pendingEmail, failedBackups] = await Promise.all([
     db.payment.findMany({
       where: { provisionStatus: { in: ['failed', 'manual_review', 'retry_pending'] } },
       select: {
@@ -403,6 +412,12 @@ export async function reconcileReport(now = new Date()) {
       select: { id: true, userId: true, domain: true, lastError: true },
       take: 200,
     }),
+    db.websiteBackup.findMany({
+      where: { type: 'scheduled', status: 'failed', createdAt: { gte: twoDaysAgo } },
+      select: { id: true, projectId: true, createdAt: true, note: true, project: { select: { name: true } } },
+      orderBy: { createdAt: 'desc' },
+      take: 200,
+    }),
   ])
 
   return {
@@ -422,6 +437,13 @@ export async function reconcileReport(now = new Date()) {
             : o.status,
     })),
     pendingEmail,
+    failedBackups: failedBackups.map((b) => ({
+      id: b.id,
+      projectId: b.projectId,
+      projectName: b.project.name,
+      createdAt: b.createdAt,
+      reason: b.note,
+    })),
   }
 }
 
@@ -504,7 +526,7 @@ export async function runReconcile(
   console.log(
     `[reconcile] sweep=${sweep.examined} payments_needing_attention=${report.payments.length} ` +
       `domain_orders=${report.domainOrders.length} stuck_projects=${stuckProjects.length} ` +
-      `pending_email=${report.pendingEmail.length} reaped=${reapedDeployments} ` +
+      `pending_email=${report.pendingEmail.length} failed_backups=${report.failedBackups.length} reaped=${reapedDeployments} ` +
       `containers_missing=${infra.containers.missing.length} containers_stopped=${infra.containers.notRunning.length} ` +
       `certs_not_served=${infra.certificates.notServed.length} certs_expiring=${infra.certificates.expiringSoon.length} ` +
       `registrar_expiry_fixed=${infra.registrar.expiryCorrected.length} registrar_lookup_failed=${infra.registrar.lookupFailed.length}`
@@ -551,4 +573,46 @@ export async function runScheduledReconcile(): Promise<void> {
   if (await acquireCronLease('reconcile', RECONCILE_INTERVAL_MS)) {
     await runReconcile()
   }
+  // Email DNS for customer mail domains whose zone we host: DKIM, DMARC,
+  // autodiscover/autoconfig. Create-only (DKIM also corrected to Mailcow's
+  // key); returns at once when PowerDNS or Mailcow is not configured.
+  if (await acquireCronLease('email-dns-publish', EMAIL_DNS_INTERVAL_MS)) {
+    const { sweepEmailDns } = await import('@/lib/email-dns-publish')
+    const s = await sweepEmailDns().catch((err) => ({
+      examined: 0,
+      published: [] as string[],
+      errors: [{ domain: '*', reason: err instanceof Error ? err.message : String(err) }],
+    }))
+    if (s.published.length > 0 || s.errors.length > 0) {
+      console.log(
+        `[reconcile] email DNS: examined=${s.examined} published=${s.published.join(',') || 0} ` +
+          `errors=${s.errors.map((e) => `${e.domain}: ${e.reason}`).join('; ') || 0}`
+      )
+    }
+  }
+  scheduleNightlyBackups()
+}
+
+/**
+ * Daily website backups (lib/vps/scheduled-backups.ts). Not awaited: a run
+ * archives sites one after another and can take many minutes, which must not
+ * hold up the job queue on this tick. The run lease keeps a second run from
+ * starting (in this or another process) while one is still going.
+ */
+function scheduleNightlyBackups(): void {
+  // Tests drive runScheduledBackups directly with a fixed clock.
+  if (process.env.NODE_ENV === 'test') return
+  void (async () => {
+    if (!(await acquireCronLease('scheduled-backups', BACKUP_SWEEP_INTERVAL_MS))) return
+    const holder = await acquireCronLease('scheduled-backups-run', BACKUP_RUN_LEASE_MS)
+    if (!holder) return
+    try {
+      const { runScheduledBackups } = await import('@/lib/vps/scheduled-backups')
+      await runScheduledBackups()
+    } finally {
+      await releaseCronLease('scheduled-backups-run', holder)
+    }
+  })().catch((err) =>
+    console.error('[reconcile] scheduled backups failed:', err instanceof Error ? err.message : err)
+  )
 }

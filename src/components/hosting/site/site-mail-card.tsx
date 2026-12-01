@@ -10,8 +10,10 @@
  *
  * The website always sends FROM the customer's own domain (fromDomains). The
  * internal login the site authenticates with is never shown here. Without a
- * mail domain the card explains that email for the domain comes first and
- * links to Email Hosting.
+ * mail domain the card explains that email for the domain comes first: its
+ * button opens the mailbox form on this same Email area when one of the
+ * site's domains can have mailboxes there, else it links to Email Hosting.
+ * It refreshes itself when the mailbox list changes (see mail-events.ts).
  *
  * A 404 (the endpoint is not deployed on this panel yet) is shown as a calm
  * "not available yet", not an error.
@@ -37,6 +39,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { useAppStore } from '@/store/app-store'
 import { InlineError, formatDate, jsonHeaders, timeAgo } from './shared'
+import { MAILBOXES_CHANGED, requestMailboxCreate, type MailboxesChangedDetail } from './mail-events'
 
 interface MailStatus {
   supported?: boolean
@@ -105,9 +108,12 @@ export function SiteMailCard({ projectId }: { projectId: string }) {
   const [state, setState] = useState<LoadState>({ kind: 'loading' })
   const [busy, setBusy] = useState<Action | null>(null)
   const [confirm, setConfirm] = useState<Action | null>(null)
+  // What the Email Accounts card on this page reported: the domains it can
+  // create mailboxes on, and how many mailboxes exist.
+  const [mailboxInfo, setMailboxInfo] = useState<{ domains: string[]; count: number } | null>(null)
 
-  const load = useCallback(async () => {
-    setState({ kind: 'loading' })
+  const load = useCallback(async (silent = false) => {
+    if (!silent) setState({ kind: 'loading' })
     try {
       const res = await fetch(url, { headers: jsonHeaders(), cache: 'no-store' })
       if (res.status === 404) {
@@ -129,6 +135,30 @@ export function SiteMailCard({ projectId }: { projectId: string }) {
   useEffect(() => {
     load()
   }, [load])
+
+  // Creating the first mailbox gives the owner a mail domain to send from, so
+  // the card re-reads its status whenever the mailbox list changes.
+  useEffect(() => {
+    let lastCount: number | null = null
+    const onChange = (e: Event) => {
+      const d = (e as CustomEvent<MailboxesChangedDetail>).detail
+      if (!d || d.projectId !== projectId) return
+      setMailboxInfo({ domains: d.domains, count: d.count })
+      if (lastCount !== null && lastCount !== d.count) void load(true)
+      lastCount = d.count
+    }
+    window.addEventListener(MAILBOXES_CHANGED, onChange)
+    return () => window.removeEventListener(MAILBOXES_CHANGED, onChange)
+  }, [projectId, load])
+
+  // "Set up email": open the mailbox form on this page when one of the site's
+  // domains can have mailboxes here; otherwise Email Hosting is the way in.
+  const canCreateMailboxHere = (mailboxInfo?.domains.length ?? 0) > 0
+  const setDashboardTab = useAppStore((st) => st.setDashboardTab)
+  const setUpEmail = useCallback(() => {
+    if (canCreateMailboxHere) requestMailboxCreate(projectId)
+    else setDashboardTab('email')
+  }, [canCreateMailboxHere, projectId, setDashboardTab])
 
   /** POST one action. Returns null on success, else the error message (also toasted unless `quiet`). */
   const post = async (action: Action, extra: Record<string, unknown> = {}, quiet = false): Promise<string | null> => {
@@ -188,13 +218,20 @@ export function SiteMailCard({ projectId }: { projectId: string }) {
             Website email is not available on this panel yet. Your website keeps sending mail the way it does today.
           </p>
         ) : state.kind === 'error' ? (
-          <InlineError title="Could not load website email" message={state.message} onRetry={load} />
+          <InlineError title="Could not load website email" message={state.message} onRetry={() => load()} />
         ) : state.status.supported === false ? (
           <p role="status" className="rounded-lg border border-dashed bg-muted/30 p-4 text-sm text-muted-foreground">
             Website email is available for WordPress and PHP websites. This website sends mail with its own settings.
           </p>
         ) : (
-          <MailStatusView status={state.status} busy={busy} onAction={request} onSave={(extra) => post('enable', extra, true)} />
+          <MailStatusView
+            status={state.status}
+            busy={busy}
+            onAction={request}
+            onSave={(extra) => post('enable', extra, true)}
+            onSetUpEmail={setUpEmail}
+            setUpHere={canCreateMailboxHere}
+          />
         )}
       </div>
 
@@ -215,17 +252,17 @@ export function SiteMailCard({ projectId }: { projectId: string }) {
 }
 
 /** Calm notice shown when the owner hosts no mail domain with us. */
-function NeedsMailDomain() {
-  const setDashboardTab = useAppStore((s) => s.setDashboardTab)
+function NeedsMailDomain({ onSetUp, here }: { onSetUp: () => void; here: boolean }) {
   return (
     <div role="status" className="flex flex-col gap-3 rounded-lg border border-dashed bg-muted/30 p-4 text-sm sm:flex-row sm:items-center">
       <Mail className="size-4 shrink-0 text-muted-foreground" aria-hidden />
       <p className="min-w-0 flex-1 text-muted-foreground">
-        To send email from your website, set up email for your domain first. Your website then sends from an address on
-        your own domain.
+        {here
+          ? 'To send email from your website, create a mailbox on your domain first (below). Your website then sends from an address on your own domain.'
+          : 'To send email from your website, set up email for your domain first. Your website then sends from an address on your own domain.'}
       </p>
-      <Button size="sm" variant="outline" className="shrink-0" onClick={() => setDashboardTab('email')}>
-        Set up email
+      <Button size="sm" variant="outline" className="shrink-0" onClick={onSetUp}>
+        {here ? 'Create a mailbox' : 'Set up email'}
       </Button>
     </div>
   )
@@ -236,11 +273,15 @@ function MailStatusView({
   busy,
   onAction,
   onSave,
+  onSetUpEmail,
+  setUpHere,
 }: {
   status: MailStatus
   busy: Action | null
   onAction: (a: Action) => void
   onSave: (extra: { fromAddress: string; fromName: string | null }) => Promise<string | null>
+  onSetUpEmail: () => void
+  setUpHere: boolean
 }) {
   const [editing, setEditing] = useState(false)
   const spinner = (a: Action) => (busy === a ? <Loader2 className="animate-spin" aria-hidden /> : null)
@@ -250,7 +291,7 @@ function MailStatusView({
   if (!status.enabled) {
     return (
       <div className="grid gap-3">
-        {needsDomain && <NeedsMailDomain />}
+        {needsDomain && <NeedsMailDomain onSetUp={onSetUpEmail} here={setUpHere} />}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
           <div className="min-w-0 flex-1">
             <Badge variant="outline" className="mb-1.5">Off</Badge>
@@ -304,7 +345,7 @@ function MailStatusView({
           <dt className="text-xs text-muted-foreground">Sends as</dt>
           <dd className="mt-0.5">
             {needsDomain ? (
-              <NeedsMailDomain />
+              <NeedsMailDomain onSetUp={onSetUpEmail} here={setUpHere} />
             ) : editing ? (
               <SenderForm
                 status={status}

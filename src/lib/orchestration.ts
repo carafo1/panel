@@ -1349,6 +1349,11 @@ async function provisionEmail(
       mailcowDomainId: addDomainResult.domainId || domainName,
     },
   })
+  // Zone on our nameservers: publish DKIM/DMARC/autodiscover (not awaited;
+  // the hourly reconcile sweep retries).
+  void import('@/lib/email-dns-publish')
+    .then((m) => m.publishEmailDnsInBackground(domainName))
+    .catch(() => {})
 
   // 4. Create 3 standard mailboxes: admin, info, support.
   const mailboxSpecs: Array<{ localPart: string; name: string; type: string; isDefault: boolean }> = [

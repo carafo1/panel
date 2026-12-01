@@ -13,6 +13,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { useAppStore } from '@/store/app-store'
 import { ChoiceList, Field, describedBy } from './choice-list'
 import { isValidDomain, slugify } from './format'
+import { normalizeDomainInput } from '@/lib/hostname-zone'
 
 export const BRAND_DOMAIN = process.env.NEXT_PUBLIC_BRAND_DOMAIN || 'apsamo.com'
 
@@ -50,9 +51,11 @@ export function addressError(v: IdentityValue): string | null {
   if (!v.addressType) return DOMAIN_REQUIRED_MESSAGE
   if (v.addressType === 'existing' && !v.existingDomain) return 'Choose one of your domains.'
   if (v.addressType === 'external') {
-    if (!v.externalDomain.trim()) return 'Enter the domain you want to use.'
-    if (!isValidDomain(v.externalDomain)) return 'That does not look like a domain. Use a format like example.com.'
-    if (v.externalDomain.trim().toLowerCase().endsWith(`.${BRAND_DOMAIN}`))
+    // A pasted address (https://www.example.com/shop) counts as its hostname.
+    const host = normalizeDomainInput(v.externalDomain)
+    if (!host) return 'Enter the domain you want to use.'
+    if (!isValidDomain(host)) return 'That does not look like a domain. Use a format like example.com.'
+    if (host === BRAND_DOMAIN || host.endsWith(`.${BRAND_DOMAIN}`))
       return `Addresses on ${BRAND_DOMAIN} belong to the platform. Use a domain you own.`
   }
   return null
@@ -67,14 +70,14 @@ export function identityPayload(v: IdentityValue): { name: string; domainType?: 
       v.addressType === 'existing'
         ? v.existingDomain
         : v.addressType === 'external'
-          ? v.externalDomain.trim().toLowerCase()
+          ? normalizeDomainInput(v.externalDomain)
           : undefined,
   }
 }
 
 export function addressSummary(v: IdentityValue): string {
   if (v.addressType === 'existing') return v.existingDomain
-  if (v.addressType === 'external') return `${v.externalDomain.trim().toLowerCase()} (connects after you update DNS)`
+  if (v.addressType === 'external') return `${normalizeDomainInput(v.externalDomain)} (connects after you update DNS)`
   return 'No domain chosen'
 }
 
@@ -84,6 +87,9 @@ export function SiteIdentity({
   onChange,
   domains,
   domainsLoading,
+  domainsInUse = 0,
+  serverError = null,
+  checking = false,
   showErrors,
   onClose,
 }: {
@@ -91,13 +97,18 @@ export function SiteIdentity({
   onChange: (next: IdentityValue) => void
   domains: string[]
   domainsLoading: boolean
+  /** Domains in the account that another website already uses. */
+  domainsInUse?: number
+  /** Result of the "is this domain free?" check run when continuing. */
+  serverError?: string | null
+  checking?: boolean
   /** Errors appear after the customer tries to continue, not while typing. */
   showErrors: boolean
   onClose: () => void
 }) {
   const setDashboardTab = useAppStore((s) => s.setDashboardTab)
   const nErr = showErrors ? nameError(value.name) : null
-  const aErr = showErrors ? addressError(value) : null
+  const aErr = (showErrors ? addressError(value) : null) ?? (value.addressType === 'external' ? serverError : null)
   const nameHint = 'Only you see this. You can change it later.'
 
   return (
@@ -129,7 +140,11 @@ export function SiteIdentity({
             description:
               domains.length > 0 || domainsLoading
                 ? 'One you registered or connected here.'
-                : 'You have no domains here yet.',
+                : domainsInUse > 0
+                  ? domainsInUse === 1
+                    ? 'Your domain is already used by another website.'
+                    : 'Your domains are already used by other websites.'
+                  : 'You have no domains here yet.',
             disabled: !domainsLoading && domains.length === 0,
           },
           {
@@ -172,7 +187,7 @@ export function SiteIdentity({
               id="nw-external"
               label={<span className="sr-only">Your domain</span>}
               error={aErr}
-              hint="Afterwards we show the DNS records to add. Your site goes online on this domain by itself once they are in place."
+              hint={checking ? 'Checking the domain…' : 'Afterwards we show exactly what to change for this domain. Your site goes online on it by itself once that is in place.'}
             >
               <Input
                 id="nw-external"
@@ -184,6 +199,11 @@ export function SiteIdentity({
                 aria-invalid={Boolean(aErr)}
                 aria-describedby={describedBy('nw-external', aErr, true)}
                 onChange={(e) => onChange({ ...value, externalDomain: e.target.value })}
+                onBlur={() => {
+                  const host = normalizeDomainInput(value.externalDomain)
+                  if (host !== value.externalDomain) onChange({ ...value, externalDomain: host })
+                }}
+                autoCapitalize="off"
               />
             </Field>
           ) : null
