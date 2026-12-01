@@ -30,6 +30,9 @@ import { isPlatformHostname } from '@/lib/site-address'
  * proxy between the browser and here.
  */
 
+const NO_SERVER_IMPORT_MESSAGE =
+  'This website has no server yet — create it on a server first.'
+
 export const runtime = 'nodejs'
 export const maxDuration = 60
 
@@ -110,6 +113,15 @@ export async function POST(
     })
     if (!project) {
       return NextResponse.json({ error: 'Project not found' }, { status: 404 })
+    }
+    // Refused up front: an import needs somewhere to put the files and the
+    // database. Starting one here only reached the runner's prepare stage,
+    // failed there and "rolled back" a site that had nothing to roll back.
+    if (!project.serverId) {
+      return NextResponse.json(
+        { error: NO_SERVER_IMPORT_MESSAGE, code: 'NO_SERVER' },
+        { status: 409 }
+      )
     }
 
     const body = (await request.json().catch(() => null)) as ImportPayload | null

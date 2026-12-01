@@ -124,7 +124,7 @@ import {
   type AreaId,
   type AreaLocation,
 } from './site-areas'
-import { describeSiteStatus, TONE_CLASSES } from './site-status'
+import { describeSiteStatus, TONE_CLASSES, SETTLED_PROJECT_STATUSES } from './site-status'
 import { SiteOverview } from './site-overview'
 import { SiteMailCard } from './site-mail-card'
 import { InlineError } from './shared'
@@ -382,6 +382,8 @@ function formatDate(dateStr: string) {
 }
 
 /** What to show when a deployment has no stored log — never an invented one. */
+const DEPLOY_IN_PROGRESS: ReadonlySet<string> = new Set(['queued', 'building', 'deploying'])
+
 function emptyLogMessage(status: string | undefined): string {
   return status === 'building' || status === 'deploying' || status === 'queued'
     ? 'Waiting for build output…'
@@ -798,7 +800,7 @@ export function ProjectDetailView({
   const [sslLoading, setSslLoading] = useState(true)
   const [sslActionLoading, setSslActionLoading] = useState(false)
 
-  const fetchProject = useCallback(async () => {
+  const fetchProject = useCallback(async (): Promise<ProjectDetail | null> => {
     try {
       const res = await fetch(`/api/hosting/${projectId}`, {
         headers: getAuthHeaders(),
@@ -806,7 +808,7 @@ export function ProjectDetailView({
       const data = await res.json().catch(() => null)
       if (!res.ok || !data?.project) {
         setLoadError(data?.error || `The server answered ${res.status}.`)
-        return
+        return null
       }
       setLoadError(null)
       // First load: open the area the address bar names (#files, #cron …).
@@ -826,8 +828,10 @@ export function ProjectDetailView({
       // Initialize settings
       setSettingsAutoDeploy(data.project.autoDeploy)
       setSettingsRepoUrl(data.project.repoUrl || '')
+      return data.project as ProjectDetail
     } catch {
       setLoadError('Network error. Check your connection and try again.')
+      return null
     } finally {
       setLoading(false)
     }
@@ -936,6 +940,52 @@ export function ProjectDetailView({
     fetchSslInfo()
   }, [fetchSslInfo])
 
+  // ── Follow a deploy / start / stop / restart until it settles ─────────
+  // These actions return before the work finishes (a deploy runs in the
+  // background), so one refetch leaves the header showing the old state.
+  // Poll every 3 s, for up to 3 minutes, until the project reaches a settled
+  // status and the deploy we started (if any) has finished.
+  const watchRef = useRef<{ deadline: number; deploymentId: string | null; polls: number } | null>(null)
+  const [watching, setWatching] = useState(false)
+  const startWatch = useCallback((deploymentId: string | null = null) => {
+    watchRef.current = { deadline: Date.now() + 180_000, deploymentId, polls: 0 }
+    setWatching(true)
+  }, [])
+
+  useEffect(() => {
+    if (!watching) return
+    let busy = false
+    const timer = window.setInterval(async () => {
+      const w = watchRef.current
+      if (!w || busy) return
+      busy = true
+      try {
+        w.polls += 1
+        const p = await fetchProject()
+        void fetchContainerInfo()
+        const dep = w.deploymentId ? p?.deployments.find((d) => d.id === w.deploymentId) : undefined
+        const deployDone = !w.deploymentId || (dep ? !DEPLOY_IN_PROGRESS.has(dep.status) : w.polls >= 3)
+        const settled = !!p && SETTLED_PROJECT_STATUSES.has(p.status) && deployDone && w.polls >= 2
+        if (settled || Date.now() > w.deadline) {
+          watchRef.current = null
+          setWatching(false)
+          void fetchSslInfo()
+          onRefresh()
+          if (settled && dep) {
+            if (dep.status === 'failed') {
+              toast.error('The deploy failed', { description: 'Open the build log to see what went wrong.' })
+            } else if (dep.status === 'live') {
+              toast.success('Deploy finished', { description: 'Your latest version is now running.' })
+            }
+          }
+        }
+      } finally {
+        busy = false
+      }
+    }, 3000)
+    return () => window.clearInterval(timer)
+  }, [watching, fetchProject, fetchContainerInfo, fetchSslInfo, onRefresh])
+
   const handleDeploy = async () => {
     setDeploying(true)
     try {
@@ -946,13 +996,24 @@ export function ProjectDetailView({
       })
       const data = await res.json()
       if (!res.ok) {
-        toast.error(data.error || 'Deploy failed')
+        // 409 NO_SERVER: say plainly why (no server assigned) instead of a
+        // generic failure, and keep it on screen until dismissed.
+        if (data.code === 'NO_SERVER') {
+          toast.error('This website cannot be deployed yet', {
+            description: data.error || 'No server is assigned to this website. Contact support.',
+            duration: Infinity,
+            closeButton: true,
+          })
+        } else {
+          toast.error(data.error || 'Deploy failed')
+        }
         return
       }
-      toast.success('Deployment triggered!', {
-        description: 'Watch progress in the Deployments tab.',
+      toast.success('Deploy started', {
+        description: 'This page updates by itself when it finishes.',
       })
-      fetchProject()
+      void fetchProject()
+      startWatch(typeof data.deployment?.id === 'string' ? data.deployment.id : null)
       onRefresh()
     } catch {
       toast.error('Network error')
@@ -1280,6 +1341,8 @@ export function ProjectDetailView({
       }
       toast.success(data.message || 'Container restarted')
       fetchContainerInfo()
+      void fetchProject()
+      startWatch()
     } catch {
       toast.error('Network error')
     } finally {
@@ -1301,6 +1364,8 @@ export function ProjectDetailView({
       }
       toast.success(data.message || 'Container stopped')
       fetchContainerInfo()
+      void fetchProject()
+      startWatch()
       onRefresh()
     } catch {
       toast.error('Network error')
@@ -1381,14 +1446,15 @@ export function ProjectDetailView({
 
   const kind = siteKind(project)
   const areas = areasFor(kind)
+  // The site's real domain only. None connected → no link, no Visit button.
+  const primaryDomain = project.address ?? siteHostname(project)
   const meaning = describeSiteStatus({
     status: project.status,
     deploymentSource: project.deploymentSource,
     lastDeployment: project.deployments[0] ?? null,
+    hasDomain: !!primaryDomain,
   })
   const tone = TONE_CLASSES[meaning.tone]
-  // The site's real domain only. None connected → no link, no Visit button.
-  const primaryDomain = project.address ?? siteHostname(project)
   const liveUrl = primaryDomain ? `https://${primaryDomain}` : null
   const pendingDomain =
     project.pendingDomain ?? project.websiteDomains?.find((d) => !d.verified)?.domain ?? null
@@ -1401,6 +1467,7 @@ export function ProjectDetailView({
     if (meaning.action === 'view-deploy-log' && latestDeployment) handleViewLogs(latestDeployment)
     else if (meaning.action === 'open-import') goTo('backups', undefined, 'import')
     else if (meaning.action === 'redeploy') handleDeploy()
+    else if (meaning.action === 'connect-domain') goTo('domains')
   }
 
   return (
@@ -1492,7 +1559,7 @@ export function ProjectDetailView({
             disabled={deploying || project.status === 'deleting' || !canDeploy}
             title={!canDeploy ? 'Your team role cannot deploy this website' : undefined}
           >
-            {deploying ? <RefreshCw className="animate-spin" aria-hidden /> : <Rocket aria-hidden />}
+            {deploying || watching ? <RefreshCw className="animate-spin motion-reduce:animate-none" aria-hidden /> : <Rocket aria-hidden />}
             {project.lastDeployment ? 'Redeploy' : 'Deploy'}
           </Button>
           <DropdownMenu modal={false}>
@@ -1533,6 +1600,8 @@ export function ProjectDetailView({
             <AlertTriangle className="size-4 shrink-0" aria-hidden />
           ) : meaning.tone === 'progress' ? (
             <Loader2 className="size-4 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />
+          ) : meaning.action === 'connect-domain' ? (
+            <Globe className="size-4 shrink-0" aria-hidden />
           ) : (
             <StopCircle className="size-4 shrink-0" aria-hidden />
           )}

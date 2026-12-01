@@ -11,7 +11,7 @@
 export type StatusTone = 'success' | 'progress' | 'neutral' | 'warning' | 'danger'
 
 /** What the status banner's button should do. */
-export type StatusAction = 'view-deploy-log' | 'open-import' | 'redeploy' | null
+export type StatusAction = 'view-deploy-log' | 'open-import' | 'redeploy' | 'connect-domain' | null
 
 export interface SiteStatusMeaning {
   label: string
@@ -26,12 +26,29 @@ export interface StatusInput {
   status: string
   deploymentSource?: string | null
   lastDeployment?: { status: string } | null
+  /**
+   * Whether the site has a verified domain. A running container with no
+   * domain is not reachable by anyone, so it must never read as "Live".
+   * Omitted = unknown (treated as connected, for older callers).
+   */
+  hasDomain?: boolean
 }
 
 export function describeSiteStatus(p: StatusInput): SiteStatusMeaning {
   const lastFailed = p.lastDeployment?.status === 'failed'
   switch (p.status) {
     case 'running':
+      if (p.hasDomain === false) {
+        return {
+          label: 'Waiting for domain',
+          tone: 'neutral',
+          detail: lastFailed
+            ? 'Your site is running, but visitors cannot reach it until a domain is connected. The latest deploy also failed.'
+            : 'Your site is running, but visitors cannot reach it until a domain is connected.',
+          action: 'connect-domain',
+          actionLabel: 'Connect a domain',
+        }
+      }
       if (lastFailed) {
         return {
           label: 'Live',
@@ -135,3 +152,32 @@ export const TONE_CLASSES: Record<StatusTone, { badge: string; dot: string; bann
     banner: 'border-red-200 bg-red-50 text-red-950 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-100',
   },
 }
+
+/** Status line under a website card: when it last deployed, and whether that worked. */
+export function lastDeployLine(
+  lastDeployment: { status: string; createdAt: string } | null | undefined,
+  ago: (iso: string) => string
+): { text: string; failed: boolean } | null {
+  if (!lastDeployment) return null
+  const when = ago(lastDeployment.createdAt)
+  switch (lastDeployment.status) {
+    case 'failed':
+      return { text: `Last deploy failed · ${when}`, failed: true }
+    case 'building':
+    case 'deploying':
+    case 'queued':
+      return { text: `Deploying · started ${when}`, failed: false }
+    case 'rolled_back':
+      return { text: `Last deploy rolled back · ${when}`, failed: true }
+    default:
+      return { text: `Last deploy: ${when}`, failed: false }
+  }
+}
+
+/** Project statuses after which a deploy/start poll can stop. */
+export const SETTLED_PROJECT_STATUSES: ReadonlySet<string> = new Set([
+  'running',
+  'stopped',
+  'error',
+  'suspended',
+])

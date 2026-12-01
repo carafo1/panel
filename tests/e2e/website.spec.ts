@@ -123,7 +123,10 @@ test('a domain stored as both primary and domain row is listed once', async ({ p
   await openWebsite(page)
   await openArea(page, 'Domains & SSL')
   const domains = await reveal(page, 'domains')
-  await expect(domains.getByRole('row').filter({ hasText: SITE.customDomain })).toHaveCount(1)
+  // The domains are a list (one item per domain, stacked on phones), not a table.
+  await expect(
+    domains.getByRole('list', { name: 'Domains for this website' }).getByRole('listitem').filter({ hasText: SITE.customDomain })
+  ).toHaveCount(1)
 })
 
 test('the file manager uploads a small file and one over 10 MB', async ({ page, health }) => {

@@ -206,7 +206,11 @@ export default function NewWebsiteWizard({
 
   const [sources, setSources] = useState<SourceDefinition[]>(FALLBACK_SOURCES)
   const [domains, setDomains] = useState<string[]>([])
+  const [domainsInUse, setDomainsInUse] = useState(0)
   const [domainsLoading, setDomainsLoading] = useState(true)
+  /** "Already in use" found at the address step (GET /api/domains?check=). */
+  const [addressCheck, setAddressCheck] = useState<{ domain: string; error: string | null } | null>(null)
+  const [checkingAddress, setCheckingAddress] = useState(false)
 
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
@@ -271,9 +275,17 @@ export default function NewWebsiteWizard({
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
           if (cancelled) return
-          const list = (d?.domains ?? []) as Array<{ name: string; status?: string }>
-          // Registered here and live, or added but not yet serving another site.
-          setDomains(list.filter((x) => !x.status || x.status === 'active' || x.status === 'not_connected').map((x) => x.name))
+          const list = (d?.domains ?? []) as Array<{ name: string; status?: string; project?: { id: string } | null }>
+          const usedBySite = (x: { status?: string; project?: { id: string } | null }) =>
+            !!x.project || x.status === 'connected' || x.status === 'pending_dns'
+          // Registered here and live, or added but not serving a website yet.
+          setDomains(
+            list
+              .filter((x) => !usedBySite(x) && (!x.status || x.status === 'active' || x.status === 'not_connected'))
+              .map((x) => x.name)
+          )
+          const websiteOnly = Array.isArray(d?.websiteDomains) ? d.websiteDomains.length : 0
+          setDomainsInUse(list.filter(usedBySite).length + websiteOnly)
         })
         .catch(() => {})
         .finally(() => !cancelled && setDomainsLoading(false))
@@ -394,7 +406,7 @@ export default function NewWebsiteWizard({
   const blocked = !intoExisting && (plan.atLimit || plan.noPlan)
 
   // ── Navigation ───────────────────────────────────────────────────────
-  const goNext = () => {
+  const goNext = async () => {
     if (!stepValid(step)) {
       setShowErrors(true)
       // Take keyboard and screen-reader users to the first problem.
@@ -404,6 +416,30 @@ export default function NewWebsiteWizard({
         bad?.scrollIntoView({ block: 'center', behavior: 'smooth' })
       })
       return
+    }
+    // A domain owned elsewhere may already serve another website here. Say
+    // so now, at the address step, rather than on the last one.
+    if (step === 'details' && identity.addressType === 'external') {
+      const host = identityPayload(identity).domain ?? ''
+      setCheckingAddress(true)
+      try {
+        const res = await fetch(`/api/domains?check=${encodeURIComponent(host)}`, { credentials: 'same-origin', cache: 'no-store' })
+        const data = res.ok ? await res.json().catch(() => null) : null
+        const error = data?.inUse ? (data.message as string) || `${host} is already used by another website.` : null
+        setAddressCheck({ domain: host, error })
+        if (error) {
+          requestAnimationFrame(() => {
+            const bad = bodyRef.current?.querySelector<HTMLElement>('#nw-external')
+            bad?.focus?.()
+            bad?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+          })
+          return
+        }
+      } catch {
+        // The check is a courtesy; the create call validates again.
+      } finally {
+        setCheckingAddress(false)
+      }
     }
     setShowErrors(false)
     setStepIndex((i) => Math.min(i + 1, steps.length - 1))
@@ -796,6 +832,11 @@ export default function NewWebsiteWizard({
                         onChange={setIdentity}
                         domains={domains}
                         domainsLoading={domainsLoading}
+                        domainsInUse={domainsInUse}
+                        serverError={
+                          addressCheck && addressCheck.domain === identityPayload(identity).domain ? addressCheck.error : null
+                        }
+                        checking={checkingAddress}
                         showErrors={showErrors}
                         onClose={onClose}
                       />
@@ -936,7 +977,8 @@ export default function NewWebsiteWizard({
                     )}
                   </Button>
                 ) : (
-                  <Button type="button" onClick={goNext} disabled={blocked}>
+                  <Button type="button" onClick={() => void goNext()} disabled={blocked || checkingAddress}>
+                    {checkingAddress && <Loader2 className="me-1.5 size-4 animate-spin motion-reduce:animate-none" aria-hidden />}
                     Continue
                     <ArrowRight className="ms-1.5 size-4" aria-hidden />
                   </Button>

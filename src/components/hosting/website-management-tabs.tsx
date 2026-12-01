@@ -24,9 +24,13 @@
  */
 
 import { useState, useEffect, useCallback, useRef } from 'react'
+import { useConfirmDialog } from '@/components/hosting/confirm-dialog'
 import { toast } from 'sonner'
 import { PROXY_BODY_LIMIT_BYTES, formatMegabytes } from '@/lib/request-limits'
 import { InlineError } from '@/components/hosting/site/shared'
+import { announceMailboxes, OPEN_MAILBOX_CREATE } from '@/components/hosting/site/mail-events'
+import { DomainConnectInstructions } from '@/components/hosting/domain-connect-instructions'
+import { normalizeDomainInput, splitHostname } from '@/components/hosting/domain-connect'
 import {
   Database as DatabaseIcon,
   HardDrive,
@@ -337,6 +341,8 @@ interface WebsiteDomain {
   sslStatus: string // none | pending | issued | failed | renewing
   verified: boolean
   verificationMethod?: string | null
+  /** 'nameserver' (default) or 'manual': decides the connection steps shown. */
+  connectionMethod?: string
   /** Present only while unverified — the value to publish as TXT. */
   verificationToken?: string | null
   verifiedAt?: string | null
@@ -459,12 +465,17 @@ interface EmailDnsRecordsResponse {
     spf: EmailDnsRecord
     dmarc: EmailDnsRecord
     dkim: EmailDnsRecord
+    autodiscover?: EmailDnsRecord
+    autoconfig?: EmailDnsRecord
   }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
 // 1. DatabaseTab
 // ═══════════════════════════════════════════════════════════════════════
+
+/** Database names the server accepts (databases POST, INVALID_DATABASE_NAME). */
+const DB_NAME_RE = /^[a-z][a-z0-9_]{0,47}$/
 
 export function DatabaseTab({ projectId }: { projectId: string }) {
   const [databases, setDatabases] = useState<WebsiteDatabase[]>([])
@@ -484,6 +495,8 @@ export function DatabaseTab({ projectId }: { projectId: string }) {
   const [createOpen, setCreateOpen] = useState(false)
   const [createType, setCreateType] = useState<'mysql' | 'mariadb' | 'postgres' | 'sqlite'>('mysql')
   const [createName, setCreateName] = useState('')
+  /** Shown in the create dialog: name problems under the field, others below. */
+  const [createErrors, setCreateErrors] = useState<{ name?: string; form?: string }>({})
   const [creating, setCreating] = useState(false)
   const [createdDb, setCreatedDb] = useState<CreatedDatabase | null>(null)
   const [deleteId, setDeleteId] = useState<string | null>(null)
@@ -656,6 +669,15 @@ export function DatabaseTab({ projectId }: { projectId: string }) {
   }
 
   const handleCreate = async () => {
+    const name = createName.trim()
+    // Same rule the server applies (INVALID_DATABASE_NAME).
+    if (name && !DB_NAME_RE.test(name)) {
+      setCreateErrors({
+        name: 'Start with a lowercase letter, then use lowercase letters, digits or underscores (up to 48 characters).',
+      })
+      return
+    }
+    setCreateErrors({})
     setCreating(true)
     try {
       const res = await fetch(`/api/hosting/${projectId}/databases`, {
@@ -674,11 +696,14 @@ export function DatabaseTab({ projectId }: { projectId: string }) {
         setCreateType('mysql')
         fetchDatabases()
         toast.success('Database provisioned')
+      } else if (data.code === 'INVALID_DATABASE_NAME') {
+        setCreateErrors({ name: data.error || 'That database name is not allowed.' })
       } else {
-        toast.error(data.error || 'Failed to create database')
+        // e.g. 409 NO_SERVER: the server's own explanation, shown in the dialog.
+        setCreateErrors({ form: data.error || 'The database could not be created. Try again.' })
       }
     } catch {
-      toast.error('Network error creating database')
+      setCreateErrors({ form: 'Network error. Check your connection and try again.' })
     } finally {
       setCreating(false)
     }
@@ -759,7 +784,7 @@ export function DatabaseTab({ projectId }: { projectId: string }) {
           <Button
             size="sm"
             className={primaryBtn}
-            onClick={() => setCreateOpen(true)}
+            onClick={() => { setCreateErrors({}); setCreateOpen(true) }}
           >
             <Plus className="size-3.5 me-1" />
             Create Database
@@ -994,13 +1019,31 @@ export function DatabaseTab({ projectId }: { projectId: string }) {
                 id="db-name"
                 placeholder="auto-generated if blank"
                 value={createName}
-                onChange={(e) => setCreateName(e.target.value)}
+                onChange={(e) => {
+                  setCreateName(e.target.value)
+                  setCreateErrors({})
+                }}
                 className="font-mono text-sm"
+                maxLength={48}
+                autoCapitalize="off"
+                spellCheck={false}
+                aria-invalid={!!createErrors.name}
+                aria-describedby={createErrors.name ? 'db-name-error db-name-hint' : 'db-name-hint'}
               />
-              <p className="text-xs text-muted-foreground">
-                Lowercase letters, numbers and underscores only.
+              {createErrors.name && (
+                <p id="db-name-error" role="alert" className="text-xs text-destructive">
+                  {createErrors.name}
+                </p>
+              )}
+              <p id="db-name-hint" className="text-xs text-muted-foreground">
+                Starts with a lowercase letter; then lowercase letters, numbers and underscores (up to 48).
               </p>
             </div>
+            {createErrors.form && (
+              <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 p-2 text-sm text-destructive">
+                {createErrors.form}
+              </p>
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setCreateOpen(false)} disabled={creating}>
@@ -1235,6 +1278,7 @@ interface DriveStatus {
 }
 
 function DriveBackupRow() {
+  const [ask, confirmDialog] = useConfirmDialog()
   const [status, setStatus] = useState<DriveStatus | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -1269,7 +1313,7 @@ function DriveBackupRow() {
   }
 
   const disconnect = async () => {
-    if (!window.confirm('Disconnect Google Drive? Backups already uploaded stay in your Drive.')) return
+    if (!(await ask({ title: 'Disconnect Google Drive?', body: 'Backups already uploaded stay in your Drive. New backups are no longer copied there.', cta: 'Disconnect', destructive: true }))) return
     setBusy(true)
     try {
       const res = await fetch('/api/backups/google', { method: 'DELETE', headers: getAuthHeaders() })
@@ -1332,6 +1376,7 @@ function DriveBackupRow() {
         >
           Disconnect
         </Button>
+        {confirmDialog}
       </div>
     )
   }
@@ -1586,95 +1631,67 @@ export function BackupsTab({ projectId }: { projectId: string }) {
             </p>
           </div>
         ) : (
-          <div className="max-h-96 overflow-y-auto [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-muted-foreground/20">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Filename</TableHead>
-                  <TableHead>Size</TableHead>
-                  <TableHead>Type</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>Created</TableHead>
-                  <TableHead>Note</TableHead>
-                  <TableHead className="text-end">Actions</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {backups.map((b) => (
-                  <TableRow
-                    key={b.id}
-                    className="hover:bg-indigo-50/40 dark:hover:bg-indigo-950/10 transition-colors"
+          /* Rows instead of a 7-column table: on a phone the actions used
+             to sit off-screen. Each row wraps, actions stay visible. */
+          <ul className="max-h-[32rem] divide-y overflow-y-auto rounded-lg border" aria-label="Backups">
+            {backups.map((b) => (
+              <li key={b.id} className="flex flex-col gap-2 p-3 sm:flex-row sm:items-center sm:gap-4" data-testid="backup-row">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <p className="font-mono text-xs break-all">{b.filename}</p>
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                    {typeBadge(b.type)}
+                    {statusBadge(b.status)}
+                    <span>{formatBytes(b.sizeBytes)}</span>
+                    <span aria-hidden>·</span>
+                    <span title={formatDate(b.createdAt)}>{timeAgo(b.createdAt)}</span>
+                    {b.note && (
+                      <>
+                        <span aria-hidden>·</span>
+                        <span className="max-w-[16rem] truncate" title={b.note}>{b.note}</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+                <div className="flex shrink-0 flex-wrap items-center gap-1">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-8 text-xs"
+                    disabled={downloadingId === b.id}
+                    onClick={() => handleDownload(b)}
+                    aria-label={`Download ${b.filename}`}
                   >
-                    <TableCell>
-                      <span className="font-mono text-xs break-all">{b.filename}</span>
-                    </TableCell>
-                    <TableCell className="text-xs">{formatBytes(b.sizeBytes)}</TableCell>
-                    <TableCell>{typeBadge(b.type)}</TableCell>
-                    <TableCell>{statusBadge(b.status)}</TableCell>
-                    <TableCell className="text-xs text-muted-foreground">
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <span>{timeAgo(b.createdAt)}</span>
-                        </TooltipTrigger>
-                        <TooltipContent>{formatDate(b.createdAt)}</TooltipContent>
-                      </Tooltip>
-                    </TableCell>
-                    <TableCell className="text-xs text-muted-foreground max-w-[160px] truncate">
-                      {b.note || '—'}
-                    </TableCell>
-                    <TableCell className="text-end">
-                      <div className="flex items-center justify-end gap-1">
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="size-7"
-                              disabled={downloadingId === b.id}
-                              onClick={() => handleDownload(b)}
-                            >
-                              {downloadingId === b.id ? (
-                                <Loader2 className="size-3.5 animate-spin" />
-                              ) : (
-                                <Download className="size-3.5" />
-                              )}
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>Download</TooltipContent>
-                        </Tooltip>
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="size-7"
-                              onClick={() => setRestoreId(b.id)}
-                            >
-                              <RotateCwRestore />
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>Restore</TooltipContent>
-                        </Tooltip>
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="size-7 text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/20"
-                              onClick={() => setDeleteId(b.id)}
-                            >
-                              <Trash2 className="size-3.5" />
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>Delete</TooltipContent>
-                        </Tooltip>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
+                    {downloadingId === b.id ? (
+                      <Loader2 className="size-3.5 me-1 animate-spin" aria-hidden />
+                    ) : (
+                      <Download className="size-3.5 me-1" aria-hidden />
+                    )}
+                    Download
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-8 text-xs"
+                    onClick={() => setRestoreId(b.id)}
+                    aria-label={`Restore ${b.filename}`}
+                  >
+                    <RotateCwRestore className="size-3.5 me-1" />
+                    Restore
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-8 text-xs text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/20"
+                    onClick={() => setDeleteId(b.id)}
+                    aria-label={`Delete ${b.filename}`}
+                  >
+                    <Trash2 className="size-3.5 me-1" aria-hidden />
+                    Delete
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
         )}
       </CardContent>
 
@@ -2536,6 +2553,8 @@ export function DomainsTab({
   const [createSsl, setCreateSsl] = useState(true)
   const [createPrimary, setCreatePrimary] = useState(false)
   const [creating, setCreating] = useState(false)
+  /** Shown under the domain field instead of a toast. */
+  const [createError, setCreateError] = useState<string | null>(null)
   const [deleteDomain, setDeleteDomain] = useState<WebsiteDomain | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [verifyDomain, setVerifyDomain] = useState<WebsiteDomain | null>(null)
@@ -2613,16 +2632,24 @@ export function DomainsTab({
     }
   }
 
+  const openCreate = () => {
+    setCreateError(null)
+    setCreateOpen(true)
+  }
+
   const handleCreate = async () => {
-    const name = createDomain.trim().toLowerCase()
+    // Accept a pasted address (https://www.example.com/shop) and keep the host.
+    const name = normalizeDomainInput(createDomain)
+    setCreateDomain(name)
     if (!name) {
-      toast.error('Domain is required')
+      setCreateError('Enter the domain you want to use, like www.example.com.')
       return
     }
     if (!/^([a-z0-9-]+\.)+[a-z]{2,}$/i.test(name)) {
-      toast.error('Enter a valid domain like www.example.com')
+      setCreateError('That does not look like a domain. Use a format like www.example.com.')
       return
     }
+    setCreateError(null)
     setCreating(true)
     try {
       const res = await fetch(`/api/hosting/${projectId}/domains`, {
@@ -2636,7 +2663,13 @@ export function DomainsTab({
       })
       const data = await res.json()
       if (res.ok && data.domain) {
-        toast.success('Domain added')
+        if (data.primaryDeferred) {
+          toast.info('Domain added', {
+            description: data.notice || `${name} was added as an additional domain. It becomes available as primary once verified.`,
+          })
+        } else {
+          toast.success('Domain added')
+        }
         setCreateOpen(false)
         setCreateDomain('')
         setCreateSsl(true)
@@ -2644,10 +2677,10 @@ export function DomainsTab({
         fetchDomains()
         onProjectChanged?.()
       } else {
-        toast.error(data.error || 'Failed to add domain')
+        setCreateError(data.error || 'The domain could not be added. Try again.')
       }
     } catch {
-      toast.error('Network error adding domain')
+      setCreateError('Network error. Check your connection and try again.')
     } finally {
       setCreating(false)
     }
@@ -2760,10 +2793,6 @@ export function DomainsTab({
     )
   }
 
-  const brandDomain = process.env.NEXT_PUBLIC_BRAND_DOMAIN || 'apsamo.com'
-  // DNS target customers point a CNAME at (never a per-site platform address).
-  const cnameTarget = process.env.NEXT_PUBLIC_CONNECT_HOSTNAME || `connect.${brandDomain}`
-
   return (
     <Card>
       <CardHeader>
@@ -2774,10 +2803,10 @@ export function DomainsTab({
               Custom Domains
             </CardTitle>
             <CardDescription className="mt-1">
-              Point your own domains at this project with automatic SSL.
+              Point your own domains at this website with automatic SSL.
             </CardDescription>
           </div>
-          <Button size="sm" className={primaryBtn} onClick={() => setCreateOpen(true)}>
+          <Button size="sm" className={primaryBtn} onClick={openCreate}>
             <Plus className="size-3.5 me-1" />
             Add Domain
           </Button>
@@ -2798,41 +2827,25 @@ export function DomainsTab({
             <p className="text-xs mt-1">
               This website is not online yet. Connect a domain you own to put it online.
             </p>
-            <Button className={`${primaryBtn} mt-4`} size="sm" onClick={() => setCreateOpen(true)}>
+            <Button className={`${primaryBtn} mt-4`} size="sm" onClick={openCreate}>
               <Plus className="size-3.5 me-1" />
               Add Your First Domain
             </Button>
           </div>
         ) : (
-          <div className="max-h-96 overflow-y-auto [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-muted-foreground/20">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Domain</TableHead>
-                  <TableHead>Type</TableHead>
-                  <TableHead>SSL</TableHead>
-                  <TableHead>Verified</TableHead>
-                  <TableHead className="text-end">Actions</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {domains.map((d) => (
-                  <TableRow
-                    key={d.id}
-                    className="hover:bg-indigo-50/40 dark:hover:bg-indigo-950/10 transition-colors"
-                  >
-                    <TableCell>
-                      <div className="flex items-center gap-2">
-                        <Globe className="size-4 text-muted-foreground shrink-0" />
-                        <span className="font-mono text-sm">{d.domain}</span>
-                      </div>
-                      {/* Live connection pipeline. Only meaningful for a
-                          custom domain that is still being connected. */}
-                      {d.connection && d.connection.stage !== 'live' && (
-                        <ConnectionPipeline d={d} />
-                      )}
-                    </TableCell>
-                    <TableCell>
+          /* A list of rows rather than a table: each row carries the
+             connection steps, which made the old table ~1380px wide and
+             unusable on a phone. Rows stack on narrow screens. */
+          <ul className="divide-y rounded-lg border" aria-label="Domains for this website">
+            {domains.map((d) => (
+              <li key={d.id} className="space-y-3 p-3 sm:p-4" data-testid="website-domain-row">
+                <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+                  <div className="min-w-0 space-y-1.5">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Globe className="size-4 text-muted-foreground shrink-0" aria-hidden />
+                      <span className="min-w-0 break-all font-mono text-sm">{d.domain}</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
                       {d.isPrimary ? (
                         <Badge variant="outline" className="bg-indigo-50 text-indigo-700 dark:bg-indigo-900/20 dark:text-indigo-400 border-indigo-200 dark:border-indigo-900/50 text-xs">
                           Primary
@@ -2842,105 +2855,86 @@ export function DomainsTab({
                           Addon
                         </Badge>
                       )}
-                    </TableCell>
-                    <TableCell>{sslBadge(d)}</TableCell>
-                    <TableCell>
+                      {sslBadge(d)}
                       {d.verified ? (
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <span className="inline-flex items-center gap-1 text-xs text-indigo-600 dark:text-indigo-400">
-                              <CheckCircle2 className="size-4" />
-                              Yes
-                            </span>
-                          </TooltipTrigger>
-                          <TooltipContent>
-                            {d.verificationMethod ? `via ${d.verificationMethod}` : 'Verified'}
-                          </TooltipContent>
-                        </Tooltip>
+                        <span
+                          className="inline-flex items-center gap-1 text-xs text-indigo-600 dark:text-indigo-400"
+                          title={d.verificationMethod ? `Verified via ${d.verificationMethod}` : 'Verified'}
+                        >
+                          <CheckCircle2 className="size-3.5" aria-hidden />
+                          Verified
+                        </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
-                          <XCircle className="size-4" />
-                          Pending
+                        <span className="inline-flex items-center gap-1 text-xs text-amber-700 dark:text-amber-400">
+                          <Clock className="size-3.5" aria-hidden />
+                          Not connected yet
                         </span>
                       )}
-                    </TableCell>
-                    <TableCell className="text-end">
-                      <div className="flex items-center justify-end gap-1">
-                        {!d.isPrimary && (
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                className="h-7 text-xs"
-                                disabled={!!patching[d.id]}
-                                onClick={() =>
-                                  patchDomain(d, { isPrimary: true }, 'Set as primary')
-                                }
-                              >
-                                {patching[d.id] ? (
-                                  <Loader2 className="size-3 me-1 animate-spin" />
-                                ) : (
-                                  <StarIcon />
-                                )}
-                                Set Primary
-                              </Button>
-                            </TooltipTrigger>
-                            <TooltipContent>Promote to primary</TooltipContent>
-                          </Tooltip>
-                        )}
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="h-7 text-xs"
-                              disabled={!!patching[d.id]}
-                              onClick={() =>
-                                patchDomain(
-                                  d,
-                                  { sslEnabled: !d.sslEnabled },
-                                  d.sslEnabled ? 'SSL disabled' : 'SSL enabled'
-                                )
-                              }
-                            >
-                              {patching[d.id] ? (
-                                <Loader2 className="size-3 me-1 animate-spin" />
-                              ) : (
-                                <Shield className="size-3 me-1" />
-                              )}
-                              {d.sslEnabled ? 'SSL Off' : 'SSL On'}
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>Toggle SSL</TooltipContent>
-                        </Tooltip>
-                        {!d.verified && (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="h-7 text-xs"
-                            onClick={() => setVerifyDomain(d)}
-                          >
-                            <CheckCircle2 className="size-3 me-1" />
-                            Verify
-                          </Button>
-                        )}
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="h-7 text-xs text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/20"
-                          onClick={() => setDeleteDomain(d)}
-                        >
-                          <Trash2 className="size-3 me-1" />
-                          Delete
-                        </Button>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1 md:justify-end">
+                    {/* Only a connected domain can serve the site, so only a
+                        verified one may become the primary address. */}
+                    {!d.isPrimary && d.verified && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-8 text-xs"
+                        disabled={!!patching[d.id]}
+                        onClick={() => patchDomain(d, { isPrimary: true }, `${d.domain} is now the primary domain`)}
+                      >
+                        {patching[d.id] ? <Loader2 className="size-3 me-1 animate-spin" /> : <StarIcon />}
+                        Set Primary
+                      </Button>
+                    )}
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-8 text-xs"
+                      disabled={!!patching[d.id]}
+                      onClick={() =>
+                        patchDomain(d, { sslEnabled: !d.sslEnabled }, d.sslEnabled ? 'HTTPS turned off' : 'HTTPS turned on')
+                      }
+                    >
+                      {patching[d.id] ? <Loader2 className="size-3 me-1 animate-spin" /> : <Shield className="size-3 me-1" />}
+                      {d.sslEnabled ? 'Turn off SSL' : 'Turn on SSL'}
+                    </Button>
+                    {!d.verified && (
+                      <Button variant="ghost" size="sm" className="h-8 text-xs" onClick={() => setVerifyDomain(d)}>
+                        <CheckCircle2 className="size-3 me-1" />
+                        Check now
+                      </Button>
+                    )}
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-8 text-xs text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/20"
+                      onClick={() => setDeleteDomain(d)}
+                      aria-label={`Remove ${d.domain}`}
+                    >
+                      <Trash2 className="size-3 me-1" aria-hidden />
+                      Remove
+                    </Button>
+                  </div>
+                </div>
+                {/* Live connection pipeline plus the exact change still to
+                    make, so "shown below" always has something below it. */}
+                {d.connection && d.connection.stage !== 'live' && <ConnectionPipeline d={d} />}
+                {!d.verified && d.id !== 'primary' && d.connection?.stage !== 'blocked' && (
+                  <div className="rounded-md border border-dashed p-3">
+                    <DomainConnectInstructions
+                      domain={d.domain}
+                      method={d.connectionMethod}
+                      nameservers={connectTarget?.nameservers}
+                      ips={connectTarget?.advanced?.ips}
+                      txtPrefix={connectTarget?.advanced?.txtPrefix}
+                      verificationToken={d.verificationToken}
+                    />
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
         )}
       </CardContent>
 
@@ -2953,65 +2947,85 @@ export function DomainsTab({
               Add Custom Domain
             </DialogTitle>
             <DialogDescription>
-              Point a domain you own at this project. SSL is provisioned
+              Point a domain you own at this website. SSL is provisioned
               automatically via Let&apos;s Encrypt.
             </DialogDescription>
           </DialogHeader>
-          <div className="grid gap-4 py-4">
+          <form
+            className="grid gap-4 py-4"
+            noValidate
+            onSubmit={(e) => {
+              e.preventDefault()
+              void handleCreate()
+            }}
+          >
             <div className="grid gap-2">
               <Label htmlFor="domain-input">Domain</Label>
               <Input
                 id="domain-input"
                 placeholder="www.example.com"
                 value={createDomain}
-                onChange={(e) => setCreateDomain(e.target.value)}
+                onChange={(e) => {
+                  setCreateDomain(e.target.value)
+                  setCreateError(null)
+                }}
+                onBlur={() => setCreateDomain((v) => normalizeDomainInput(v))}
                 className="font-mono text-sm"
                 autoFocus
+                autoCapitalize="off"
+                autoComplete="off"
+                spellCheck={false}
+                aria-invalid={!!createError}
+                aria-describedby={createError ? 'domain-input-error domain-input-hint' : 'domain-input-hint'}
               />
-              <p className="text-xs text-muted-foreground">
-                First point an A record at your server IP, or a CNAME at
-                <span className="font-mono"> {cnameTarget}</span>.
+              {createError && (
+                <p id="domain-input-error" role="alert" className="text-xs text-destructive">
+                  {createError}
+                </p>
+              )}
+              <p id="domain-input-hint" className="text-xs text-muted-foreground">
+                After you add it, we show exactly what to change at your registrar or DNS host.
               </p>
             </div>
-            <div className="flex items-center justify-between rounded-lg border p-3">
+            <div className="flex items-center justify-between gap-3 rounded-lg border p-3">
               <div>
-                <Label className="text-sm">Enable SSL</Label>
+                <Label htmlFor="domain-create-ssl" className="text-sm">Enable SSL</Label>
                 <p className="text-xs text-muted-foreground">Free Let&apos;s Encrypt cert.</p>
               </div>
-              <Switch checked={createSsl} onCheckedChange={setCreateSsl} />
+              <Switch id="domain-create-ssl" checked={createSsl} onCheckedChange={setCreateSsl} />
             </div>
-            <div className="flex items-center justify-between rounded-lg border p-3">
+            <div className="flex items-center justify-between gap-3 rounded-lg border p-3">
               <div>
-                <Label className="text-sm">Set as primary</Label>
+                <Label htmlFor="domain-create-primary" className="text-sm">Set as primary</Label>
                 <p className="text-xs text-muted-foreground">
-                  Demotes the current primary automatically.
+                  Becomes the main address once it is connected.
                 </p>
               </div>
-              <Switch checked={createPrimary} onCheckedChange={setCreatePrimary} />
+              <Switch id="domain-create-primary" checked={createPrimary} onCheckedChange={setCreatePrimary} />
             </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setCreateOpen(false)} disabled={creating}>
-              Cancel
-            </Button>
-            <Button className={primaryBtn} onClick={handleCreate} disabled={creating}>
-              {creating ? (
-                <>
-                  <Loader2 className="size-4 me-2 animate-spin" />
-                  Adding...
-                </>
-              ) : (
-                <>
-                  <Plus className="size-4 me-2" />
-                  Add
-                </>
-              )}
-            </Button>
-          </DialogFooter>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setCreateOpen(false)} disabled={creating}>
+                Cancel
+              </Button>
+              <Button type="submit" className={primaryBtn} disabled={creating}>
+                {creating ? (
+                  <>
+                    <Loader2 className="size-4 me-2 animate-spin" />
+                    Adding...
+                  </>
+                ) : (
+                  <>
+                    <Plus className="size-4 me-2" />
+                    Add
+                  </>
+                )}
+              </Button>
+            </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
-      {/* Connect dialog — nameserver-led */}
+      {/* Connect dialog: the method stored on the domain decides the steps */}
       <Dialog open={!!verifyDomain} onOpenChange={(v) => !v && setVerifyDomain(null)}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
@@ -3024,145 +3038,81 @@ export function DomainsTab({
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 py-2 text-sm">
-            {/* Live pipeline so the customer can see where they are. */}
             {verifyDomain && <ConnectionPipeline d={verifyDomain} />}
 
-            <p className="text-muted-foreground">
-              Sign in to your domain registrar and set your nameservers to the
-              two below. That is the only step — we handle DNS, SSL and going
-              live automatically once the change is detected.
-            </p>
+            {verifyDomain && (
+              <DomainConnectInstructions
+                domain={verifyDomain.domain}
+                method={verifyDomain.connectionMethod}
+                nameservers={connectTarget?.nameservers}
+                ips={connectTarget?.advanced?.ips}
+                txtPrefix={connectTarget?.advanced?.txtPrefix}
+                verificationToken={verifyDomain.verificationToken}
+              />
+            )}
 
             {/* Delegation makes us authoritative for the WHOLE domain, not
-                just the website. We copy across what we can find, but DNS has
-                no way to list a zone, so anything unusual has to be re-added.
-                Saying so up front is cheaper than a customer discovering it
-                when their mail starts failing DMARC a week later. */}
-            <div className="rounded-md border border-amber-500/40 bg-amber-500/5 p-2.5">
-              <p className="flex items-start gap-1.5 text-[11px] text-amber-700 dark:text-amber-400">
-                <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-                <span>
-                  <strong>Already using this domain for email or other
-                  services?</strong> Changing nameservers moves all DNS for the
-                  domain to us. We copy across the records we can detect
-                  (mail, SPF, DKIM and common subdomains), but anything unusual
-                  should be re-added here afterwards. If you&apos;d rather not
-                  risk it, use the advanced option below and keep your current
-                  DNS provider.
-                </span>
-              </p>
-            </div>
-
-            <div className="rounded-md border p-3 space-y-1.5">
-              <p className="text-xs font-medium">Nameservers</p>
-              <div className="font-mono text-xs space-y-1">
-                {(connectTarget?.nameservers ?? ['ns1.apsamo.com', 'ns2.apsamo.com']).map(
-                  (ns) => (
-                    <div key={ns} className="rounded bg-muted/50 px-2 py-1">
-                      {ns}
-                    </div>
-                  )
-                )}
-              </div>
-              <p className="text-[11px] text-muted-foreground">
-                Replace any existing nameservers. Registrar changes usually
-                apply within an hour, occasionally up to 24.
-              </p>
-            </div>
-
-            {/* Advanced: keep your own DNS host. Hidden by default so the
-                common path stays a two-field change. */}
-            <button
-              type="button"
-              onClick={() => setShowAdvancedDns((v) => !v)}
-              className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
-            >
-              {showAdvancedDns ? 'Hide' : 'Advanced:'} keep my current DNS host
-            </button>
-
-            {showAdvancedDns && (
-              /* For customers who must keep their existing DNS provider —
-                 most commonly Cloudflare, where delegating to us would drop
-                 their CDN and WAF. Deliberately shows ONLY the A record: the
-                 record itself proves control, so the TXT challenge that used
-                 to be printed here was redundant and read as developer
-                 clutter in a customer-facing screen. */
-              <div className="rounded-md border border-dashed p-3 space-y-2">
-                <p className="text-[11px] text-muted-foreground">
-                  Staying with Cloudflare or another DNS provider? Create this
-                  record there instead — everything else still happens
-                  automatically.
-                </p>
-
-                {/* CNAME is the preferred target: it points at a hostname we
-                    control, so we can move a site between servers without every
-                    customer having to edit their DNS. */}
-                <div className="rounded bg-muted/50 px-2 py-1.5 font-mono text-[11px] break-all">
-                  <div className="flex flex-wrap gap-x-3 gap-y-0.5">
-                    <span>
-                      <span className="text-muted-foreground">Type </span>CNAME
-                    </span>
-                    <span>
-                      <span className="text-muted-foreground">Name </span>www
-                    </span>
-                    <span>
-                      <span className="text-muted-foreground">Value </span>
-                      {connectTarget?.advanced?.cname ?? 'connect.apsamo.com'}
-                    </span>
-                  </div>
-                </div>
-
-                {/* A record for the apex only — RFC 1034 forbids a CNAME at the
-                    root of a zone, which is why every platform still hands out
-                    an address here. */}
-                <div className="rounded bg-muted/50 px-2 py-1.5 font-mono text-[11px] break-all">
-                  <div className="flex flex-wrap gap-x-3 gap-y-0.5">
-                    <span>
-                      <span className="text-muted-foreground">Type </span>A
-                    </span>
-                    <span>
-                      <span className="text-muted-foreground">Name </span>@
-                    </span>
-                    <span>
-                      <span className="text-muted-foreground">Value </span>
-                      {connectTarget?.advanced?.ips?.length
-                        ? connectTarget.advanced.ips.join(', ')
-                        : '—'}
-                    </span>
-                  </div>
-                </div>
-
-                <p className="text-[11px] text-muted-foreground">
-                  The root of a domain can&apos;t use a CNAME, so it needs the
-                  address above. If your DNS provider supports ALIAS or ANAME
-                  records (Cloudflare and Route&nbsp;53 do), you can point the
-                  root at{' '}
-                  <span className="font-mono">
-                    {connectTarget?.advanced?.cname ?? 'connect.apsamo.com'}
-                  </span>{' '}
-                  instead.
-                </p>
-                <p className="text-[11px] text-muted-foreground">
-                  Your MX and other records stay under your control, so email is
-                  unaffected.
+                just the website. Saying so up front is cheaper than a
+                customer discovering it when their mail stops working. */}
+            {verifyDomain && verifyDomain.connectionMethod !== 'manual' && !splitHostname(verifyDomain.domain).isSubdomain && (
+              <div className="rounded-md border border-amber-500/40 bg-amber-500/5 p-2.5">
+                <p className="flex items-start gap-1.5 text-[11px] text-amber-700 dark:text-amber-400">
+                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                  <span>
+                    <strong>Already using this domain for email or other
+                    services?</strong> Changing nameservers moves all DNS for the
+                    domain to us. We copy across the records we can detect
+                    (mail, SPF, DKIM and common subdomains), but anything unusual
+                    should be re-added here afterwards. If you&apos;d rather not
+                    risk it, use the option below and keep your current DNS host.
+                  </span>
                 </p>
               </div>
             )}
 
+            {/* Keep-your-own-DNS: an A record pointing here is also accepted
+                as proof for a nameserver-method domain. */}
+            {verifyDomain && verifyDomain.connectionMethod !== 'manual' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedDns((v) => !v)}
+                  aria-expanded={showAdvancedDns}
+                  className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                >
+                  {showAdvancedDns ? 'Hide: keep my current DNS host' : 'Prefer to keep your current DNS host?'}
+                </button>
+                {showAdvancedDns && (
+                  <div className="rounded-md border border-dashed p-3 space-y-2">
+                    <DomainConnectInstructions
+                      domain={verifyDomain.domain}
+                      method="manual"
+                      ips={connectTarget?.advanced?.ips}
+                      txtPrefix={connectTarget?.advanced?.txtPrefix}
+                      verificationToken={verifyDomain.verificationToken}
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      Your MX and other records stay under your control, so email is unaffected.
+                    </p>
+                  </div>
+                )}
+              </>
+            )}
+
             {verifyHint?.message && (
-              <p className="rounded-md border border-amber-500/40 bg-amber-500/5 p-2 text-xs text-amber-700 dark:text-amber-400">
+              <p className="rounded-md border border-amber-500/40 bg-amber-500/5 p-2 text-xs text-amber-700 dark:text-amber-400" role="status">
                 {verifyHint.message}
               </p>
             )}
 
             <p className="text-xs text-muted-foreground">
-              We re-check automatically every couple of minutes — you can close
+              We re-check automatically every couple of minutes. You can close
               this and come back.
             </p>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setVerifyDomain(null)} disabled={verifying}>
-              Cancel
+              Close
             </Button>
             <Button className={primaryBtn} onClick={handleVerify} disabled={verifying}>
               {verifying ? (
@@ -3173,7 +3123,7 @@ export function DomainsTab({
               ) : (
                 <>
                   <CheckCircle2 className="size-4 me-2" />
-                  Verify Now
+                  Check now
                 </>
               )}
             </Button>
@@ -3307,6 +3257,8 @@ export function EmailTab({ projectId }: { projectId: string }) {
         setMailboxes(data.mailboxes || [])
         const domains: string[] = data.domains || []
         setProjectDomains(domains)
+        // Lets the "Website email" card above refresh itself (D8).
+        announceMailboxes({ projectId, domains, count: (data.mailboxes || []).length })
         // Pre-select the first domain for the create + DNS dropdowns.
         setCreateDomain((prev) => prev || domains[0] || '')
         setDnsDomain((prev) => prev || domains[0] || '')
@@ -3323,6 +3275,18 @@ export function EmailTab({ projectId }: { projectId: string }) {
   useEffect(() => {
     fetchMailboxes()
   }, [fetchMailboxes])
+
+  // "Set up email" on the Website email card opens the mailbox form here.
+  const emailCardRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const onOpen = (e: Event) => {
+      if ((e as CustomEvent<{ projectId: string }>).detail?.projectId !== projectId) return
+      setCreateOpen(true)
+      emailCardRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+    }
+    window.addEventListener(OPEN_MAILBOX_CREATE, onOpen)
+    return () => window.removeEventListener(OPEN_MAILBOX_CREATE, onOpen)
+  }, [projectId])
 
   const fetchDnsRecords = useCallback(async (domain: string) => {
     if (!domain) {
@@ -3498,11 +3462,17 @@ export function EmailTab({ projectId }: { projectId: string }) {
         { label: 'SPF (TXT)', record: dnsRecords.records.spf },
         { label: 'DMARC (TXT)', record: dnsRecords.records.dmarc },
         { label: 'DKIM (TXT)', record: dnsRecords.records.dkim },
+        ...(dnsRecords.records.autodiscover
+          ? [{ label: 'Autodiscover (CNAME)', record: dnsRecords.records.autodiscover }]
+          : []),
+        ...(dnsRecords.records.autoconfig
+          ? [{ label: 'Autoconfig (CNAME)', record: dnsRecords.records.autoconfig }]
+          : []),
       ]
     : []
 
   return (
-    <Card>
+    <Card ref={emailCardRef} className="scroll-mt-32">
       <CardHeader>
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div>

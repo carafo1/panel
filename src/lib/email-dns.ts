@@ -36,13 +36,41 @@ export interface TxtRecord {
   value: string
 }
 
-/** The four email-related DNS records a fully configured domain needs. */
+/** A CNAME record (mail-client autodiscovery). */
+export interface CnameRecord {
+  type: 'CNAME'
+  name: string
+  value: string
+}
+
+/** The email-related DNS records a fully configured domain needs. */
 export interface EmailDnsRecords {
   mx: MxRecord
   spf: TxtRecord
   dmarc: TxtRecord
   /** `name` is e.g. `mail._domainkey.example.com.` */
   dkim: TxtRecord
+  /** Outlook / mobile account setup: `autodiscover` CNAME to the mail host. */
+  autodiscover: CnameRecord
+  /** Thunderbird account setup: `autoconfig` CNAME to the mail host. */
+  autoconfig: CnameRecord
+}
+
+/**
+ * The DMARC policy this platform recommends and publishes.
+ *
+ * `quarantine` with aggregate reports to postmaster@ is the target. When we
+ * publish it ourselves and nobody can read postmaster@ (no mailbox or alias),
+ * `reports: false` gives a monitoring-only `p=none` without `rua`: reports to
+ * a non-existent address only bounce, and quarantining before anyone can see
+ * the reports risks filing legitimate mail (e.g. a contact form sending via a
+ * third-party SMTP service) as spam with no way for the customer to notice.
+ */
+export function dmarcRecordValue(domain: string, opts: { reports?: boolean } = {}): string {
+  const apex = stripTrailingDot(domain.toLowerCase())
+  return opts.reports === false
+    ? 'v=DMARC1; p=none'
+    : `v=DMARC1; p=quarantine; rua=mailto:postmaster@${apex}`
 }
 
 /** A hosting A/CNAME record. */
@@ -88,7 +116,7 @@ export interface DnsRecord {
  * long TXT values into 255-char chunks themselves, so we never emit
  * embedded newlines.
  */
-function formatDkimTxtValue(publicKey: string): string {
+export function formatDkimTxtValue(publicKey: string): string {
   let trimmed = publicKey.trim()
 
   // Strip PEM headers/footers if present (case 3).
@@ -200,12 +228,13 @@ export function generateEmailDnsRecords(
     value: spfValue,
   }
 
+  // Same policy everywhere the panel shows or publishes DMARC. (This used to
+  // send aggregate AND forensic reports to admin@, an address most customer
+  // domains do not have — forensic reports carry message content, too.)
   const dmarc: TxtRecord = {
     type: 'TXT',
     name: `_dmarc`,
-    value:
-      `v=DMARC1; p=quarantine; rua=mailto:admin@${apex}; ` +
-      `ruf=mailto:admin@${apex}; fo=1`,
+    value: dmarcRecordValue(apex),
   }
 
   // DKIM is optional — only emit when a public key is provided.
@@ -219,7 +248,10 @@ export function generateEmailDnsRecords(
     value: resolvedPublicKey ? formatDkimTxtValue(resolvedPublicKey) : '',
   }
 
-  return { mx, spf, dmarc, dkim }
+  const autodiscover: CnameRecord = { type: 'CNAME', name: 'autodiscover', value: `${mxHost}.` }
+  const autoconfig: CnameRecord = { type: 'CNAME', name: 'autoconfig', value: `${mxHost}.` }
+
+  return { mx, spf, dmarc, dkim, autodiscover, autoconfig }
 }
 
 // ---------------------------------------------------------------------------

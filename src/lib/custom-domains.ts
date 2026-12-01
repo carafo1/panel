@@ -531,8 +531,8 @@ export function describeConnection(row: {
       detail:
         row.lastCheckError ||
         (manual
-          ? 'Point the A record at our server. We re-check every couple of minutes.'
-          : 'Update the nameservers at your registrar to the ones shown below. We re-check every couple of minutes.'),
+          ? 'Add the DNS record shown with this domain. We re-check every couple of minutes.'
+          : 'Make the nameserver change shown with this domain. We re-check every couple of minutes.'),
       percent: 10,
       needsAction: true,
     }

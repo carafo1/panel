@@ -157,7 +157,14 @@ export async function POST(
     // so it becomes the site's address as soon as it is verified.
     const isFirstDomain =
       !project.customDomain && (await db.websiteDomain.count({ where: { projectId } })) === 0
-    const isPrimary = body.isPrimary === true || isFirstDomain
+    // A domain added here is always unverified, and an unverified domain can
+    // never take the primary role from the site's live address (PATCH refuses
+    // the same thing). Asking for primary on a site that already has a
+    // domain adds it as non-primary; it can be made primary once verified.
+    // The only exception is a site with no domain at all, whose first domain
+    // is its primary by definition.
+    const primaryDeferred = body.isPrimary === true && !isFirstDomain
+    const isPrimary = isFirstDomain
 
     if (!isValidHostname(domain)) {
       return NextResponse.json(
@@ -245,7 +252,7 @@ export async function POST(
       resource: 'project',
       resourceId: projectId,
       req: request,
-      metadata: { domain, isPrimary, sslEnabled },
+      metadata: { domain, isPrimary, sslEnabled, primaryDeferred },
     })
 
     return NextResponse.json(
@@ -259,6 +266,12 @@ export async function POST(
           verified: row.verified,
           createdAt: row.createdAt.toISOString(),
         },
+        ...(primaryDeferred
+          ? {
+              primaryDeferred: true,
+              notice: `${row.domain} was added as an additional domain. It becomes available as primary once verified.`,
+            }
+          : {}),
         // Everything the customer needs to complete setup at their registrar.
         // Returned on attach so the UI never has to guess or hardcode it.
         setup: {

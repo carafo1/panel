@@ -1567,6 +1567,8 @@ export function RedirectsTab({ projectId }: { projectId: string }) {
   const [statusCode, setStatusCode] = useState(301)
   const [matchQuery, setMatchQuery] = useState('')
   const [enabled, setEnabled] = useState(true)
+  /** Validation shown under the fields, not as a toast. */
+  const [formErrors, setFormErrors] = useState<{ from?: string; to?: string; server?: string }>({})
 
   const [loadError, setLoadError] = useState<string | null>(null)
 
@@ -1601,6 +1603,7 @@ export function RedirectsTab({ projectId }: { projectId: string }) {
     setMatchQuery('')
     setEnabled(true)
     setEditRedirect(null)
+    setFormErrors({})
     setCreateOpen(true)
   }
 
@@ -1611,20 +1614,21 @@ export function RedirectsTab({ projectId }: { projectId: string }) {
     setMatchQuery(r.matchQuery || '')
     setEnabled(r.enabled)
     setEditRedirect(r)
+    setFormErrors({})
     setCreateOpen(true)
   }
 
   const handleSave = async () => {
     const fp = fromPath.trim()
     const tu = toUrl.trim()
-    if (!fp.startsWith('/')) {
-      toast.error('From path must start with "/"')
-      return
+    const errs: { from?: string; to?: string } = {}
+    if (!fp.startsWith('/')) errs.from = 'Start the path with "/", for example /old-page.'
+    if (!tu) errs.to = 'Enter where visitors should go: a full address (https://…) or a path on this site (/new).'
+    else if (!tu.startsWith('/') && !/^https?:\/\/[^\s/]+\.[^\s]+/i.test(tu)) {
+      errs.to = 'Use a full address starting with https:// or a path starting with /.'
     }
-    if (!tu) {
-      toast.error('To URL is required')
-      return
-    }
+    setFormErrors(errs)
+    if (errs.from || errs.to) return
     setCreating(true)
     try {
       const url = editRedirect
@@ -1650,10 +1654,10 @@ export function RedirectsTab({ projectId }: { projectId: string }) {
         setEditRedirect(null)
         fetchRedirects()
       } else {
-        toast.error(data.error || 'Failed to save redirect')
+        setFormErrors({ server: data.error || 'The redirect could not be saved. Try again.' })
       }
     } catch {
-      toast.error('Network error saving redirect')
+      setFormErrors({ server: 'Network error. Check your connection and try again.' })
     } finally {
       setCreating(false)
     }
@@ -1812,6 +1816,7 @@ export function RedirectsTab({ projectId }: { projectId: string }) {
                               className="size-7"
                               disabled={!!patching[r.id]}
                               onClick={() => openEdit(r)}
+                              aria-label={`Edit redirect from ${r.fromPath}`}
                             >
                               <Edit className="size-3.5" />
                             </Button>
@@ -1826,6 +1831,7 @@ export function RedirectsTab({ projectId }: { projectId: string }) {
                               className="size-7"
                               disabled={!!patching[r.id]}
                               onClick={() => handleToggle(r)}
+                              aria-label={`${r.enabled ? 'Disable' : 'Enable'} redirect from ${r.fromPath}`}
                             >
                               {patching[r.id] ? (
                                 <Loader2 className="size-3.5 animate-spin" />
@@ -1847,6 +1853,7 @@ export function RedirectsTab({ projectId }: { projectId: string }) {
                               size="icon"
                               className="size-7 text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/20"
                               onClick={() => setDeleteRedirect(r)}
+                              aria-label={`Delete redirect from ${r.fromPath}`}
                             >
                               <Trash2 className="size-3.5" />
                             </Button>
@@ -1882,11 +1889,19 @@ export function RedirectsTab({ projectId }: { projectId: string }) {
                 id="redir-from"
                 placeholder="/old-page"
                 value={fromPath}
-                onChange={(e) => setFromPath(e.target.value)}
+                onChange={(e) => {
+                  setFromPath(e.target.value)
+                  setFormErrors((f) => ({ ...f, from: undefined, server: undefined }))
+                }}
                 className="font-mono text-sm"
                 autoFocus
+                aria-invalid={!!formErrors.from}
+                aria-describedby={formErrors.from ? 'redir-from-error redir-from-hint' : 'redir-from-hint'}
               />
-              <p className="text-xs text-muted-foreground">Must start with &ldquo;/&rdquo;.</p>
+              {formErrors.from && (
+                <p id="redir-from-error" role="alert" className="text-xs text-destructive">{formErrors.from}</p>
+              )}
+              <p id="redir-from-hint" className="text-xs text-muted-foreground">Must start with &ldquo;/&rdquo;.</p>
             </div>
             <div className="grid gap-2">
               <Label htmlFor="redir-to">To URL</Label>
@@ -1894,9 +1909,17 @@ export function RedirectsTab({ projectId }: { projectId: string }) {
                 id="redir-to"
                 placeholder="https://example.com/new-page  or  /new"
                 value={toUrl}
-                onChange={(e) => setToUrl(e.target.value)}
+                onChange={(e) => {
+                  setToUrl(e.target.value)
+                  setFormErrors((f) => ({ ...f, to: undefined, server: undefined }))
+                }}
                 className="font-mono text-sm"
+                aria-invalid={!!formErrors.to}
+                aria-describedby={formErrors.to ? 'redir-to-error' : undefined}
               />
+              {formErrors.to && (
+                <p id="redir-to-error" role="alert" className="text-xs text-destructive">{formErrors.to}</p>
+              )}
             </div>
             <div className="grid gap-2">
               <Label>Type</Label>
@@ -1931,11 +1954,16 @@ export function RedirectsTab({ projectId }: { projectId: string }) {
             </div>
             <div className="flex items-center justify-between rounded-lg border p-3">
               <div>
-                <Label className="text-sm">Enabled</Label>
+                <Label htmlFor="redir-enabled" className="text-sm">Enabled</Label>
                 <p className="text-xs text-muted-foreground">Activate the redirect immediately.</p>
               </div>
-              <Switch checked={enabled} onCheckedChange={setEnabled} />
+              <Switch id="redir-enabled" checked={enabled} onCheckedChange={setEnabled} />
             </div>
+            {formErrors.server && (
+              <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 p-2 text-sm text-destructive">
+                {formErrors.server}
+              </p>
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setCreateOpen(false)} disabled={creating}>

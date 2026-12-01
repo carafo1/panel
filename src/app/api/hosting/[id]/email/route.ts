@@ -10,6 +10,7 @@ import {
   generateDkim as mailcowGenerateDkim,
 } from '@/lib/mailcow'
 import { mailDomainNames, decideMailboxDomain, isCustomDomainBacked } from '@/lib/mailcow-tenant'
+import { publishEmailDnsInBackground } from '@/lib/email-dns-publish'
 
 /**
  * Project Email Mailboxes Endpoint (collection)
@@ -296,6 +297,8 @@ export async function POST(
     } catch (err) {
       console.warn('[email] mailcow generateDkim failed (continuing):', err)
     }
+    // Zone on our nameservers: publish DKIM/DMARC/autodiscover (not awaited).
+    publishEmailDnsInBackground(domainName)
 
     // Encrypt the password for at-rest storage.
     const encryptedPassword = encrypt(password)

@@ -26,6 +26,8 @@ import {
 import { listMailboxes } from '@/lib/mailcow'
 import { sendEmail } from '@/lib/email'
 import { createNotification } from '@/lib/notifications'
+import { publishEmailDnsInBackground } from '@/lib/email-dns-publish'
+import { dmarcRecordValue } from '@/lib/email-dns'
 
 // ─── Plan catalogue ────────────────────────────────────────────────────────
 
@@ -319,7 +321,7 @@ export function emailDnsRecords(
     {
       type: 'TXT',
       host: '_dmarc',
-      value: `v=DMARC1; p=quarantine; rua=mailto:postmaster@${domain}`,
+      value: dmarcRecordValue(domain),
       label: 'DMARC — what to do with failures',
       required: true,
     },
@@ -571,6 +573,9 @@ export async function provisionEmailService(opts: {
         console.error('[email-hosting] welcome email failed:', err)
       )
     }
+    // When the zone is on our nameservers, publish DKIM/DMARC/autodiscover
+    // ourselves (no-op otherwise). Not awaited: the hourly sweep retries.
+    publishEmailDnsInBackground(domain)
     return { success: true, serviceId: service.id }
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Provisioning failed'

@@ -10,6 +10,8 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Switch } from '@/components/ui/switch'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { useConfirmDialog } from '@/components/hosting/confirm-dialog'
+import { splitHostname } from '@/lib/hostname-zone'
 
 interface Zone {
   id: string
@@ -41,6 +43,14 @@ export function CdnTab({ projectId }: { projectId: string }) {
   const [info, setInfo] = useState<Info | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
+  const [ask, confirmDialog] = useConfirmDialog()
+  /**
+   * Domains whose DNS is hosted HERE (connected by pointing their nameservers
+   * at us). Cloudflare must also be the nameserver, so protecting one moves
+   * its whole DNS away from us: the card explains that instead of simply
+   * telling the customer to switch nameservers.
+   */
+  const [ourDns, setOurDns] = useState<{ zones: Set<string>; nameservers: string[] }>({ zones: new Set(), nameservers: [] })
 
   const load = useCallback(async () => {
     try {
@@ -49,7 +59,24 @@ export function CdnTab({ projectId }: { projectId: string }) {
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load CDN settings')
     }
+    try {
+      const d = await apiFetch<{
+        domains?: Array<{ domain: string; verified: boolean; connectionMethod?: string; verificationMethod?: string | null }>
+        connectTarget?: { nameservers?: string[] }
+      }>(`/hosting/${projectId}/domains`)
+      const zones = new Set<string>()
+      for (const row of d.domains ?? []) {
+        if (!row.connectionMethod || row.connectionMethod === 'manual') continue
+        // Delegated to us, or still being connected that way.
+        if (!row.verified || row.verificationMethod === 'nameserver') zones.add(splitHostname(row.domain).zone)
+      }
+      setOurDns({ zones, nameservers: d.connectTarget?.nameservers ?? [] })
+    } catch {
+      // The card still works without this; it just cannot warn about the conflict.
+    }
   }, [projectId])
+  const onOurDns = (domain: string) => ourDns.zones.has(splitHostname(domain).zone)
+  const nsList = ourDns.nameservers.length ? ourDns.nameservers.join(' and ') : 'our nameservers'
   useEffect(() => {
     void load()
   }, [load])
@@ -67,6 +94,20 @@ export function CdnTab({ projectId }: { projectId: string }) {
     }
   }
   const zoneUrl = (z: Zone) => `/hosting/${projectId}/cdn/${z.id}`
+
+  const protect = async (d: string) => {
+    if (
+      onOurDns(d) &&
+      !(await ask({
+        title: `Move DNS for ${d} to Cloudflare?`,
+        body: `${d} uses ${nsList}: its DNS is hosted here. Cloudflare can only protect it as its nameserver, so all DNS for ${d} would move to Cloudflare and be managed there instead of in this panel. Your current records are copied across, so the website and email keep working.`,
+        cta: 'Add to Cloudflare',
+      }))
+    ) {
+      return
+    }
+    await run(`e-${d}`, () => apiFetch(`/hosting/${projectId}/cdn`, { method: 'POST', body: JSON.stringify({ domain: d }) }), `${d} added to Cloudflare`)
+  }
 
   return (
     <Card>
@@ -122,13 +163,21 @@ export function CdnTab({ projectId }: { projectId: string }) {
                       size="sm"
                       className="text-destructive hover:text-destructive"
                       disabled={!!busy}
-                      onClick={() => {
-                        if (confirm(`Take ${z.domain} off Cloudflare? Change its nameservers back first, or the domain will stop resolving.`)) {
-                          void run(`d-${z.id}`, () => apiFetch(zoneUrl(z), { method: 'DELETE' }), 'Removed from Cloudflare')
-                        }
+                      onClick={async () => {
+                        const ok = await ask({
+                          title: `Take ${z.domain} off Cloudflare?`,
+                          body:
+                            z.status === 'active'
+                              ? `Change its nameservers back first${ourDns.nameservers.length ? ` (to ${nsList})` : ''}, or the domain stops resolving.`
+                              : 'Its nameservers were not switched to Cloudflare yet, so nothing changes for visitors.',
+                          cta: 'Remove',
+                          destructive: true,
+                        })
+                        if (ok) void run(`d-${z.id}`, () => apiFetch(zoneUrl(z), { method: 'DELETE' }), 'Removed from Cloudflare')
                       }}
+                      aria-label={`Remove ${z.domain} from Cloudflare`}
                     >
-                      <Trash2 className="me-1.5 size-3.5" /> Remove
+                      <Trash2 className="me-1.5 size-3.5" aria-hidden /> Remove
                     </Button>
                   </div>
                 </div>
@@ -141,10 +190,27 @@ export function CdnTab({ projectId }: { projectId: string }) {
 
                 {z.status !== 'active' && (
                   <div className="space-y-2 rounded-md bg-muted/60 p-3 text-sm">
-                    <p>
-                      At the company where <strong>{z.domain}</strong> is registered, replace its nameservers with these two. Your email and other records were copied
-                      to Cloudflare.
-                    </p>
+                    {onOurDns(z.domain) ? (
+                      <>
+                        <p className="flex items-start gap-2">
+                          <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600" aria-hidden />
+                          <span>
+                            <strong>{z.domain}</strong> uses {nsList}, so its DNS is hosted here. Cloudflare can only protect it as its nameserver.
+                          </span>
+                        </p>
+                        <ol className="list-decimal space-y-1 ps-5 text-xs text-muted-foreground">
+                          <li>Your current records (website and email) were copied to Cloudflare.</li>
+                          <li>At the company where {z.domain} is registered, replace {nsList} with the two below.</li>
+                          <li>From then on, change DNS for {z.domain} at Cloudflare. Changes made in this panel no longer apply.</li>
+                        </ol>
+                        <p className="text-xs text-muted-foreground">Prefer to keep DNS here? Remove it from Cloudflare; the site keeps its HTTPS certificate.</p>
+                      </>
+                    ) : (
+                      <p>
+                        At the company where <strong>{z.domain}</strong> is registered, replace its nameservers with these two. Your email and other records were copied
+                        to Cloudflare.
+                      </p>
+                    )}
                     <ul className="space-y-1">
                       {z.nameservers.map((ns) => (
                         <li key={ns} className="flex items-center gap-2">
@@ -204,6 +270,16 @@ export function CdnTab({ projectId }: { projectId: string }) {
               </div>
             ))}
 
+            {info.candidates.some(onOurDns) && (
+              <p className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/5 p-3 text-xs text-amber-800 dark:text-amber-300">
+                <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                <span>
+                  {info.candidates.filter(onOurDns).join(', ')} {info.candidates.filter(onOurDns).length === 1 ? 'uses' : 'use'} {nsList}, so
+                  DNS is hosted here. Protecting it with Cloudflare moves all of its DNS to Cloudflare; you then manage its records there
+                  instead of in this panel.
+                </span>
+              </p>
+            )}
             {info.candidates.length > 0 ? (
               <div className="flex flex-wrap items-center gap-2">
                 {info.candidates.map((d) => (
@@ -211,7 +287,7 @@ export function CdnTab({ projectId }: { projectId: string }) {
                     key={d}
                     variant={info.zones.length ? 'outline' : 'default'}
                     disabled={!!busy}
-                    onClick={() => run(`e-${d}`, () => apiFetch(`/hosting/${projectId}/cdn`, { method: 'POST', body: JSON.stringify({ domain: d }) }), `${d} added to Cloudflare`)}
+                    onClick={() => void protect(d)}
                   >
                     {busy === `e-${d}` ? <Loader2 className="me-1.5 size-4 animate-spin" /> : <Cloud className="me-1.5 size-4" />} Protect {d}
                   </Button>
@@ -223,6 +299,7 @@ export function CdnTab({ projectId }: { projectId: string }) {
           </>
         )}
       </CardContent>
+      {confirmDialog}
     </Card>
   )
 }

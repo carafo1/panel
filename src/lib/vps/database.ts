@@ -44,6 +44,7 @@ import {
 } from './ssh'
 import { getServerCredentials } from './provisioner'
 import { isDockerAvailable, isLocalHost, execLocal, ensureDir } from './local-exec'
+import { validateDatabaseName, shellQuoteStrict } from '@/lib/db-engine/names'
 import path from 'path'
 import fs from 'fs'
 
@@ -117,10 +118,61 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms))
 }
 
-function shellQuote(s: string): string {
-  if (s === '') return "''"
-  if (/^[A-Za-z0-9_\-=/.,:@+]+$/.test(s)) return s
-  return "'" + s.replace(/'/g, "'\\''") + "'"
+// Always single-quoted (never "pass through when it looks safe"): a value that
+// starts with `-` or contains a glob character is then still one literal word.
+const shellQuote = shellQuoteStrict
+
+/**
+ * A request the caller can fix or must be told about plainly, carrying the
+ * HTTP status the route should answer with. Anything else from the
+ * provisioner is an infrastructure failure and stays a generic 500.
+ */
+export class DatabaseRequestError extends Error {
+  status: number
+  constructor(message: string, status = 400) {
+    super(message)
+    this.name = 'DatabaseRequestError'
+    this.status = status
+  }
+}
+
+export const NO_SERVER_DATABASE_MESSAGE = 'This website has no server yet.'
+
+/**
+ * Readiness probe for a freshly started MySQL/MariaDB container: authenticate
+ * as the tenant user and run `SELECT 1`.
+ *
+ * Every value reaches the in-container shell as a POSITIONAL parameter
+ * ("$1", "$2", "$3"), never spliced into the script text, and is single-quoted
+ * on the outer command line — so a database name, user or password can hold
+ * any character without becoming shell syntax on the server or in the
+ * container. The password travels as MYSQL_PWD rather than `-p…`, keeping it
+ * out of the client's argv.
+ */
+export function buildMysqlReadyProbe(
+  container: string,
+  user: string,
+  password: string,
+  database: string
+): string {
+  const script =
+    `MYSQL_PWD="$2" mariadb -u"$1" -e 'SELECT 1' "$3" 2>/dev/null || ` +
+    `MYSQL_PWD="$2" mysql -u"$1" -e 'SELECT 1' "$3" 2>/dev/null`
+  return [
+    'docker exec',
+    shellQuote(container),
+    'sh -c',
+    shellQuote(script),
+    'sh',
+    shellQuote(user),
+    shellQuote(password),
+    shellQuote(database),
+  ].join(' ')
+}
+
+/** PostgreSQL counterpart of {@link buildMysqlReadyProbe}. */
+export function buildPostgresReadyProbe(container: string, user: string, database: string): string {
+  return `docker exec ${shellQuote(container)} pg_isready -U ${shellQuote(user)} -d ${shellQuote(database)}`
 }
 
 // ─── MySQL / MariaDB liveness probe ────────────────────────────────────────
@@ -272,7 +324,7 @@ export async function provisionProjectDatabase(
   })
   if (!project) throw new Error(`Project ${projectId} not found`)
   if (!project.serverId || !project.server) {
-    throw new Error('Project has no server assigned')
+    throw new DatabaseRequestError(NO_SERVER_DATABASE_MESSAGE, 409)
   }
 
   // Normalize the requested type. Accept 'postgresql' as an alias for 'postgres'.
@@ -300,6 +352,14 @@ export async function provisionProjectDatabase(
     type = 'sqlite'
   }
 
+  // A customer-chosen name is validated here as well as in the route: it
+  // reaches docker env flags, an in-container shell probe and (for SQLite) a
+  // file path, so nothing outside the identifier-safe shape gets this far.
+  if (opts.name !== undefined) {
+    const check = validateDatabaseName(opts.name, type)
+    if (!check.ok) throw new DatabaseRequestError(check.error, 400)
+  }
+
   const isPostgres = type === 'postgres'
   const isSqlite = type === 'sqlite'
   const image = isPostgres
@@ -316,6 +376,11 @@ export async function provisionProjectDatabase(
   const rootPass = randomPassword(32)
   const containerName = `deployhub-db-${slug}-${short}`
   const sqlitePath = path.join(DB_DIR, projectId, `${dbName}.db`)
+  // Defence in depth for the SQLite fallback: the file must stay inside this
+  // project's own database directory whatever the name holds.
+  if (path.dirname(path.resolve(sqlitePath)) !== path.resolve(DB_DIR, projectId)) {
+    throw new DatabaseRequestError('That database name is not allowed.', 400)
+  }
   const isPrimary =
     opts.primary === true || (await db.websiteDatabase.count({ where: { projectId } })) === 0
 
@@ -399,7 +464,7 @@ export async function provisionProjectDatabase(
 
         const runCmd = [
           'docker run -d',
-          `--name ${containerName}`,
+          `--name ${shellQuote(containerName)}`,
           '--network deployhub',
           '--restart unless-stopped',
           ...runFlags,
@@ -419,12 +484,13 @@ export async function provisionProjectDatabase(
         // while the first real connection would still fail. Authenticating a
         // `SELECT 1` as the provisioned user is the only probe that proves the
         // database is actually usable. Up to 30 retries (60s).
-        // (dbUser/dbName/dbPass are generated alphanumeric — safe to inline.)
+        // Every value is passed as a quoted positional argument, never spliced
+        // into the in-container script (see buildMysqlReadyProbe): dbName can
+        // be customer-chosen.
         log('Waiting for database to accept connections…')
-        const mysqlAuthProbe = `mariadb -u${dbUser} -p${dbPass} -e 'SELECT 1' ${dbName} 2>/dev/null || mysql -u${dbUser} -p${dbPass} -e 'SELECT 1' ${dbName} 2>/dev/null`
         const readyCmd = isPostgres
-          ? `docker exec ${containerName} pg_isready -U ${shellQuote(dbUser)} -d ${shellQuote(dbName)}`
-          : `docker exec ${containerName} sh -c ${shellQuote(mysqlAuthProbe)}`
+          ? buildPostgresReadyProbe(containerName, dbUser, dbName)
+          : buildMysqlReadyProbe(containerName, dbUser, dbPass, dbName)
         for (let i = 0; i < 30; i++) {
           const ping = await exec(client, readyCmd, { timeoutMs: 10000 })
           const ready = isPostgres

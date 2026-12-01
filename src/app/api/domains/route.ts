@@ -3,6 +3,9 @@ import { db } from '@/lib/db'
 import { authenticateRequest } from '@/lib/auth'
 import { isAdmin } from '@/lib/security'
 import { domainMode, isRegistrarManaged } from '@/lib/domain-ownership'
+import { logAudit } from '@/lib/audit'
+import { rateLimit } from '@/lib/rate-limit'
+import { connectExternalDomain, hostnameUseForNewSite, websiteOnlyZones } from '@/lib/connect-external-domain'
 
 export async function GET(request: Request) {
   try {
@@ -14,6 +17,17 @@ export async function GET(request: Request) {
       )
     }
     const userIsAdmin = isAdmin(decoded.role)
+
+    // GET /api/domains?check=<hostname>: can a new website use it? Lets the
+    // website wizard report "already in use" at the address step.
+    const check = new URL(request.url).searchParams.get('check')
+    if (check !== null) {
+      const limited = rateLimit({ key: `domains-check:${decoded.userId}`, limit: 60, windowMs: 60_000 })
+      if (!limited.success) {
+        return NextResponse.json({ error: 'Too many checks. Wait a moment and try again.' }, { status: 429 })
+      }
+      return NextResponse.json(await hostnameUseForNewSite(decoded.userId, check))
+    }
 
     const domains = await db.domain.findMany({
       where: { userId: decoded.userId },
@@ -50,6 +64,11 @@ export async function GET(request: Request) {
       },
     })
     const connectionByDomain = new Map(connections.map((c) => [c.domain, c]))
+
+    // Domains the customer's own websites use that are not rows here yet (a
+    // domain owned elsewhere, connected from a website). Listed so My Domains
+    // shows every domain in use; "Manage DNS" turns one into a row via POST.
+    const websiteZones = await websiteOnlyZones(decoded.userId, domains.map((d) => d.name))
 
     return NextResponse.json({
       domains: domains.map((d) => {
@@ -122,6 +141,12 @@ export async function GET(request: Request) {
         updatedAt: d.updatedAt,
         }
       }),
+      websiteDomains: websiteZones.map((z) => ({
+        name: z.name,
+        status: z.verified ? 'connected' : 'pending_dns',
+        mode: 'external' as const,
+        sites: z.sites,
+      })),
     })
   } catch (error) {
     console.error('List domains error:', error)
@@ -129,5 +154,60 @@ export async function GET(request: Request) {
       { error: 'Internal server error' },
       { status: 500 }
     )
+  }
+}
+
+/**
+ * POST /api/domains  { domain: "example.com" }
+ *
+ * Connect a domain the customer already owns elsewhere to their account.
+ * Creates (or returns, when already theirs) an EXTERNAL Domain row: no
+ * registrar call and no registration claim. Validated like a website's custom
+ * domain, including the platform-wide one-owner rule.
+ */
+export async function POST(request: Request) {
+  try {
+    const decoded = await authenticateRequest(request)
+    if (!decoded) {
+      return NextResponse.json({ error: 'Invalid or expired token' }, { status: 401 })
+    }
+    const limited = rateLimit({ key: `domains-connect:${decoded.userId}`, limit: 20, windowMs: 60_000 })
+    if (!limited.success) {
+      return NextResponse.json(
+        { error: 'Too many attempts in a short time. Wait a minute and try again.', code: 'RATE_LIMITED' },
+        { status: 429 }
+      )
+    }
+    const body = await request.json().catch(() => null)
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ error: 'A JSON body is required', code: 'BAD_REQUEST' }, { status: 400 })
+    }
+
+    const result = await connectExternalDomain({
+      userId: decoded.userId,
+      domain: (body as { domain?: unknown }).domain,
+    })
+    if (!result.ok) {
+      return NextResponse.json({ error: result.error, code: result.code }, { status: result.status })
+    }
+
+    if (result.created) {
+      await logAudit({
+        userId: decoded.userId,
+        action: 'domain.connect_external',
+        resource: 'domain',
+        resourceId: result.domain.id,
+        req: request,
+        metadata: { name: result.domain.name },
+      })
+    }
+
+    return NextResponse.json(
+      { domain: result.domain, created: result.created },
+      { status: result.created ? 201 : 200 }
+    )
+  } catch (error) {
+    console.error('Connect domain error:', error)
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }

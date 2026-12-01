@@ -52,11 +52,11 @@ import { isMigrationActive } from '@/components/hosting/new-website/import-progr
 import {
   ImportProgressDialog,
   ImportStatusLine,
-  projectStatusLabel,
   relevantImport,
   useLatestImports,
 } from '@/components/hosting/new-website/site-status'
 import { ProjectDetailView } from '@/components/hosting/site/site-view'
+import { describeSiteStatus, lastDeployLine, TONE_CLASSES } from '@/components/hosting/site/site-status'
 import {
   Dialog,
   DialogContent,
@@ -426,6 +426,15 @@ function ProjectCard({
   onOpenImport?: () => void
 }) {
   const importing = importInfo ? isMigrationActive(importInfo.status) : false
+  const address = project.address ?? siteHostname(project)
+  // Same wording as the website's own header (site/site-status.ts), so the
+  // list never says "Live" while the detail says "Waiting for domain".
+  const meaning = describeSiteStatus({
+    status: project.status,
+    lastDeployment: project.lastDeployment ?? null,
+    hasDomain: !!address,
+  })
+  const deployLine = lastDeployLine(project.lastDeployment, timeAgo)
   return (
     <Card
       className={`group cursor-pointer transition-all hover:shadow-lg relative overflow-hidden ${
@@ -486,9 +495,15 @@ function ProjectCard({
       </CardHeader>
       <CardContent className="relative">
         <div className="flex items-center gap-2 flex-wrap">
-          <Badge variant="outline" className={importing ? statusColor('creating') : statusColor(project.status)}>
-            {importing ? 'Importing' : importInfo ? 'Not live yet' : projectStatusLabel(project.status)}
-          </Badge>
+          {importing || importInfo ? (
+            <Badge variant="outline" className={statusColor('creating')}>
+              {importing ? 'Importing' : 'Not live yet'}
+            </Badge>
+          ) : (
+            <Badge variant="outline" className={TONE_CLASSES[meaning.tone].badge} data-testid="site-card-status">
+              {meaning.label}
+            </Badge>
+          )}
           {project.team && (
             <Badge variant="outline" className="text-xs" title={project.ownedByMe === false ? `Shared with you through ${project.team.name}` : `Shared with ${project.team.name}`}>
               <Users className="size-3 me-1" />
@@ -506,12 +521,11 @@ function ProjectCard({
           <ImportStatusLine migration={importInfo} onOpen={onOpenImport} />
         )}
         <div className="mt-3 flex items-center justify-between">
-          <div className="flex items-center gap-1 text-xs text-muted-foreground">
-            <Clock className="size-3" />
-            {project.lastDeployment
-              ? `Last deploy: ${timeAgo(project.lastDeployment.createdAt)}`
-              : formatDate(project.createdAt)
-            }
+          <div
+            className={`flex items-center gap-1 text-xs ${deployLine?.failed ? 'text-red-700 dark:text-red-400' : 'text-muted-foreground'}`}
+          >
+            {deployLine?.failed ? <XCircle className="size-3" aria-hidden /> : <Clock className="size-3" aria-hidden />}
+            {deployLine ? deployLine.text : `Created ${formatDate(project.createdAt)}`}
           </div>
           <ChevronRight className="size-4 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity" />
         </div>
