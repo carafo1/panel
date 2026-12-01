@@ -89,8 +89,14 @@ export function emailServiceErrorResponse(err: unknown): {
   status: number
 } {
   if (err instanceof EmailServiceError) return { error: err.message, status: err.status }
+  // Anything else is internal (a Prisma error, a raw Mailcow transport error):
+  // log it for us, but never hand its text to the customer.
+  console.error('[email-hosting]', err instanceof Error ? err.message : err)
+  if (err instanceof SyntaxError) {
+    return { error: 'The request body is not valid JSON.', status: 400 }
+  }
   return {
-    error: err instanceof Error ? err.message : 'Request failed',
+    error: 'The mail service could not complete that request. Please try again in a moment.',
     status: 500,
   }
 }

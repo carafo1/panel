@@ -15,7 +15,7 @@
 import { mkdirSync, rmSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import bcrypt from 'bcryptjs'
-import { CUSTOMER, OTHER_TENANT, PLAN, SITE } from './fixtures'
+import { ADMIN, CUSTOMER, OTHER_TENANT, PLAN, SITE } from './fixtures'
 import { E2E_DB_FILE, E2E_DIR, e2eEnv } from './env'
 
 const DAY = 24 * 60 * 60 * 1000
@@ -96,6 +96,20 @@ export async function seed(): Promise<void> {
         },
       })
     }
+
+    await db.user.create({
+      data: {
+        id: ADMIN.id,
+        name: ADMIN.name,
+        email: ADMIN.email,
+        password: await bcrypt.hash(ADMIN.password, 10),
+        role: 'admin',
+        status: 'active',
+        emailVerified: true,
+        twoFactorEnabled: true,
+        twoFactorSecret: ADMIN.totpSecret,
+      },
+    })
 
     await db.project.create({
       data: {

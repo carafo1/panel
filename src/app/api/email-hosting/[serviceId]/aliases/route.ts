@@ -28,7 +28,9 @@ import {
   deleteAlias,
 } from '@/lib/mailcow-manage'
 
-const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+// No commas: destinations are joined with ',' for Mailcow's `goto`, so a comma
+// inside one entry would smuggle in an extra destination.
+const emailRe = /^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/
 
 const createSchema = z.object({
   localPart: z
@@ -132,6 +134,14 @@ export async function PATCH(
   const { serviceId } = await params
   try {
     const { service, auth, domains } = await resolveEmailService(request, serviceId)
+    // Same rule as POST: a suspended service must not be able to re-enable or
+    // redirect forwarding. (DELETE stays allowed — removing is always safe.)
+    if (service.status !== 'active') {
+      return NextResponse.json(
+        { error: 'This email service is not active.' },
+        { status: 409 }
+      )
+    }
     const body = patchSchema.parse(await request.json())
 
     const result = await updateAlias(

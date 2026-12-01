@@ -28,6 +28,7 @@ import { sendEmail } from '@/lib/email'
 import { createNotification } from '@/lib/notifications'
 import { publishEmailDnsInBackground } from '@/lib/email-dns-publish'
 import { dmarcRecordValue } from '@/lib/email-dns'
+import { storageStatus, type StorageLevel } from '@/lib/email-mailbox-policy'
 
 // ─── Plan catalogue ────────────────────────────────────────────────────────
 
@@ -228,6 +229,10 @@ export interface EmailUsage {
   /** true when another mailbox would exceed the plan */
   atMailboxLimit: boolean
   percentStorage: number
+  /** 'warning' at ≥80 % of the plan's storage, 'critical' at ≥95 % */
+  storageLevel: StorageLevel
+  /** sum of every mailbox's allocated quota, in bytes */
+  allocatedBytes: number
 }
 
 /** Live usage for a service, read from Mailcow. */
@@ -243,12 +248,15 @@ export async function getEmailUsage(service: {
   // listMailboxes returns { success, mailboxes }, not a bare array.
   const res = await listMailboxes(service.domain).catch(() => ({
     success: false as const,
-    mailboxes: [] as Array<{ usedQuota?: number }>,
+    mailboxes: [] as Array<{ usedQuota?: number; quota?: number }>,
   }))
   const list = res.success && Array.isArray(res.mailboxes) ? res.mailboxes : []
   const usedBytes = list.reduce((sum, b) => sum + (Number(b.usedQuota) || 0), 0)
+  const allocatedBytes = list.reduce((sum, b) => sum + (Number(b.quota) || 0), 0)
   const totalStorageBytes = limits.totalStorageGB * 1024 ** 3
   return {
+    storageLevel: storageStatus(usedBytes, totalStorageBytes).level,
+    allocatedBytes,
     mailboxes: list.length,
     mailboxLimit: limits.mailboxLimit,
     usedBytes,

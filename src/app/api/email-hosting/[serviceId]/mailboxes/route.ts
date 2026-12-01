@@ -17,6 +17,7 @@ import {
 import { effectiveLimits, getEmailUsage } from '@/lib/email-hosting'
 import { listMailboxes, createMailbox, friendlyMailcowError } from '@/lib/mailcow'
 import { rememberMailboxPassword } from '@/lib/webmail-sso'
+import { decideQuota, storageStatus } from '@/lib/email-mailbox-policy'
 
 const createSchema = z.object({
   localPart: z
@@ -41,7 +42,12 @@ export async function GET(
       getEmailUsage(service).catch(() => null),
     ])
     return NextResponse.json({
-      mailboxes: res.success ? res.mailboxes || [] : [],
+      // Each row carries its own storage level (≥80 % warning, ≥95 % critical)
+      // and last sign-in, so the UI never has to work either out itself.
+      mailboxes: (res.success ? res.mailboxes || [] : []).map((b) => ({
+        ...b,
+        storage: storageStatus(b.usedQuota, b.quota),
+      })),
       usage,
       limits: effectiveLimits(service),
       error: res.success ? undefined : res.error,
@@ -86,10 +92,21 @@ export async function POST(
         { status: 409 }
       )
     }
-    const quotaGB = Math.min(
-      body.quotaGB ?? limits.storagePerMailboxGB,
-      limits.storagePerMailboxGB
-    )
+    // Per-mailbox cap AND the shared storage pool: every other mailbox's
+    // allocated quota counts against the plan's total.
+    const decision = decideQuota({
+      requestedGB: body.quotaGB,
+      storagePerMailboxGB: limits.storagePerMailboxGB,
+      totalStorageGB: limits.totalStorageGB,
+      otherQuotasBytes: usage.allocatedBytes,
+    })
+    if (!decision.ok) {
+      return NextResponse.json(
+        { error: decision.error, code: decision.code },
+        { status: decision.status }
+      )
+    }
+    const quotaGB = decision.quotaGB
 
     const address = `${body.localPart.toLowerCase()}@${service.domain}`
     const result = await createMailbox({
