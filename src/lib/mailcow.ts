@@ -267,6 +267,10 @@ export async function addDomain(
       dkim_selector: 'mail',
       dkim_length: 2048,
       key_description: `Apsamo Panel DKIM for ${opts.domain}`,
+      // Webmail (SOGo) only learns about domains when it (re)starts. Without
+      // this, mailbox users of a newly added domain sign in fine but webmail
+      // answers "Unauthorized" until someone restarts SOGo by hand.
+      restart_sogo: '1',
     }
     const env = await mailcowFetch<MailcowEnvelope>('/add/domain', {
       method: 'POST',
