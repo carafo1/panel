@@ -6,13 +6,15 @@
  * where there is no .env. Unit tests must not depend on a real .env at all:
  * set throwaway values before anything is imported.
  */
+import { tmpdir } from 'os'
+
 process.env.JWT_SECRET = 'unit-tests-jwt-secret-not-for-production-0123456789'
 process.env.ENCRYPTION_KEY = '0'.repeat(64)
 process.env.CRON_API_KEY = 'unit-tests-cron-key'
 
 // Never the developer's database: a query a test forgot to stub must fail
 // against an empty throwaway file, not read or change real data.
-process.env.DATABASE_URL = `file:${require('os').tmpdir().replace(/\\/g, '/')}/apsamo-unit-tests-no-db.sqlite`
+process.env.DATABASE_URL = `file:${tmpdir().replace(/\\/g, '/')}/apsamo-unit-tests-no-db.sqlite`
 
 // External services are never reached from unit tests: empty (not deleted)
 // so a developer's real .env cannot fill them back in.
