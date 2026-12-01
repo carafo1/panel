@@ -780,6 +780,11 @@ function generateMailBlock(): string {
     ...loginPage,
     `    handle {`,
     `        reverse_proxy https://localhost:8443 {`,
+    // Keep the public host: over HTTPS Caddy would send Host: localhost:8443
+    // and SOGo then redirected browsers to https://localhost:8443/... (blank).
+    `            header_up Host {host}`,
+    `            header_up X-Forwarded-Host {host}`,
+    `            header_up X-Forwarded-Proto {scheme}`,
     `            transport http {`,
     `                tls_insecure_skip_verify`,
     `            }`,
@@ -805,6 +810,9 @@ function generateWebmailBlock(): string {
     `${host} {`,
     `    redir / /SOGo/ 302`,
     `    reverse_proxy https://localhost:8443 {`,
+    `        header_up Host {host}`,
+    `        header_up X-Forwarded-Host {host}`,
+    `        header_up X-Forwarded-Proto {scheme}`,
     `        transport http {`,
     `            tls_insecure_skip_verify`,
     `        }`,

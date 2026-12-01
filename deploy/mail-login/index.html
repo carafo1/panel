@@ -497,8 +497,10 @@ svg.i{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-widt
   // Already signed in? Mailcow redirects a live session away from its login
   // page (to webmail, /user, /admin/dashboard or /domainadmin/mailbox).
   if (window.fetch) {
-    fetch(HERE + '?classic=1', { credentials: 'same-origin' }).then(function (res) {
-      if (!atLogin(res.url, HERE)) location.replace(res.url);
+    // redirect:'manual': only detect the redirect; the browser follows it as a
+    // normal page load (webmail's own redirects fail inside fetch).
+    fetch(HERE + '?classic=1', { credentials: 'same-origin', redirect: 'manual' }).then(function (res) {
+      if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) location.replace(HERE + '?classic=1');
     }).catch(function () {});
   }
 
@@ -513,23 +515,32 @@ svg.i{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-widt
     // Mailcow answers a successful login with a redirect away from its login
     // page. A wrong password, or a second factor / password change that is
     // still pending, leaves us on the login page.
-    return fetch(base, { method: 'POST', body: body, credentials: 'same-origin' }).then(function (res) {
-      // /admin and /domainadmin now redirect to this page (one sign-in
-      // address). Mailcow sends an admin back to /admin when a two-factor
-      // setup or password change is pending, which lands here: treat that as
-      // "still on the login page" and let the check below hand over.
-      var bounced = base !== '/' && pathOf(res.url).replace(/\/+$/, '') === '';
-      if (!bounced && !atLogin(res.url, base)) { location.assign(res.url); return true; }
-      // Still on the login page: ask Mailcow which case it is.
-      return fetch(classic, { credentials: 'same-origin' }).then(function (chk) {
-        if (!atLogin(chk.url, base)) { location.assign(chk.url); return true; }
-        return chk.text().then(function (html) {
-          if (/ConfirmTFAModal|pending_tfa_setup|pending_pw_update/.test(html)) {
-            location.assign(classic); // finish two-factor / password change on Mailcow's own screen
+    var PENDING = /ConfirmTFAModal|pending_tfa_setup|pending_pw_update/;
+    // redirect:'manual' — only learn whether Mailcow accepted the login; the
+    // browser itself then follows Mailcow's redirects (into webmail or the
+    // dashboard) as a normal page load. Following them inside fetch broke on
+    // webmail's own redirect chain ("Could not reach the mail server").
+    return fetch(base, { method: 'POST', body: body, credentials: 'same-origin', redirect: 'manual' }).then(function (res) {
+      if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) {
+        // Accepted (or a second step is pending): ask Mailcow which, without
+        // following redirects either.
+        return fetch(classic, { credentials: 'same-origin', redirect: 'manual' }).then(function (chk) {
+          if (chk.type === 'opaqueredirect' || (chk.status >= 300 && chk.status < 400)) {
+            // Signed in: open Mailcow so it sends the browser to the right place.
+            location.assign(classic);
             return true;
           }
-          return false;
+          return chk.text().then(function (html) {
+            if (PENDING.test(html)) { location.assign(classic); return true; } // finish 2FA / password change
+            return false;
+          });
         });
+      }
+      // No redirect: Mailcow re-showed its login page. Wrong details, unless a
+      // second factor is being asked for on that page.
+      return res.text().then(function (html) {
+        if (PENDING.test(html)) { location.assign(classic); return true; }
+        return false;
       });
     });
   }
