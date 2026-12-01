@@ -84,6 +84,8 @@ interface Usage {
   storagePerMailboxGB: number
   atMailboxLimit: boolean
   percentStorage: number
+  storageLevel?: StorageLevel
+  allocatedBytes?: number
 }
 
 interface PlanRef {
@@ -146,12 +148,27 @@ interface ServiceDetail {
   mailClient?: MailClientSettings
 }
 
+type StorageLevel = 'ok' | 'warning' | 'critical'
+
 interface MailboxRow {
   address: string
   name: string
   active: boolean
+  /** bytes */
   quota: number
   usedQuota: number
+  /** most recent IMAP / SMTP / webmail sign-in, ISO; null = never */
+  lastLogin?: string | null
+  lastImapLogin?: string | null
+  lastSmtpLogin?: string | null
+  lastSsoLogin?: string | null
+  storage?: { percent: number; level: StorageLevel }
+}
+
+interface ForwardingState {
+  targets: string[]
+  keepCopy: boolean
+  active: boolean
 }
 
 interface EmailPlan {
@@ -324,6 +341,27 @@ function formatBytes(n: number | null | undefined): string {
     i++
   }
   return `${v.toFixed(v >= 10 || i === 0 ? 0 : 1)} ${u[i]}`
+}
+
+function formatLastLogin(iso: string | null | undefined): string {
+  if (!iso) return 'Never'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return 'Never'
+  return d.toLocaleString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+function signInTitle(b: MailboxRow): string {
+  return [
+    `Mail app (IMAP): ${formatLastLogin(b.lastImapLogin)}`,
+    `Sending (SMTP): ${formatLastLogin(b.lastSmtpLogin)}`,
+    `Webmail: ${formatLastLogin(b.lastSsoLogin)}`,
+  ].join('\n')
 }
 
 function statusBadge(status: string) {
@@ -769,6 +807,10 @@ function ServiceDetailView({
   const [appPasswords, setAppPasswords] = useState<AppPasswordRow[] | null>(null)
   const [newAppName, setNewAppName] = useState('')
   const [newAppSecret, setNewAppSecret] = useState('')
+  const [forwarding, setForwarding] = useState<ForwardingState | null>(null)
+  const [forwardTargets, setForwardTargets] = useState('')
+  const [quotaDraft, setQuotaDraft] = useState('')
+  const [suspendTarget, setSuspendTarget] = useState<MailboxRow | null>(null)
 
   const [addonOpen, setAddonOpen] = useState(false)
   const [addonInfo, setAddonInfo] = useState<AddonInfo | null>(null)
@@ -937,6 +979,16 @@ function ServiceDetailView({
     setAutoReply(null)
     setAppPasswords(null)
     setRules(null)
+    setForwarding(null)
+    setForwardTargets('')
+    api<{ forwarding: ForwardingState }>(
+      `/api/email-hosting/${serviceId}/mailboxes/${enc}/forwarding`
+    )
+      .then((d) => {
+        setForwarding(d.forwarding)
+        setForwardTargets(d.forwarding.targets.join(', '))
+      })
+      .catch(() => setForwarding({ targets: [], keepCopy: true, active: false }))
     api<{ autoReply: AutoReplyState }>(
       `/api/email-hosting/${serviceId}/mailboxes/${enc}/autoreply`
     )
@@ -998,6 +1050,76 @@ function ServiceDetailView({
       await reloadRules()
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Could not delete the rule')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const saveForwarding = async (clear = false) => {
+    if (!settingsFor || !forwarding) return
+    const targets = clear
+      ? []
+      : forwardTargets
+          .split(/[\s,;]+/)
+          .map((t) => t.trim())
+          .filter(Boolean)
+    setBusy(true)
+    try {
+      const d = await api<{ forwarding: ForwardingState }>(
+        `/api/email-hosting/${serviceId}/mailboxes/${encodeURIComponent(settingsFor)}/forwarding`,
+        {
+          method: 'PUT',
+          body: JSON.stringify({ targets, keepCopy: forwarding.keepCopy, active: true }),
+        }
+      )
+      setForwarding(d.forwarding)
+      setForwardTargets(d.forwarding.targets.join(', '))
+      toast.success(targets.length ? 'Forwarding saved' : 'Forwarding turned off')
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not save forwarding')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const saveQuota = async () => {
+    if (!settingsFor) return
+    const gb = Number(quotaDraft)
+    if (!Number.isInteger(gb) || gb < 1) {
+      toast.error('Enter a whole number of GB (1 or more)')
+      return
+    }
+    setBusy(true)
+    try {
+      const d = await api<{ quotaGB?: number }>(
+        `/api/email-hosting/${serviceId}/mailboxes/${encodeURIComponent(settingsFor)}`,
+        { method: 'PATCH', body: JSON.stringify({ quotaGB: gb }) }
+      )
+      toast.success(`Mailbox size set to ${d.quotaGB ?? gb} GB`)
+      await load()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not change the size')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const toggleMailboxActive = async (b: MailboxRow) => {
+    setBusy(true)
+    try {
+      await api(`/api/email-hosting/${serviceId}/mailboxes/${encodeURIComponent(b.address)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ active: !b.active }),
+      })
+      toast.success(
+        b.active
+          ? `${b.address} suspended — stored mail is kept`
+          : `${b.address} is active again`
+      )
+      setSuspendTarget(null)
+      await load()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not change the mailbox state')
     } finally {
       setBusy(false)
     }
@@ -1265,6 +1387,54 @@ function ServiceDetailView({
         </Card>
       )}
 
+      {/* Storage warning: plan-wide at ≥80 % / ≥95 %, plus any single mailbox that is nearly full. */}
+      {(() => {
+        const level = usage?.storageLevel ?? 'ok'
+        const fullBoxes = (mailboxes || []).filter(
+          (b) => b.storage && b.storage.level !== 'ok'
+        )
+        if (level === 'ok' && fullBoxes.length === 0) return null
+        const critical =
+          level === 'critical' || fullBoxes.some((b) => b.storage?.level === 'critical')
+        return (
+          <Card
+            role="status"
+            className={
+              critical
+                ? 'border-destructive/50 bg-destructive/5'
+                : 'border-amber-500/40 bg-amber-500/5'
+            }
+          >
+            <CardContent className="flex items-start gap-3 py-4">
+              <AlertTriangle
+                className={`h-5 w-5 shrink-0 mt-0.5 ${critical ? 'text-destructive' : 'text-amber-600'}`}
+              />
+              <div className="text-sm space-y-1">
+                {level !== 'ok' && (
+                  <p className="font-medium">
+                    {level === 'critical'
+                      ? `Your plan's storage is almost full (${usage?.percentStorage ?? 0}%).`
+                      : `Your plan's storage is ${usage?.percentStorage ?? 0}% used.`}
+                  </p>
+                )}
+                {fullBoxes.length > 0 && (
+                  <p className={level === 'ok' ? 'font-medium' : 'text-muted-foreground'}>
+                    {fullBoxes
+                      .map((b) => `${b.address} (${b.storage!.percent}%)`)
+                      .join(', ')}{' '}
+                    {fullBoxes.length === 1 ? 'is' : 'are'} nearly full.
+                  </p>
+                )}
+                <p className="text-muted-foreground">
+                  A full mailbox stops receiving new mail. Delete old messages, give the mailbox
+                  a larger size in its Settings, or add storage from Buy add-ons.
+                </p>
+              </div>
+            </CardContent>
+          </Card>
+        )
+      })()}
+
       {/* Usage summary */}
       <div className="grid gap-4 sm:grid-cols-3">
         <Card>
@@ -1393,6 +1563,7 @@ function ServiceDetailView({
                       <TableHead>Address</TableHead>
                       <TableHead>Name</TableHead>
                       <TableHead>Storage</TableHead>
+                      <TableHead>Last sign-in</TableHead>
                       <TableHead className="w-[1%]" />
                     </TableRow>
                   </TableHeader>
@@ -1404,14 +1575,34 @@ function ServiceDetailView({
                             {b.address}
                             {!b.active && (
                               <Badge variant="outline" className="text-xs">
-                                Disabled
+                                Suspended
                               </Badge>
                             )}
                           </div>
                         </TableCell>
                         <TableCell className="text-muted-foreground">{b.name || '—'}</TableCell>
                         <TableCell className="text-muted-foreground whitespace-nowrap">
-                          {formatBytes(b.usedQuota)} / {formatBytes(b.quota)}
+                          <div className="flex items-center gap-2">
+                            {formatBytes(b.usedQuota)} / {formatBytes(b.quota)}
+                            {b.storage && b.storage.level !== 'ok' && (
+                              <Badge
+                                variant="outline"
+                                className={
+                                  b.storage.level === 'critical'
+                                    ? 'text-xs border-destructive/40 text-destructive'
+                                    : 'text-xs border-amber-500/40 text-amber-600'
+                                }
+                              >
+                                {b.storage.percent}% full
+                              </Badge>
+                            )}
+                          </div>
+                        </TableCell>
+                        <TableCell
+                          className="text-muted-foreground whitespace-nowrap"
+                          title={signInTitle(b)}
+                        >
+                          {formatLastLogin(b.lastLogin)}
                         </TableCell>
                         <TableCell>
                           <div className="flex items-center justify-end gap-1">
@@ -1419,7 +1610,12 @@ function ServiceDetailView({
                               variant="ghost"
                               size="sm"
                               className="h-8 gap-1"
-                              onClick={() => setSettingsFor(b.address)}
+                              onClick={() => {
+                                setSettingsFor(b.address)
+                                setQuotaDraft(
+                                  b.quota ? String(Math.round(b.quota / 1024 ** 3)) : ''
+                                )
+                              }}
                             >
                               <Settings2 className="h-3.5 w-3.5" />
                               Settings
@@ -1435,6 +1631,17 @@ function ServiceDetailView({
                             >
                               <KeyRound className="h-3.5 w-3.5" />
                               Password
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-8"
+                              disabled={busy || detail.service.status !== 'active'}
+                              onClick={() =>
+                                b.active ? setSuspendTarget(b) : toggleMailboxActive(b)
+                              }
+                            >
+                              {b.active ? 'Suspend' : 'Activate'}
                             </Button>
                             <Button
                               variant="ghost"
@@ -1898,13 +2105,40 @@ function ServiceDetailView({
         </DialogContent>
       </Dialog>
 
+      {/* ── Suspend mailbox confirmation ── */}
+      <Dialog open={suspendTarget !== null} onOpenChange={(o) => !o && setSuspendTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Suspend {suspendTarget?.address}?</DialogTitle>
+            <DialogDescription>
+              Nobody can sign in to this mailbox and new mail sent to it is refused while it is
+              suspended. Everything already stored is kept, and you can activate it again at any
+              time.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setSuspendTarget(null)} disabled={busy}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => suspendTarget && void toggleMailboxActive(suspendTarget)}
+              disabled={busy}
+            >
+              {busy && <Loader2 className="h-4 w-4 animate-spin me-1" />}
+              Suspend mailbox
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* ── Mailbox settings: auto-reply + app passwords ── */}
       <Dialog open={settingsFor !== null} onOpenChange={(o) => !o && setSettingsFor(null)}>
         <DialogContent className="max-w-2xl">
           <DialogHeader>
             <DialogTitle>{settingsFor}</DialogTitle>
             <DialogDescription>
-              Auto-reply and the app passwords this mailbox can sign in with.
+              Auto-reply, rules, app passwords, forwarding and the size of this mailbox.
             </DialogDescription>
           </DialogHeader>
 
@@ -1913,6 +2147,8 @@ function ServiceDetailView({
               <TabsTrigger value="autoreply">Auto-reply</TabsTrigger>
               <TabsTrigger value="rules">Rules</TabsTrigger>
               <TabsTrigger value="apps">App passwords</TabsTrigger>
+              <TabsTrigger value="forwarding">Forwarding</TabsTrigger>
+              <TabsTrigger value="size">Size</TabsTrigger>
             </TabsList>
 
             {/* ── Mail rules ── */}
@@ -2131,6 +2367,98 @@ function ServiceDetailView({
                   )}
                 </>
               )}
+            </TabsContent>
+
+            {/* ── Forwarding ── */}
+            <TabsContent value="forwarding" className="space-y-4 pt-4">
+              {!forwarding ? (
+                <Skeleton className="h-40 w-full" />
+              ) : (
+                <>
+                  <div className="space-y-2">
+                    <Label htmlFor="fw-targets">Forward mail to</Label>
+                    <Textarea
+                      id="fw-targets"
+                      rows={2}
+                      value={forwardTargets}
+                      onChange={(e) => setForwardTargets(e.target.value)}
+                      placeholder="you@gmail.com, colleague@example.com"
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      Any address, on this domain or elsewhere. Separate several with commas (up to
+                      10).
+                    </p>
+                  </div>
+                  <div className="flex items-center justify-between rounded-md border p-3">
+                    <div>
+                      <p className="font-medium text-sm">Keep a copy in this mailbox</p>
+                      <p className="text-xs text-muted-foreground">
+                        Off means forwarded mail is not stored here at all.
+                      </p>
+                    </div>
+                    <Switch
+                      checked={forwarding.keepCopy}
+                      onCheckedChange={(v) => setForwarding({ ...forwarding, keepCopy: v })}
+                      aria-label="Keep a copy in this mailbox"
+                    />
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    {forwarding.targets.length > 0 && (
+                      <Button
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => void saveForwarding(true)}
+                      >
+                        Turn off forwarding
+                      </Button>
+                    )}
+                    <Button
+                      disabled={busy || detail.service.status !== 'active'}
+                      onClick={() => void saveForwarding()}
+                    >
+                      {busy && <Loader2 className="h-4 w-4 animate-spin me-1" />}
+                      Save forwarding
+                    </Button>
+                  </div>
+                </>
+              )}
+            </TabsContent>
+
+            {/* ── Mailbox size ── */}
+            <TabsContent value="size" className="space-y-4 pt-4">
+              {(() => {
+                const box = (mailboxes || []).find((b) => b.address === settingsFor)
+                return (
+                  <>
+                    <p className="text-sm text-muted-foreground">
+                      Uses {formatBytes(box?.usedQuota)} of {formatBytes(box?.quota)}. Your plan
+                      allows up to {detail.limits.storagePerMailboxGB} GB per mailbox and{' '}
+                      {detail.limits.totalStorageGB} GB across all mailboxes.
+                    </p>
+                    <div className="space-y-2">
+                      <Label htmlFor="mb-quota">Mailbox size (GB)</Label>
+                      <Input
+                        id="mb-quota"
+                        type="number"
+                        min={1}
+                        max={detail.limits.storagePerMailboxGB}
+                        step={1}
+                        value={quotaDraft}
+                        onChange={(e) => setQuotaDraft(e.target.value)}
+                      />
+                    </div>
+                    <div className="flex justify-end">
+                      <Button
+                        disabled={busy || detail.service.status !== 'active' || !quotaDraft}
+                        onClick={() => void saveQuota()}
+                      >
+                        {busy && <Loader2 className="h-4 w-4 animate-spin me-1" />}
+                        Save size
+                      </Button>
+                    </div>
+                  </>
+                )
+              })()}
             </TabsContent>
 
             {/* Auto-reply */}

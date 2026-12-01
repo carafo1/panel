@@ -15,7 +15,13 @@ import {
   emailServiceErrorResponse,
 } from '@/lib/email-service-guard'
 import { effectiveLimits } from '@/lib/email-hosting'
-import { deleteMailbox, updateMailbox, friendlyMailcowError } from '@/lib/mailcow'
+import {
+  deleteMailbox,
+  updateMailbox,
+  listMailboxes,
+  friendlyMailcowError,
+} from '@/lib/mailcow'
+import { decideQuota, ownMailboxAddress } from '@/lib/email-mailbox-policy'
 import { rememberMailboxPassword, forgetMailboxPassword } from '@/lib/webmail-sso'
 
 const patchSchema = z.object({
@@ -23,7 +29,14 @@ const patchSchema = z.object({
   name: z.string().max(120).optional(),
   quotaGB: z.number().int().positive().max(1000).optional(),
   active: z.boolean().optional(),
-})
+}).refine(
+  (b) =>
+    b.password !== undefined ||
+    b.name !== undefined ||
+    b.quotaGB !== undefined ||
+    b.active !== undefined,
+  'Nothing to change'
+)
 
 /** Resolve the service and prove `address` belongs to it. */
 async function resolveMailbox(
@@ -32,13 +45,10 @@ async function resolveMailbox(
   rawAddress: string
 ) {
   const resolved = await resolveEmailService(request, serviceId)
-  const address = decodeURIComponent(rawAddress).toLowerCase().trim()
-  const domain = address.split('@')[1]
-  if (!domain || domain !== resolved.service.domain.toLowerCase()) {
-    // Same response as a genuinely missing mailbox — probing for addresses on
-    // other domains should not be distinguishable from a typo.
-    return { ...resolved, address: null as string | null }
-  }
+  // null (→ 404) for anything not on this service's domain — probing for
+  // addresses on other domains is indistinguishable from a typo. A malformed
+  // %-escape is a 404 too, instead of decodeURIComponent throwing a 500.
+  const address = ownMailboxAddress(rawAddress, resolved.service.domain)
   return { ...resolved, address }
 }
 
@@ -61,12 +71,40 @@ export async function PATCH(
 
     const body = patchSchema.parse(await request.json())
     const limits = effectiveLimits(service)
-    // A quota request is clamped rather than rejected: the customer asked for
-    // more than they bought, so give them exactly what the plan allows.
-    const quotaGB =
-      body.quotaGB === undefined
-        ? undefined
-        : Math.min(body.quotaGB, limits.storagePerMailboxGB)
+    // A quota above the per-mailbox allowance is clamped rather than rejected:
+    // the customer asked for more than they bought, so give them exactly what
+    // the plan allows. The shared pool and current usage are hard limits.
+    let quotaGB: number | undefined
+    if (body.quotaGB !== undefined) {
+      const listed = await listMailboxes(service.domain)
+      if (!listed.success) {
+        return NextResponse.json(
+          { error: friendlyMailcowError(listed.error) },
+          { status: 502 }
+        )
+      }
+      const boxes = listed.mailboxes || []
+      const target = boxes.find((b) => b.address.toLowerCase() === address)
+      if (!target) {
+        return NextResponse.json({ error: 'Mailbox not found' }, { status: 404 })
+      }
+      const decision = decideQuota({
+        requestedGB: body.quotaGB,
+        storagePerMailboxGB: limits.storagePerMailboxGB,
+        totalStorageGB: limits.totalStorageGB,
+        otherQuotasBytes: boxes
+          .filter((b) => b !== target)
+          .reduce((sum, b) => sum + (Number(b.quota) || 0), 0),
+        usedBytes: target.usedQuota,
+      })
+      if (!decision.ok) {
+        return NextResponse.json(
+          { error: decision.error, code: decision.code },
+          { status: decision.status }
+        )
+      }
+      quotaGB = decision.quotaGB
+    }
 
     const result = await updateMailbox({
       address,
@@ -78,7 +116,17 @@ export async function PATCH(
 
     await logAudit({
       userId: auth.userId,
-      action: 'email.mailbox.update',
+      // Suspending / reactivating gets its own action so it stands out in the
+      // audit trail; every other change is a plain update.
+      action:
+        body.active !== undefined &&
+        body.password === undefined &&
+        body.name === undefined &&
+        body.quotaGB === undefined
+          ? body.active
+            ? 'email.mailbox.activate'
+            : 'email.mailbox.suspend'
+          : 'email.mailbox.update',
       resource: 'emailService',
       resourceId: service.id,
       req: request,

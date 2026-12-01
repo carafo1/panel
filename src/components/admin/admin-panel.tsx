@@ -68,7 +68,7 @@ import { useAuthStore } from '@/store/auth-store'
 import { PaymentMethodsPanel } from '@/components/admin/payment-methods-panel'
 import { BillingAdminPanel } from '@/components/admin/billing-admin-panel'
 import { PlansAdminPanel } from '@/components/admin/plans-admin-panel'
-import EmailAdminPanel from '@/components/admin/email-admin-panel'
+import EmailCenter from '@/components/admin/mail-server-admin'
 import { PromotionsAdminPanel } from '@/components/admin/promotions-admin-panel'
 import { ReportsAdminPanel } from '@/components/admin/reports-admin-panel'
 import { GatewaysAdminPanel } from '@/components/admin/gateways-admin-panel'
@@ -863,7 +863,7 @@ export function AdminPanel() {
         </TabsContent>
 
         <TabsContent value="email">
-          <EmailAdminPanel />
+          <EmailCenter />
         </TabsContent>
 
         <TabsContent value="promotions">

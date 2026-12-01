@@ -25,6 +25,17 @@ export const OTHER_TENANT = {
   projectName: 'Other Tenant Shop',
 } as const
 
+/** An operator account for the Admin specs (signs in per spec, not shared). */
+export const ADMIN = {
+  id: 'e2e-admin',
+  name: 'Ada Admin',
+  email: 'e2e-admin@example.test',
+  password: 'E2e-Admin-Pass-8642!',
+  /** Throwaway 160-bit TOTP secret (base32). Production builds give admins
+   *  their admin role only after a 2FA sign-in, as on the live panel. */
+  totpSecret: 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP',
+} as const
+
 export const PLAN = { id: 'e2e-plan', name: 'E2E Starter', slug: 'e2e-starter' } as const
 
 /**

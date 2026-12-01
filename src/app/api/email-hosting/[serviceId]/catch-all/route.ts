@@ -20,7 +20,8 @@ import { listAliases, setCatchAll } from '@/lib/mailcow-manage'
 const saveSchema = z.object({
   destination: z
     .string()
-    .regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/, 'Enter an email address')
+    .max(254)
+    .regex(/^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/, 'Enter an email address')
     .nullable(),
 })
 

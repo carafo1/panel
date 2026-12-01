@@ -19,6 +19,7 @@
  */
 import crypto from 'crypto'
 import { spawn } from 'child_process'
+import { signInActivity, type SignInActivity } from '@/lib/email-mailbox-policy'
 
 interface MailcowConfig {
   /** Base URL, e.g. https://mail.example.com (no trailing /api/v1) */
@@ -114,6 +115,9 @@ export function friendlyMailcowError(raw: string | undefined | null): string {
   if (!err) return 'The mail server rejected the request.'
   const lc = err.toLowerCase()
 
+  if (lc.includes('mailbox_quota_left_exceeded') || lc.includes('domain_quota_m_in_use')) {
+    return 'All the storage in your plan is already allocated to other mailboxes. Reduce another mailbox or add storage from Buy add-ons.'
+  }
   if (lc.includes('mailbox_quota_exceeded') || lc.includes('quota_exceeds')) {
     return 'That mailbox size is larger than your plan allows. Choose a smaller size, or add storage from Buy add-ons.'
   }
@@ -607,11 +611,13 @@ export async function createMailbox(
   }
 }
 
-interface MailboxInfo {
+export interface MailboxInfo extends SignInActivity {
   address: string
   name: string
   active: boolean
+  /** allocated quota in BYTES (Mailcow reports bytes on read, takes MB on write) */
   quota: number
+  /** bytes stored */
   usedQuota: number
 }
 
@@ -639,8 +645,12 @@ export async function listMailboxes(
           address: `admin@${domain}`,
           name: 'Administrator',
           active: true,
-          quota: 1024,
-          usedQuota: 12,
+          quota: 1024 * 1024 ** 2,
+          usedQuota: 12 * 1024 ** 2,
+          lastImapLogin: null,
+          lastSmtpLogin: null,
+          lastSsoLogin: null,
+          lastLogin: null,
         },
       ],
     }
@@ -661,6 +671,8 @@ export async function listMailboxes(
       active: String(m.active) === '1' || m.active === true,
       quota: Number(m.quota || 0),
       usedQuota: Number(m.quota_used || m.used_quota || 0),
+      // last_imap_login / last_smtp_login / last_sso_login: unix seconds, 0 = never
+      ...signInActivity(m),
     }))
     return { success: true, mailboxes }
   } catch (err) {
