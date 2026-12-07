@@ -1,0 +1,159 @@
+--- a/deploy/mail-login/index.html
++++ b/deploy/mail-login/index.html
+@@ -4,7 +4,7 @@
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width,initial-scale=1">
+ <meta name="robots" content="noindex">
+-<meta name="referrer" content="same-origin">
++<meta name="referrer" content="strict-origin">
+ <title>Apsamo Mail — Sign in</title>
+ <link rel="icon" type="image/png" href="/apsamo-login/icon.png">
+ <link rel="apple-touch-icon" href="/apsamo-login/icon.png">
+@@ -18,10 +18,18 @@
+   two-factor). Installed by deploy/scripts/setup-email.sh into
+   /srv/apsamo-mail-login (assets are served under /apsamo-login/).
+ 
++  Mailbox users then go to the Apsamo Mail inbox on its own host (SnappyMail,
++  deploy/webmail): see "Apsamo Mail inbox" in the script below.
++  Referrer policy is strict-origin (origin only, never the path): the inbox
++  hand-off is a cross-origin form POST, and with "same-origin" or
++  "no-referrer" browsers send "Origin: null", which the inbox refuses.
++
+   Browser storage (all optional; the page works without it):
+     apsamo_prev_theme           light | dark
+     apsamo_mail_lang            en | ar
+     apsamo_mail_remember        the remembered email / username (never a password)
++    apsamo_inbox_handoff        sessionStorage: time of this tab's last inbox
++                                hand-off (falls back to SOGo if it bounced)
+   The panel's apsamo_locale cookie is read as a language hint when present.
+ -->
+ <script>
+@@ -494,14 +502,103 @@
+ 
+   render();
+ 
+-  // Already signed in? Mailcow redirects a live session away from its login
+-  // page (to webmail, /user, /admin/dashboard or /domainadmin/mailbox).
+-  if (window.fetch) {
+-    // redirect:'manual': only detect the redirect; the browser follows it as a
+-    // normal page load (webmail's own redirects fail inside fetch).
+-    fetch(HERE + '?classic=1', { credentials: 'same-origin', redirect: 'manual' }).then(function (res) {
+-      if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) location.replace(HERE + '?classic=1');
+-    }).catch(function () {});
++  // ── Apsamo Mail inbox (SnappyMail on its own host, deploy/webmail) ─────
++  // After Mailcow accepts a mailbox login, the same credentials go to the
++  // inbox bridge's sign-in endpoint on THIS origin (/apsamo-inbox-sso), which
++  // also receives Mailcow's session cookie. It returns a single-use,
++  // 10-second hash only when that Mailcow session is complete for the same
++  // address (second factor passed, no forced password change) and the
++  // credential logs in to IMAP. The hash and its go_token are posted (never
++  // put in a URL) to the inbox host, which opens the inbox. If the inbox is
++  // not published, the bridge says no, or anything fails, the old path is
++  // used: Mailcow sends the browser to SOGo.
++  var BRIDGE = '/apsamo-inbox-sso', HANDOFF = 'apsamo_inbox_handoff';
++  function ssGet(k) { try { return sessionStorage.getItem(k); } catch (e) { return null; } }
++  function ssSet(k, v) { try { if (v === null) sessionStorage.removeItem(k); else sessionStorage.setItem(k, v); } catch (e) {} }
++  var q = location.search;
++  var signedOut = /[?&]signed_out=/.test(q), relogin = /[?&]relogin=/.test(q);
++  // Sent back here within a minute of a hand-off from this tab: the inbox did
++  // not accept it. Use SOGo for the rest of this page view (no loop).
++  var lastHandoff = +ssGet(HANDOFF) || 0;
++  ssSet(HANDOFF, null);
++  var inboxBounced = relogin && lastHandoff > 0 && Date.now() - lastHandoff < 60000;
++  var useInbox = !!(window.fetch && window.URLSearchParams) && !inboxBounced;
++
++  function inboxInfo() {
++    return fetch(BRIDGE, { credentials: 'same-origin', redirect: 'error' }).then(function (res) {
++      return res.ok ? res.json() : null;
++    }).then(function (d) {
++      return d && /^https:\/\/[a-z0-9.-]+(:\d+)?\/$/.test(d.inbox || '') ? d.inbox : null;
++    }).catch(function () { return null; });
++  }
++
++  function openInbox(login, pass) {
++    // ASCII addresses only: the bridge refuses others (no normalisation guesswork).
++    if (!useInbox || /[^\x00-\x7f]/.test(login)) return Promise.resolve(false);
++    return fetch(BRIDGE, {
++      method: 'POST', credentials: 'same-origin', redirect: 'error',
++      headers: { 'Content-Type': 'application/json', 'X-Apsamo-Signin': '1' },
++      body: JSON.stringify({ login: login, password: pass })
++    }).then(function (res) {
++      if (!res.ok) throw new Error('bridge ' + res.status);
++      return res.json();
++    }).then(function (d) {
++      if (!d || !/^[a-f0-9]{40}$/.test(d.hash || '') || !/^[a-f0-9]{64}$/.test(d.go_token || '') ||
++          !/^\d{9,11}$/.test(String(d.ts)) || !/^https:\/\/[a-z0-9.-]+(:\d+)?\/apsamo-sso\.php\?go$/.test(d.go || '')) {
++        throw new Error('bad answer');
++      }
++      var f = doc.createElement('form');
++      f.method = 'post'; f.action = d.go; f.hidden = true;
++      [['mode', 'signin'], ['hash', d.hash], ['ts', String(d.ts)], ['go_token', d.go_token]].forEach(function (p) {
++        var i = doc.createElement('input');
++        i.type = 'hidden'; i.name = p[0]; i.value = p[1];
++        f.appendChild(i);
++      });
++      doc.body.appendChild(f);
++      ssSet(HANDOFF, String(Date.now()));
++      f.submit();
++      return true;
++    }).catch(function () { return false; });
++  }
++
++  // Mailcow session for this browser, if any: Mailcow redirects a live session
++  // away from its login page (to webmail, /user, /admin/dashboard or
++  // /domainadmin/mailbox). redirect:'manual' only detects the redirect; the
++  // browser follows it as a normal page load (webmail's own redirects fail
++  // inside fetch).
++  function mailcowSignedIn() {
++    return fetch(HERE + '?classic=1', { credentials: 'same-origin', redirect: 'manual' }).then(function (res) {
++      return res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400);
++    }).catch(function () { return false; });
++  }
++
++  if (window.fetch && signedOut) {
++    // Signed out of the inbox: end the Mailcow session too (Mailcow handles
++    // a POST with "logout" in inc/sessions.inc.php for every page, before
++    // its CSRF check), then show the form.
++    busy(true);
++    var lo = new URLSearchParams();
++    lo.set('logout', '1');
++    fetch(LOGIN.user, { method: 'POST', body: lo, credentials: 'same-origin', redirect: 'manual' })
++      .catch(function () {}).then(function () { busy(false); });
++  } else if (window.fetch && inboxBounced) {
++    // The inbox refused the hand-off: with a Mailcow session, go to SOGo now.
++    mailcowSignedIn().then(function (yes) { if (yes) location.replace(HERE + '?classic=1'); });
++  } else if (window.fetch && !relogin) {
++    // Already signed in? A live inbox session wins; otherwise Mailcow decides.
++    // Skipped when the inbox sent us here (relogin): bouncing back would loop.
++    (HERE === LOGIN.user && useInbox ? inboxInfo() : Promise.resolve(null)).then(function (inbox) {
++      if (!inbox) return false;
++      return fetch(inbox + 'apsamo-sso.php?status', { credentials: 'include', redirect: 'error' }).then(function (res) {
++        return res.ok ? res.json() : null;
++      }).then(function (s) {
++        if (s && s.signedIn) { location.replace(inbox); return true; }
++        return false;
++      }).catch(function () { return false; });
++    }).then(function (gone) {
++      if (gone) return;
++      mailcowSignedIn().then(function (yes) { if (yes) location.replace(HERE + '?classic=1'); });
++    });
+   }
+ 
+   // One login attempt. Resolves true when the browser is being sent on
+@@ -526,9 +623,13 @@
+         // following redirects either.
+         return fetch(classic, { credentials: 'same-origin', redirect: 'manual' }).then(function (chk) {
+           if (chk.type === 'opaqueredirect' || (chk.status >= 300 && chk.status < 400)) {
+-            // Signed in: open Mailcow so it sends the browser to the right place.
+-            location.assign(classic);
+-            return true;
++            // Signed in. Mailbox users go to the Apsamo inbox; admins, domain
++            // admins, and any inbox failure go where Mailcow sends them.
++            if (role !== 'user') { location.assign(classic); return true; }
++            return openInbox(login, pass).then(function (opened) {
++              if (!opened) location.assign(classic);
++              return true;
++            });
+           }
+           return chk.text().then(function (html) {
+             if (PENDING.test(html)) { location.assign(classic); return true; } // finish 2FA / password change

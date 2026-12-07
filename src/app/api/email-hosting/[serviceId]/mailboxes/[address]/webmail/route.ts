@@ -16,7 +16,12 @@
 import { NextResponse } from 'next/server'
 import { logAudit } from '@/lib/audit'
 import { consumeWebmailTicket } from '@/lib/webmail-ticket'
-import { getMailboxPassword, buildSsoPage } from '@/lib/webmail-sso'
+import {
+  getMailboxPassword,
+  buildSsoPage,
+  requestInboxSsoHash,
+  buildInboxSsoPage,
+} from '@/lib/webmail-sso'
 import { db } from '@/lib/db'
 
 export async function GET(
@@ -53,6 +58,11 @@ export async function GET(
     .updateMany({ where: { address }, data: { lastVerifiedAt: new Date() } })
     .catch(() => {})
 
+  // Apsamo Mail inbox when installed (the browser then carries only a
+  // single-use hash bound to this origin); otherwise the Mailcow form, which
+  // lands in SOGo.
+  const handoff = await requestInboxSsoHash({ address, password })
+
   await logAudit({
     userId: claim.userId,
     action: 'email.webmail.sso',
@@ -60,18 +70,23 @@ export async function GET(
     resourceId: serviceId,
     req: request,
     status: 'success',
-    metadata: { address },
+    metadata: { address, target: handoff ? 'inbox' : 'sogo' },
   })
 
-  return new NextResponse(buildSsoPage({ address, password }), {
+  const page = handoff
+    ? buildInboxSsoPage({ address, handoff })
+    : buildSsoPage({ address, password })
+
+  return new NextResponse(page, {
     status: 200,
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
-      // The page contains a credential: never cached, never framed, never
-      // referred onward.
+      // Never cached, never framed. The SOGo page contains the credential and
+      // refers nothing onward; the inbox page must keep the Origin header
+      // (strict-origin: origin only, no path), which the inbox checks.
       'Cache-Control': 'no-store, no-cache, must-revalidate, private',
       Pragma: 'no-cache',
-      'Referrer-Policy': 'no-referrer',
+      'Referrer-Policy': handoff ? 'strict-origin' : 'no-referrer',
       'X-Frame-Options': 'DENY',
       'X-Robots-Tag': 'noindex, nofollow',
     },

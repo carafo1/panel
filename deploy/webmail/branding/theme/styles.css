@@ -1,0 +1,152 @@
+/*
+ * Apsamo Mail: SnappyMail theme ("Apsamo@custom").
+ *
+ * Colours are the Apsamo Mail sign-in page tokens
+ * (deploy/mail-login/index.html): brand #706FD3, brand-hi #8888FF,
+ * action #5B57D6 / #4A43B5, ink #17153A, light canvas #F5F4FF,
+ * dark canvas #0B1020 with #171B2F panels.
+ *
+ * install.sh assembles /opt/apsamo-webmail/branding/theme from this file plus
+ * icon.png, logo-light.png and logo-dark.png copied from deploy/mail-login/.
+ * The folder is mounted read-only at /snappymail/themes/Apsamo and served at
+ * https://<inbox host>/themes/Apsamo/. SnappyMail inlines this CSS into the page, so image
+ * URLs below are absolute (/themes/...), not relative to this file.
+ *
+ * Light or dark follows the user's choice in SnappyMail settings
+ * (#rl-app[data-color-scheme]) and otherwise the system setting.
+ */
+
+:root {
+	color-scheme: light dark;
+
+	/* MAIN */
+	--main-color: light-dark(#17153A, #FFFFFF);
+	--main-bg-color: light-dark(#F5F4FF, #0B1020);
+	--main-bg-image: none;
+	--link-color: light-dark(#4A43B5, #A9A9FF);
+	--border-color: light-dark(#E7E5F6, rgba(255,255,255,.10));
+	--hr-color: light-dark(#E7E5F3, rgba(255,255,255,.08));
+	--panel-bg-clr: light-dark(#FFFFFF, #171B2F);
+
+	/* LOADING */
+	--loading-color: light-dark(#535A72, #B8BED6);
+	--loading-text-shadow: none;
+
+	/* LOGIN (only seen if the Apsamo sign-in page is bypassed) */
+	--login-color: light-dark(#17153A, #FFFFFF);
+	--login-bg-color: light-dark(#FFFFFF, #171B2F);
+	--login-box-shadow: 0 24px 60px rgba(46,38,120,.12);
+	--login-border: 1px solid light-dark(#E7E5F6, rgba(255,255,255,.08));
+	--login-border-radius: 18px;
+
+	/* MENU */
+	--dropdown-menu-color: light-dark(#17153A, #FFFFFF);
+	--dropdown-menu-bg-color: light-dark(#FFFFFF, #1A1F36);
+	--dropdown-menu-hover-bg-color: light-dark(#F1F0FC, rgba(255,255,255,.07));
+	--dropdown-menu-hover-color: light-dark(#17153A, #FFFFFF);
+	--dropdown-menu-disable-color: light-dark(#9AA2C2, #5C6378);
+
+	/* FOLDERS (left column sits on the canvas colour) */
+	--folders-color: light-dark(#17153A, #E6E8F2);
+	--folders-disabled-color: light-dark(#9AA2C2, #5C6378);
+	--folders-selected-color: light-dark(#4A43B5, #FFFFFF);
+	--folders-selected-bg-color: light-dark(rgba(112,111,211,.16), rgba(136,136,255,.18));
+	--folders-focused-color: light-dark(#4A43B5, #FFFFFF);
+	--folders-focused-bg-color: light-dark(rgba(112,111,211,.22), rgba(136,136,255,.24));
+	--folders-hover-color: light-dark(#17153A, #FFFFFF);
+	--folders-hover-bg-color: light-dark(rgba(112,111,211,.10), rgba(255,255,255,.06));
+	--folders-drop-color: #FFFFFF;
+	--folders-drop-bg-color: #5B57D6;
+
+	/* SETTINGS */
+	--settings-menu-color: light-dark(#17153A, #E6E8F2);
+	--settings-menu-selected-color: light-dark(#4A43B5, #FFFFFF);
+	--settings-menu-selected-bg-color: light-dark(rgba(112,111,211,.16), rgba(136,136,255,.18));
+	--settings-menu-hover-color: light-dark(#17153A, #FFFFFF);
+	--settings-menu-hover-bg-color: light-dark(rgba(112,111,211,.10), rgba(255,255,255,.06));
+
+	/* MESSAGES */
+	--message-list-toolbar-bg-color: light-dark(#FBFBFE, #12162A);
+	--message-header-bg-clr: light-dark(#FBFBFE, #12162A);
+	--thm-toolbar-bg-image: none;
+
+	/* DIALOGS */
+	--dialog-clr: light-dark(#17153A, #FFFFFF);
+	--dialog-bg-clr: light-dark(#FFFFFF, #171B2F);
+	--dialog-border-clr: light-dark(#E7E5F6, rgba(255,255,255,.10));
+
+	/* FORMS */
+	--btn-clr: light-dark(#17153A, #FFFFFF);
+	--btn-bg-clr: light-dark(#FFFFFF, rgba(255,255,255,.06));
+	--btn-border-clr: light-dark(#D9D7EB, rgba(255,255,255,.14));
+	--input-clr: light-dark(#17153A, #FFFFFF);
+	--input-bg-clr: light-dark(#FBFBFE, rgba(255,255,255,.045));
+	--input-border-clr: light-dark(#D9D7EB, rgba(255,255,255,.14));
+
+	/* TABLES */
+	--tr-hover-bg-clr: light-dark(#F1F0FC, rgba(255,255,255,.05));
+	--tr-odd-bg-clr: light-dark(#FBFBFE, rgba(255,255,255,.02));
+
+	/* TABS */
+	--tab-active-bg-clr: light-dark(#FFFFFF, #171B2F);
+	--tab-hover-border-clr: light-dark(#E7E5F6, rgba(255,255,255,.10));
+
+	/* Apsamo */
+	--apsamo-action: #5B57D6;
+	--apsamo-action-hover: #4A43B5;
+	--apsamo-focus: light-dark(#5B57D6, #8888FF);
+	--apsamo-logo: url("/themes/Apsamo/logo-light.png");
+}
+
+#rl-app[data-color-scheme="light"] { color-scheme: light; }
+#rl-app[data-color-scheme="dark"] { color-scheme: dark; }
+
+/* Dark logo on dark surfaces: the user's choice first, then the system's. */
+#rl-app[data-color-scheme="dark"] { --apsamo-logo: url("/themes/Apsamo/logo-dark.png"); }
+@media (prefers-color-scheme: dark) {
+	#rl-app:not([data-color-scheme="light"]) { --apsamo-logo: url("/themes/Apsamo/logo-dark.png"); }
+}
+
+body#rl-app {
+	background-color: var(--main-bg-color);
+	font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif;
+}
+:lang(ar) body#rl-app {
+	font-family: 'Segoe UI', 'Noto Sans Arabic', 'Geeza Pro', Tahoma, system-ui, sans-serif;
+}
+
+/* Brand mark above the Compose button, and on the loading screen. */
+#rl-left .b-folders::before,
+#rl-loading::before {
+	content: "";
+	display: block;
+	height: 28px;
+	background: var(--apsamo-logo) no-repeat left center / contain;
+}
+#rl-left .b-folders::before { margin: 14px 14px 6px; }
+#rl-loading::before { width: 160px; height: 32px; margin: 0 auto 16px; background-position: center; }
+
+/* Primary action (Compose, Send) in the Apsamo action colour. */
+.btn.btn-success,
+.btn.buttonCompose.btn-success {
+	background: var(--apsamo-action);
+	border-color: var(--apsamo-action);
+	color: #FFFFFF;
+	text-shadow: none;
+}
+.btn.btn-success:hover,
+.btn.btn-success:focus-visible {
+	background: var(--apsamo-action-hover);
+	border-color: var(--apsamo-action-hover);
+}
+
+/* Visible keyboard focus everywhere (WCAG 2.4.7). */
+#rl-app :focus-visible {
+	outline: 2px solid var(--apsamo-focus);
+	outline-offset: 2px;
+}
+
+.thm-message-list-top-toolbar,
+.thm-message-list-bottom-toolbar {
+	background-image: none !important;
+}

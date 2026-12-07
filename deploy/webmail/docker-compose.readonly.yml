@@ -1,0 +1,21 @@
+# Apsamo Mail inbox: read-only root file system (L5). Opt-in:
+#   sudo bash deploy/webmail/install.sh --read-only
+# which renders runtime/nginx.conf and runtime/php-fpm.conf from the pinned
+# image and starts the container with
+#   docker compose -f docker-compose.yml -f docker-compose.readonly.yml up -d
+# Not yet run on the server (README, "Container hardening"). Writable places:
+# the data bind mount (/var/lib/snappymail) and the tmpfs mounts below; tmpfs
+# pages count against the container's memory limit.
+services:
+  snappymail:
+    read_only: true
+    command: ["/bin/sh", "/apsamo/entrypoint-ro.sh"]
+    tmpfs:
+      - /tmp:size=96m,mode=1777
+      - /run:size=4m,mode=755
+      - /var/lib/nginx:size=4m,mode=755
+      - /var/log:size=4m,mode=755
+    volumes:
+      - ./runtime/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./runtime/php-fpm.conf:/usr/local/etc/php-fpm.d/php-fpm.conf:ro
+      - ./runtime/entrypoint-ro.sh:/apsamo/entrypoint-ro.sh:ro
