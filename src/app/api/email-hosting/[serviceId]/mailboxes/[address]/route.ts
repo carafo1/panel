@@ -1,6 +1,7 @@
 /**
  * /api/email-hosting/[serviceId]/mailboxes/[address]
  *   PATCH  — change password, display name, quota or active state
+ *            (password changes: 5 per 15 min per user and mailbox → 429)
  *   DELETE — remove the mailbox and everything stored in it
  *
  * The address is never trusted from the URL alone: it must sit on the domain
@@ -23,6 +24,7 @@ import {
 } from '@/lib/mailcow'
 import { decideQuota, ownMailboxAddress } from '@/lib/email-mailbox-policy'
 import { rememberMailboxPassword, forgetMailboxPassword } from '@/lib/webmail-sso'
+import { limitEmailMutation } from '@/lib/email-rate-limit'
 
 const patchSchema = z.object({
   password: z.string().min(8).max(128).optional(),
@@ -70,6 +72,11 @@ export async function PATCH(
     }
 
     const body = patchSchema.parse(await request.json())
+    // Only a password change spends the budget; renaming or resizing does not.
+    if (body.password !== undefined) {
+      const limited = limitEmailMutation('mailboxPassword', auth.userId, address)
+      if (limited) return limited
+    }
     const limits = effectiveLimits(service)
     // A quota above the per-mailbox allowance is clamped rather than rejected:
     // the customer asked for more than they bought, so give them exactly what

@@ -113,16 +113,18 @@ export function StatusStrip({
   }
 
   const { health, queued, deferred, quarantined, activeBans } = overview
-  const down = health.services.filter((s) => !s.running)
+  const down = health ? health.services.filter((s) => !s.running) : []
   const coreDown = down.filter((s) => CORE_MAIL_SERVICES.includes(s.name))
-  const serviceTone: Tone = coreDown.length ? 'bad' : down.length ? 'warn' : 'ok'
-  const serviceDetail = coreDown.length
-    ? `Down: ${coreDown.map((s) => s.name).join(', ')}`
-    : down.length
-      ? `${down.length} non-core stopped`
-      : 'All services running'
+  const serviceTone: Tone = !health ? 'warn' : coreDown.length ? 'bad' : down.length ? 'warn' : 'ok'
+  const serviceDetail = !health
+    ? 'Status unavailable'
+    : coreDown.length
+      ? `Down: ${coreDown.map((s) => s.name).join(', ')}`
+      : down.length
+        ? `${down.length} non-core stopped`
+        : 'All services running'
 
-  const pct = health.disk?.usedPercent ?? null
+  const pct = health?.disk?.usedPercent ?? null
   const diskTone: Tone = pct === null ? 'neutral' : pct >= 90 ? 'bad' : pct >= 80 ? 'warn' : 'ok'
 
   return (
@@ -134,7 +136,7 @@ export function StatusStrip({
         <Figure
           icon={Server}
           label="Services"
-          value={`${health.runningCount}/${health.services.length}`}
+          value={health ? `${health.runningCount}/${health.services.length}` : '—'}
           detail={serviceDetail}
           tone={serviceTone}
           active={activeTab === 'health'}
@@ -172,7 +174,7 @@ export function StatusStrip({
           label="Mail disk"
           value={pct === null ? '—' : `${pct}%`}
           detail={
-            health.disk && health.disk.used
+            health?.disk && health.disk.used
               ? `${health.disk.used} of ${health.disk.total}`
               : 'Usage unavailable'
           }

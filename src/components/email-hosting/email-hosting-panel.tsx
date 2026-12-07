@@ -801,6 +801,7 @@ function ServiceDetailView({
 
   // Per-mailbox settings (auto-reply + app passwords)
   const [settingsFor, setSettingsFor] = useState<string | null>(null)
+  const [settingsTab, setSettingsTab] = useState('autoreply')
   const [rules, setRules] = useState<MailRuleRow[] | null>(null)
   const [ruleDraft, setRuleDraft] = useState<MailRuleRow | null>(null)
   const [autoReply, setAutoReply] = useState<AutoReplyState | null>(null)
@@ -852,6 +853,29 @@ function ServiceDetailView({
   useEffect(() => {
     void loadAliases()
   }, [loadAliases])
+
+  // An alias with a mailbox's own address replaces delivery to that mailbox
+  // (the server refuses it with 409 unless the mailbox is a destination), so
+  // say so while the customer is still typing, not after they submit.
+  const aliasClashMailbox = useMemo(() => {
+    const local = aliasLocal.trim().toLowerCase()
+    const domain = detail?.service.domain
+    if (!local || !domain) return null
+    const address = `${local}@${domain.toLowerCase()}`
+    const box = (mailboxes || []).find((b) => b.address.toLowerCase() === address)
+    if (!box) return null
+    const dests = aliasDests
+      .split(/[\n,]/)
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean)
+    return dests.includes(address) ? null : box.address
+  }, [aliasLocal, aliasDests, mailboxes, detail?.service.domain])
+
+  const openForwardingFor = (address: string) => {
+    setAliasOpen(false)
+    setSettingsTab('forwarding')
+    setSettingsFor(address)
+  }
 
   const createAliasRow = async () => {
     setBusy(true)
@@ -1611,6 +1635,7 @@ function ServiceDetailView({
                               size="sm"
                               className="h-8 gap-1"
                               onClick={() => {
+                                setSettingsTab('autoreply')
                                 setSettingsFor(b.address)
                                 setQuotaDraft(
                                   b.quota ? String(Math.round(b.quota / 1024 ** 3)) : ''
@@ -2142,7 +2167,7 @@ function ServiceDetailView({
             </DialogDescription>
           </DialogHeader>
 
-          <Tabs defaultValue="autoreply">
+          <Tabs value={settingsTab} onValueChange={setSettingsTab}>
             <TabsList>
               <TabsTrigger value="autoreply">Auto-reply</TabsTrigger>
               <TabsTrigger value="rules">Rules</TabsTrigger>
@@ -2689,6 +2714,30 @@ function ServiceDetailView({
                 One address per line. Add several to make it a distribution list.
               </p>
             </div>
+            {aliasClashMailbox && (
+              <div
+                role="status"
+                className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/5 p-3 text-sm"
+              >
+                <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+                <div className="space-y-2">
+                  <p>
+                    <span className="font-medium">{aliasClashMailbox}</span> is already a
+                    mailbox. An alias with the same address would stop mail reaching it.
+                    To send its mail somewhere else, use the mailbox&apos;s Forwarding
+                    tab — or add {aliasClashMailbox} itself to the list above.
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => openForwardingFor(aliasClashMailbox)}
+                  >
+                    Open Forwarding for this mailbox
+                  </Button>
+                </div>
+              </div>
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setAliasOpen(false)} disabled={busy}>
@@ -2696,7 +2745,9 @@ function ServiceDetailView({
             </Button>
             <Button
               onClick={() => void createAliasRow()}
-              disabled={busy || !aliasLocal.trim() || !aliasDests.trim()}
+              disabled={
+                busy || !aliasLocal.trim() || !aliasDests.trim() || aliasClashMailbox !== null
+              }
             >
               {busy && <Loader2 className="h-4 w-4 animate-spin me-1" />}
               Create alias

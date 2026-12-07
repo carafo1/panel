@@ -16,12 +16,15 @@ import {
   emailServiceErrorResponse,
 } from '@/lib/email-service-guard'
 import { listAliases, setCatchAll } from '@/lib/mailcow-manage'
+import { MAIL_ADDRESS_RE, MAX_MAIL_ADDRESS_LENGTH } from '@/lib/email-mailbox-policy'
+import { limitEmailMutation } from '@/lib/email-rate-limit'
 
 const saveSchema = z.object({
   destination: z
     .string()
-    .max(254)
-    .regex(/^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/, 'Enter an email address')
+    .trim()
+    .max(MAX_MAIL_ADDRESS_LENGTH)
+    .regex(MAIL_ADDRESS_RE, 'Enter an email address')
     .nullable(),
 })
 
@@ -64,6 +67,11 @@ export async function PUT(
     }
 
     const body = saveSchema.parse(await request.json())
+    // Setting it spends the shared routing budget; clearing is always allowed.
+    if (body.destination) {
+      const limited = limitEmailMutation('mailRouting', auth.userId)
+      if (limited) return limited
+    }
     const result = await setCatchAll(service.domain, body.destination, domains)
 
     await logAudit({

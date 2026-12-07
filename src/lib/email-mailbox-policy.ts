@@ -33,6 +33,48 @@ export function ownMailboxAddress(raw: string, domain: string): string | null {
   return address
 }
 
+/**
+ * A single destination address for an alias, forwarder or catch-all.
+ *
+ * No whitespace (so no newlines) and no commas: Mailcow stores destinations
+ * joined with ',' in one `goto` field, so a comma or line break inside one
+ * entry would smuggle in an extra destination.
+ */
+export const MAIL_ADDRESS_RE = /^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/
+
+/** An alias address; an empty local part (`@domain`) is the catch-all. */
+export const MAIL_ALIAS_ADDRESS_RE = /^[^\s@,]*@[^\s@,]+\.[^\s@,]+$/
+
+/** Longest address SMTP allows (RFC 5321 path limit). */
+export const MAX_MAIL_ADDRESS_LENGTH = 254
+
+export function isMailAddress(value: string): boolean {
+  return (
+    typeof value === 'string' &&
+    value.length <= MAX_MAIL_ADDRESS_LENGTH &&
+    MAIL_ADDRESS_RE.test(value)
+  )
+}
+
+/**
+ * Would an alias at `address` silently take over delivery for a mailbox?
+ *
+ * Mailcow lets an alias share a mailbox's address, and the alias's
+ * destinations then REPLACE delivery to the mailbox. That is how forwarding
+ * works (and is managed from the mailbox's Forwarding tab), but done by
+ * accident from the alias form it makes the mailbox stop receiving mail. It is
+ * only safe when the mailbox itself is one of the destinations.
+ */
+export function aliasShadowsMailbox(
+  address: string,
+  destinations: string[],
+  mailboxAddresses: string[]
+): boolean {
+  const a = norm(address)
+  if (!mailboxAddresses.some((m) => norm(m) === a)) return false
+  return !destinations.some((d) => norm(d) === a)
+}
+
 // ─── Storage warnings ──────────────────────────────────────────────────────
 
 export type StorageLevel = 'ok' | 'warning' | 'critical'

@@ -148,6 +148,33 @@ describe('GET /api/admin/mail-server', () => {
     expect(json.activeBans).toBe(1)
   })
 
+  it('overview still returns the counts when the health lookup fails', async () => {
+    mailcowReplies['/get/status/containers'] = new Response('boom', { status: 500 })
+    mailcowReplies['/get/mailq/all'] = [{ queue_id: 'AAA111', queue_name: 'deferred' }]
+    mailcowReplies['/get/quarantine/all'] = []
+    mailcowReplies['/get/fail2ban'] = { active_bans: [] }
+
+    const res = await get()
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.health).toBeNull()
+    expect(json.queued).toBe(1)
+    expect(json.quarantined).toBe(0)
+    expect(json.activeBans).toBe(0)
+  })
+
+  it('overview is 502 only when every lookup fails', async () => {
+    for (const p of ['/get/status/containers', '/get/mailq/all', '/get/quarantine/all', '/get/fail2ban']) {
+      mailcowReplies[p] = new Response('down', { status: 503 })
+    }
+    const errSpy = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      expect((await get()).status).toBe(502)
+    } finally {
+      errSpy.mockRestore()
+    }
+  })
+
   it('502 with a generic message when the mail server fails', async () => {
     mailcowReplies['/get/fail2ban'] = new Response('down', { status: 503 })
     const errSpy = spyOn(console, 'error').mockImplementation(() => {})

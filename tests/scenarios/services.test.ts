@@ -8,7 +8,7 @@ import { describe, it, expect, afterAll } from 'bun:test'
 import { join } from 'node:path'
 import { mkdtempSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { io as ioClient } from 'socket.io-client'
+import { io as ioClient, type Socket } from 'socket.io-client'
 import { resolveStage, buildStageCommand } from '@/lib/pipeline-runner'
 
 const root = process.cwd()
@@ -95,10 +95,57 @@ describe('worker service', () => {
 })
 
 describe('realtime service', () => {
+  // Every wait below is on an observable condition (log line, socket event,
+  // ack, HTTP response). Deadlines only bound a failure, they never stand in
+  // for "it has probably happened by now": the old fixed 2.5s start-up sleep
+  // failed whenever the machine was busy, and the fixed ports 3003/3004 made
+  // two concurrent runs talk to each other's service.
+  const within = <T>(what: string, ms: number, p: Promise<T>) =>
+    Promise.race([
+      p,
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`timed out after ${ms}ms waiting for ${what}`)), ms)),
+    ])
+
+  /** Start the service on free ports; resolve once BOTH servers are listening. */
+  async function startRealtime(panelBase: string) {
+    const svc = Bun.spawn(['bun', join(root, 'mini-services/realtime-service/index.ts')], {
+      env: {
+        ...process.env,
+        NEXT_API_BASE: panelBase,
+        REALTIME_HOST: '127.0.0.1',
+        REALTIME_PORT: '0',
+        REALTIME_INTERNAL_PORT: '0',
+      },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    children.push(svc)
+    const stderr = new Response(svc.stderr).text()
+    let out = ''
+    const ports = (async () => {
+      const decoder = new TextDecoder()
+      const reader = svc.stdout.getReader()
+      for (;;) {
+        const { value, done } = await reader.read()
+        if (done) break
+        out += decoder.decode(value, { stream: true })
+        const socketPort = out.match(/Socket\.IO server running on [\d.]+:(\d+)/)?.[1]
+        const internalPort = out.match(/Internal broadcast API on [\d.]+:(\d+)/)?.[1]
+        if (socketPort && internalPort) {
+          // Keep draining stdout so a full pipe can never block the service.
+          void (async () => { while (!(await reader.read()).done) { /* discard */ } })().catch(() => {})
+          return { socketPort: Number(socketPort), internalPort: Number(internalPort) }
+        }
+      }
+      throw new Error(`realtime service exited (code ${await svc.exited}) before listening:\n${out}\n${await stderr}`)
+    })()
+    return { svc, ...(await within('the realtime service to listen', 20_000, ports)) }
+  }
+
   it('requires a login and only joins rooms the panel allows', async () => {
-    const panelPort = 39_600 + Math.floor(Math.random() * 300)
     const panel = Bun.serve({
-      port: panelPort,
+      port: 0,
+      hostname: '127.0.0.1',
       async fetch(req) {
         const token = (req.headers.get('authorization') || '').replace('Bearer ', '')
         const { room } = (await req.json()) as { room: string }
@@ -108,52 +155,69 @@ describe('realtime service', () => {
       },
     })
     children.push({ kill: () => panel.stop(true) })
-    const svc = Bun.spawn(['bun', join(root, 'mini-services/realtime-service/index.ts')], {
-      env: { ...process.env, NEXT_API_BASE: `http://127.0.0.1:${panelPort}` },
-      stdout: 'pipe',
-      stderr: 'pipe',
-    })
-    children.push(svc)
-    await wait(2500)
+    const { svc, socketPort, internalPort } = await startRealtime(`http://127.0.0.1:${panel.port}`)
+    const sockets: Socket[] = []
+    try {
+      const connect = (token?: string) => {
+        const s = ioClient(`http://127.0.0.1:${socketPort}`, { transports: ['websocket'], reconnection: false, ...(token ? { auth: { token } } : {}) })
+        sockets.push(s)
+        return s
+      }
+      /** 'connected', or the connect_error message. */
+      const outcome = (s: Socket) =>
+        within('the socket handshake', 10_000, new Promise<string>((r) => {
+          s.once('connect', () => r('connected'))
+          s.once('connect_error', (e) => r(e.message))
+        }))
+      const broadcast = async (room: string, event: string) => {
+        const res = await fetch(`http://127.0.0.1:${internalPort}/api/broadcast`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ room, event, data: { room } }),
+        })
+        expect(res.status).toBe(200)
+      }
 
-    const connect = (token?: string) =>
-      ioClient('http://127.0.0.1:3003', { transports: ['websocket'], reconnection: false, ...(token ? { auth: { token } } : {}) })
-    const broadcast = (room: string) =>
-      fetch('http://127.0.0.1:3004/api/broadcast', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ room, event: 'deployment:log', data: { room } }) })
+      const anon = connect()
+      expect(await outcome(anon)).toBe('unauthorized')
+      anon.close()
 
-    const anon = connect()
-    const anonResult = await new Promise<string>((r) => {
-      anon.on('connect_error', (e) => r(e.message))
-      anon.on('connect', () => r('connected'))
-      setTimeout(() => r('timeout'), 4000)
-    })
-    anon.close()
-    expect(anonResult).toBe('unauthorized')
+      const good = connect('good')
+      expect(await outcome(good)).toBe('connected')
+      const got: string[] = []
+      const denied: string[] = []
+      good.on('deployment:log', (d: { room: string }) => got.push(d.room))
+      good.on('room-denied', (d: { room: string }) => denied.push(d.room))
+      // The ack arrives once the panel has answered and the join is applied.
+      const [joinA, joinB] = await within('both join decisions', 10_000, Promise.all([
+        good.emitWithAck('join-room', 'deployment:A'),
+        good.emitWithAck('join-room', 'deployment:B'),
+      ]))
+      expect(joinA).toEqual({ ok: true, status: 200 })
+      expect(joinB).toEqual({ ok: false, status: 403 })
+      await broadcast('deployment:A', 'deployment:log')
+      await broadcast('deployment:B', 'deployment:log')
+      // Barrier: events to one socket arrive in emit order, so once this one
+      // is here, anything wrongly delivered from room B would already be too.
+      const barrier = new Promise<void>((r) => good.once('test:barrier', () => r()))
+      await broadcast('deployment:A', 'test:barrier')
+      await within('the barrier event', 10_000, barrier)
+      good.close()
+      expect(got).toEqual(['deployment:A'])
+      expect(denied).toEqual(['deployment:B'])
 
-    const good = connect('good')
-    await new Promise((r) => good.on('connect', () => r(null)))
-    const got: string[] = []
-    const denied: string[] = []
-    good.on('deployment:log', (d: { room: string }) => got.push(d.room))
-    good.on('room-denied', (d: { room: string }) => denied.push(d.room))
-    good.emit('join-room', 'deployment:A')
-    good.emit('join-room', 'deployment:B')
-    await wait(800)
-    await broadcast('deployment:A')
-    await broadcast('deployment:B')
-    await wait(800)
-    good.close()
-    expect(got).toEqual(["deployment:A"])
-    expect(denied).toEqual(['deployment:B'])
-
-    const stale = connect('expired')
-    await new Promise((r) => stale.on('connect', () => r(null)))
-    const reason = new Promise<string>((r) => {
-      stale.on('disconnect', (why) => r(why))
-      setTimeout(() => r('still connected'), 4000)
-    })
-    stale.emit('join-room', 'deployment:A')
-    expect(await reason).toBe('io server disconnect')
-    svc.kill()
-  }, 30_000)
+      const stale = connect('expired')
+      expect(await outcome(stale)).toBe('connected')
+      const reason = within('the server to drop the expired login', 10_000, new Promise<string>((r) => {
+        stale.once('disconnect', (why) => r(why))
+      }))
+      stale.emit('join-room', 'deployment:A')
+      expect(await reason).toBe('io server disconnect')
+    } finally {
+      sockets.forEach((s) => s.close())
+      svc.kill()
+      await svc.exited
+      panel.stop(true)
+    }
+  }, 60_000)
 })

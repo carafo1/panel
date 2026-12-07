@@ -12,10 +12,22 @@ import { z } from 'zod'
 import { logAudit } from '@/lib/audit'
 import { resolveMailTenant, mailErrorResponse } from '@/lib/mailcow-tenant'
 import { listAliases, createAlias } from '@/lib/mailcow-manage'
+import {
+  MAIL_ALIAS_ADDRESS_RE,
+  aliasDestinationsSchema,
+} from '@/lib/email-alias-schema'
+import { limitEmailMutation } from '@/lib/email-rate-limit'
 
 const createSchema = z.object({
-  address: z.string().min(3).max(255),
-  destinations: z.array(z.string().min(3).max(255)).min(1).max(50),
+  // `name@domain`, or `@domain` for the catch-all. Which domains are allowed
+  // is decided by createAlias against the tenant's own list.
+  address: z
+    .string()
+    .trim()
+    .min(3)
+    .max(254)
+    .regex(MAIL_ALIAS_ADDRESS_RE, 'Enter an address like name@example.com'),
+  destinations: aliasDestinationsSchema,
   active: z.boolean().optional(),
 })
 
@@ -42,6 +54,8 @@ export async function POST(
   try {
     const { domains, auth } = await resolveMailTenant(request, id)
     const body = createSchema.parse(await request.json())
+    const limited = limitEmailMutation('mailRouting', auth.userId)
+    if (limited) return limited
     const result = await createAlias(
       body.address,
       body.destinations,
