@@ -1,0 +1,28 @@
+--- a/deploy/scripts/setup-email.sh
++++ b/deploy/scripts/setup-email.sh
+@@ -389,12 +389,25 @@
+       ok "Apsamo Mail sign-in page installed (/srv/apsamo-mail-login)"
+     fi
+ 
++    # Apsamo Mail inbox (deploy/webmail/install.sh owns both files): its own
++    # site block is imported at the top level, its mail-host routes inside the
++    # mail block. Each import only when the file exists (fresh servers have no
++    # inbox) and the top-level one only once (two would define the site twice).
++    INBOX_SITE_IMPORT=""
++    if [[ -f /etc/caddy/apsamo-inbox-site.caddy ]] \
++       && ! grep -qE '^[[:space:]]*import[[:space:]]+/etc/caddy/apsamo-inbox-site\.caddy[[:space:]]*$' /etc/caddy/Caddyfile 2>/dev/null; then
++      INBOX_SITE_IMPORT="import /etc/caddy/apsamo-inbox-site.caddy"
++    fi
++    INBOX_IMPORT=""
++    [[ -f /etc/caddy/apsamo-webmail.caddy ]] && INBOX_IMPORT="    import /etc/caddy/apsamo-webmail.caddy"
+     if ! grep -qE "^\s*${MAIL_HOSTNAME//./\\.}[ ,{]" /etc/caddy/Caddyfile 2>/dev/null; then
+       cp /etc/caddy/Caddyfile /etc/caddy/Caddyfile.before-mailcow
+       cat >> /etc/caddy/Caddyfile <<CADDY
+ 
++${INBOX_SITE_IMPORT}
+ # ─── Mailcow webmail / admin (added by setup-email.sh) ────────────────
+ ${MAIL_SITES} {
++${INBOX_IMPORT}
+     # One sign-in address for everyone: https://${MAIL_HOSTNAME}/ shows the
+     # Apsamo Mail page, which detects mailbox, domain admin or admin itself.
+     # The old per-role sign-in addresses redirect there; sign-in POSTs, the

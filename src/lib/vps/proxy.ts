@@ -773,9 +773,25 @@ function generateMailBlock(): string {
         `    }`,
       ]
     : []
+  // The Apsamo Mail inbox (SnappyMail, deploy/webmail/install.sh). Its routes
+  // live in files the installer owns, so publishing or rolling back the inbox
+  // never needs a panel release; rollback leaves comment-only files there,
+  // which keeps both imports valid.
+  //  - apsamo-inbox-site.caddy: the inbox's own site block (its own host),
+  //    so it is imported at the top level, outside this block.
+  //  - apsamo-webmail.caddy: routes on the mail host (/apsamo-inbox-sso, the
+  //    /mail redirect), imported inside this block.
+  const inboxSite = fs.existsSync('/etc/caddy/apsamo-inbox-site.caddy')
+    ? [`import /etc/caddy/apsamo-inbox-site.caddy`, ``]
+    : []
+  const inbox = fs.existsSync('/etc/caddy/apsamo-webmail.caddy')
+    ? [`    import /etc/caddy/apsamo-webmail.caddy`]
+    : []
   return [
+    ...inboxSite,
     `# ── Mail server (Mailcow) — auto-managed ──`,
     `${hosts.join(', ')} {`,
+    ...inbox,
     `    encode gzip zstd`,
     ...loginPage,
     `    handle {`,

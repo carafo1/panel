@@ -25,6 +25,7 @@
  * access log. The page is generated per click, is `no-store`, and is only
  * reachable by the authenticated owner of that mailbox.
  */
+import crypto from 'crypto'
 import { db } from '@/lib/db'
 import { encrypt, decrypt } from '@/lib/encryption'
 import { mailServerHost } from '@/lib/email-hosting'
@@ -147,6 +148,177 @@ export function buildSsoPage(opts: {
       <input type="hidden" name="login_user" value="${user}">
       <input type="hidden" name="pass_user" value="${pass}">
       <noscript><button type="submit">Continue to webmail</button></noscript>
+    </form>
+  </div>
+<script>document.getElementById('f').submit();</script>
+</body>
+</html>`
+}
+
+/**
+ * Apsamo Mail inbox (SnappyMail on its own host, deploy/webmail) — used when
+ * installed, otherwise the caller falls back to the Mailcow form (SOGo).
+ *
+ * The panel hands the credential to the inbox's SSO bridge server to server,
+ * over loopback, signed with WEBMAIL_SSO_SECRET (HMAC-SHA256, timestamp and
+ * single-use nonce). The bridge first checks the password against IMAP, then
+ * answers with SnappyMail's single-use SSO hash (valid 10 seconds) and a
+ * go_token that binds that hash to the panel. The browser only ever carries
+ * the hash and token, never the password, and the inbox accepts them only
+ * from a page on the panel's origin.
+ *
+ * Addresses must be ASCII: the bridge refuses anything else
+ * ("non_ascii_address"), so both sides always sign exactly the same bytes.
+ */
+export interface InboxHandoff {
+  hash: string
+  ts: number
+  goToken: string
+  /** https://<inbox host>/apsamo-sso.php?go */
+  action: string
+}
+
+/** Origin of WEBMAIL_INBOX_URL (https only), or null when unset or invalid. */
+function inboxOrigin(): string | null {
+  const raw = process.env.WEBMAIL_INBOX_URL || ''
+  try {
+    const u = new URL(raw)
+    return u.protocol === 'https:' && u.hostname ? u.origin : null
+  } catch {
+    return null
+  }
+}
+
+export async function requestInboxSsoHash(opts: {
+  address: string
+  password: string
+}): Promise<InboxHandoff | null> {
+  const url = process.env.WEBMAIL_SSO_INTERNAL_URL || ''
+  const secret = process.env.WEBMAIL_SSO_SECRET || ''
+  const origin = inboxOrigin()
+  if (!url || secret.length < 32 || !origin) return null
+
+  // Loopback only: the credential must never cross a network.
+  let target: URL
+  try {
+    target = new URL(url)
+  } catch {
+    return null
+  }
+  if (
+    target.protocol !== 'http:' ||
+    !['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname)
+  ) {
+    console.error('[webmail-sso] WEBMAIL_SSO_INTERNAL_URL must be a loopback http URL')
+    return null
+  }
+
+  // Canonical form, signed byte for byte as sent. Non-ASCII addresses are
+  // not handed to the inbox (the bridge would refuse them).
+  const email = opts.address.trim().toLowerCase()
+  if (/[^\x20-\x7e]/.test(email)) {
+    console.error('[webmail-sso] inbox hand-off skipped: non-ASCII address')
+    return null
+  }
+  const ts = Math.floor(Date.now() / 1000)
+  const nonce = crypto.randomBytes(24).toString('base64url')
+  const sig = crypto
+    .createHmac('sha256', secret)
+    .update(`apsamo-webmail-sso-v1\n${ts}\n${nonce}\n${email}\n${opts.password}`)
+    .digest('hex')
+
+  try {
+    const res = await fetch(target, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Apsamo-Panel': '1' },
+      body: JSON.stringify({ email, password: opts.password, ts, nonce, sig }),
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(15000),
+    })
+    if (!res.ok) {
+      console.error('[webmail-sso] inbox bridge answered', res.status)
+      return null
+    }
+    const data = (await res.json()) as {
+      hash?: unknown
+      ts?: unknown
+      go_token?: unknown
+    }
+    if (
+      typeof data.hash !== 'string' ||
+      !/^[a-f0-9]{40}$/.test(data.hash) ||
+      typeof data.go_token !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(data.go_token) ||
+      typeof data.ts !== 'number' ||
+      !Number.isInteger(data.ts)
+    ) {
+      return null
+    }
+    return {
+      hash: data.hash,
+      ts: data.ts,
+      goToken: data.go_token,
+      action: `${origin}/apsamo-sso.php?go`,
+    }
+  } catch (err) {
+    // Never log the error object itself: it can carry the request body.
+    console.error(
+      '[webmail-sso] inbox bridge unreachable:',
+      err instanceof Error ? err.name : 'unknown'
+    )
+    return null
+  }
+}
+
+/**
+ * Page that posts the hand-off to the inbox host's ?go hop, which redeems it
+ * from the inbox origin (SnappyMail refuses ?Sso opened from another origin).
+ * It must be served with a referrer policy that keeps the Origin header
+ * (strict-origin): with no-referrer browsers send "Origin: null", and the
+ * inbox refuses the hop. The password is not in this page.
+ */
+export function buildInboxSsoPage(opts: {
+  address: string
+  handoff: InboxHandoff
+}): string {
+  const action = escapeHtml(opts.handoff.action)
+  const user = escapeHtml(opts.address)
+  const hash = escapeHtml(opts.handoff.hash)
+  const ts = escapeHtml(String(opts.handoff.ts))
+  const token = escapeHtml(opts.handoff.goToken)
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="strict-origin">
+<title>Opening Apsamo Mail…</title>
+<style>
+  body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;display:flex;
+       align-items:center;justify-content:center;height:100vh;margin:0;
+       background:#0B1020;color:#e8e8f0}
+  .box{text-align:center;padding:0 16px}
+  .spin{width:34px;height:34px;margin:0 auto 14px;border:3px solid #3a3760;
+        border-top-color:#8888ff;border-radius:50%;animation:r .8s linear infinite}
+  @keyframes r{to{transform:rotate(360deg)}}
+  @media (prefers-reduced-motion:reduce){.spin{animation:none}}
+  .sub{opacity:.65;font-size:13px;margin-top:6px}
+  button{margin-top:16px;min-height:44px;padding:0 18px;border-radius:12px;border:0;
+         background:#5B57D6;color:#fff;font-size:14px;cursor:pointer}
+</style>
+</head>
+<body>
+  <div class="box" role="status">
+    <div class="spin" aria-hidden="true"></div>
+    <div>Opening your inbox…</div>
+    <div class="sub">${user}</div>
+    <form id="f" method="POST" action="${action}">
+      <input type="hidden" name="mode" value="panel">
+      <input type="hidden" name="hash" value="${hash}">
+      <input type="hidden" name="ts" value="${ts}">
+      <input type="hidden" name="go_token" value="${token}">
+      <noscript><button type="submit">Continue to your inbox</button></noscript>
     </form>
   </div>
 <script>document.getElementById('f').submit();</script>

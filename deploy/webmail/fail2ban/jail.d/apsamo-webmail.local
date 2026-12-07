@@ -1,0 +1,18 @@
+# Apsamo Mail inbox: ban an address on ports 80/443 after repeated failed
+# webmail sign-ins. Installed by deploy/webmail/install.sh when fail2ban is
+# present. Mailcow's own fail2ban cannot do this job: it only sees the
+# webmail container's address, which is whitelisted there (README,
+# "Rate limiting"), so this jail is what stops password guessing via webmail.
+# With the apsamo-sso-only plugin a password alone never reaches IMAP through
+# the inbox, so lines here mean a hand-off whose credential failed at IMAP.
+
+[apsamo-webmail]
+enabled     = true
+filter      = apsamo-webmail
+logpath     = /opt/apsamo-webmail/data/_data_/_default_/logs/auth.log
+backend     = auto
+logtimezone = UTC
+port        = http,https
+maxretry    = 8
+findtime    = 10m
+bantime     = 1h

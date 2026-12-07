@@ -1,0 +1,136 @@
+# ════════════════════════════════════════════════════════════════════════════
+# Apsamo Mail inbox: SnappyMail in front of Mailcow
+# ════════════════════════════════════════════════════════════════════════════
+#
+# Installed to /opt/apsamo-webmail by deploy/webmail/install.sh, which also
+# writes the .env file next to this one (non-secret values only). Do not run
+# this from the repository checkout.
+#
+#   Web UI   127.0.0.1:${WEBMAIL_PORT} only. Caddy publishes it on its own
+#            origin, https://${INBOX_HOST}/, and the bridge's sign-in mode at
+#            https://${MAIL_HOST}/apsamo-inbox-sso (deploy/webmail/README.md).
+#   IMAP     ${MAIL_HOST}:993 (TLS), SMTP ${MAIL_HOST}:465 (TLS), Sieve
+#            ${MAIL_HOST}:4190 (STARTTLS). Inside this container MAIL_HOST
+#            resolves to the Docker host (host-gateway), where Mailcow
+#            publishes those ports. The certificate is the real
+#            Let's Encrypt one (sync-mail-cert.sh), so it is fully verified,
+#            host name included.
+#
+# Why not join Mailcow's own network: that network can reach Mailcow's
+# internal services (Redis, MySQL, Doveadm, Rspamd, Postfix's trusted
+# relay ports), and Postfix treats it as a trusted network. A webmail bug
+# should not become access to those. On its own network the webmail is just
+# another authenticated IMAP/SMTP client.
+#
+# Image: the official SnappyMail image, pinned to v3.2.0 by its multi-arch
+# index digest, so a re-pushed tag cannot change what runs.
+
+name: apsamo-webmail
+
+services:
+  snappymail:
+    image: djmaze/snappymail:v3.2.0@sha256:91ef8a9227410598a0dd0ec61c3df25de337d95238f0afaaadd7733b0effcc97
+    container_name: apsamo-webmail
+    restart: unless-stopped
+
+    # The image's entrypoint fills in the php-fpm and nginx limits. php-fpm
+    # ships with pm.max_children = 30, which can exceed this container's
+    # memory limit under load; 6 workers are plenty for a small user base.
+    # The sed runs on every start, so it survives image updates.
+    command:
+      - /bin/sh
+      - -c
+      - >-
+        sed -i 's/^pm.max_children = .*/pm.max_children = ${PHP_MAX_CHILDREN:-6}/'
+        /usr/local/etc/php-fpm.d/php-fpm.conf && exec /entrypoint.sh
+
+    environment:
+      UPLOAD_MAX_SIZE: ${UPLOAD_MAX_SIZE:-25M}
+      MEMORY_LIMIT: ${PHP_MEMORY_LIMIT:-128M}
+      SECURE_COOKIES: "true"
+      TZ: ${TZ:-UTC}
+
+    ports:
+      # Loopback only. Caddy is the only public entry point.
+      - "127.0.0.1:${WEBMAIL_PORT:-8095}:8888"
+
+    extra_hosts:
+      # Mailcow's IMAP/SMTP/Sieve are published on the host. Pointing the
+      # public mail host name at the host keeps TLS name verification intact.
+      # The bridge's Mailcow session check (README, "2FA gate") also goes to
+      # https://${MAIL_HOST}/ this way, i.e. through the host's Caddy: the
+      # container cannot use Mailcow's 127.0.0.1:8443, which is the host's
+      # loopback, not the container's. firewall.sh limits egress to these.
+      - "${MAIL_HOST:?MAIL_HOST must be set in .env}:host-gateway"
+
+    volumes:
+      # Settings, domain config, user settings, contacts, cache, logs.
+      - ./data:/var/lib/snappymail
+      # Apsamo theme (logo, colours). Read-only.
+      - ./branding/theme:/snappymail/themes/Apsamo:ro
+      # SSO bridge (see README "Single sign-on"). Read-only.
+      - ./sso/apsamo-sso.php:/snappymail/apsamo-sso.php:ro
+      # PHP hardening (session cookie name/path, no version header).
+      - ./php/zz-apsamo.ini:/usr/local/etc/php/conf.d/zz-apsamo.ini:ro
+      # The apsamo-sso-only plugin is NOT mounted here: the entrypoint runs
+      # chown -R on /var/lib/snappymail and would fail on a read-only mount
+      # inside it. install.sh copies it into data/_data_/_default_/plugins/.
+      # Bridge settings + shared secret with the panel. Generated on the
+      # server by install.sh (root:82, 0640). Never in the repository.
+      - /etc/apsamo-webmail/sso.json:/run/apsamo/sso.json:ro
+
+    networks:
+      - webmail
+
+    # Temporary files (PHP uploads and sessions, nginx buffers, the
+    # entrypoint's scratch output) live in memory and vanish on restart.
+    # Counted against mem_limit. The root file system itself stays writable
+    # because the image's entrypoint edits its own config files on every
+    # start; docker-compose.readonly.yml (install.sh --read-only) is the
+    # opt-in read-only variant (README, "Container hardening").
+    tmpfs:
+      - /tmp:size=96m,mode=1777
+
+    # Memory: the server has ~1.4 GB free. SnappyMail idles well under
+    # 100 MB; the cap stops a runaway request from hurting Mailcow.
+    mem_limit: ${MEM_LIMIT:-320m}
+    memswap_limit: ${MEM_LIMIT:-320m}
+    cpus: ${CPU_LIMIT:-1.0}
+    pids_limit: 200
+
+    # The entrypoint runs as root (chown of the data folder, su to www-data,
+    # supervisord starting nginx and php-fpm); nothing else needs root powers.
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETUID
+      - SETGID
+      - KILL
+    security_opt:
+      - no-new-privileges:true
+
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -T 3 -O /dev/null 'http://127.0.0.1:8888/apsamo-sso.php?status' || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  webmail:
+    name: apsamo-webmail
+    driver: bridge
+    ipam:
+      config:
+        # Fixed, small subnet so Mailcow's fail2ban whitelist entry stays
+        # valid across re-creations (README, "Rate limiting").
+        - subnet: ${WEBMAIL_SUBNET:-172.31.253.0/29}
