@@ -160,17 +160,27 @@ io.on('connection', (socket: Socket) => {
     `[realtime] Client connected: ${socket.id} (total: ${io.sockets.sockets.size})`
   )
 
-  socket.on('join-room', async (room: unknown) => {
-    if (typeof room !== 'string' || room.length > 100) return
+  // A client may pass an acknowledgement callback (`emit('join-room', room, ack)`)
+  // to learn when the join has actually been decided: { ok, status }. Without
+  // it a client cannot tell when it starts receiving the room's events, since
+  // the join waits on a round trip to the panel. The callback is optional.
+  socket.on('join-room', async (room: unknown, ack?: unknown) => {
+    const reply = typeof ack === 'function' ? (ack as (r: { ok: boolean; status: number }) => void) : null
+    if (typeof room !== 'string' || room.length > 100) {
+      reply?.({ ok: false, status: 400 })
+      return
+    }
     const token = tokenOf(socket)
     const verdict = token ? await authorizeRoom(token, room) : { ok: false, status: 401 }
     if (!verdict.ok) {
       socket.emit('room-denied', { room, status: verdict.status })
+      reply?.({ ok: false, status: verdict.status })
       console.warn(`[realtime] ${socket.id} denied room ${room} (${verdict.status})`)
       if (verdict.status === 401) socket.disconnect(true)
       return
     }
     socket.join(room)
+    reply?.({ ok: true, status: 200 })
     console.log(`[realtime] ${socket.id} joined room: ${room}`)
   })
 
@@ -191,8 +201,23 @@ io.on('connection', (socket: Socket) => {
 })
 
 // ── Start servers ─────────────────────────────────────────────────────
-const SOCKET_PORT = 3003
-const INTERNAL_PORT = 3004
+// Overridable so more than one instance can run on a host (tests use 0 = any
+// free port; the bound port is printed below). Production keeps 3003/3004.
+function portFromEnv(name: string, fallback: number): number {
+  const raw = process.env[name]
+  if (raw === undefined || raw === '') return fallback
+  const n = Number(raw)
+  if (!Number.isInteger(n) || n < 0 || n > 65535) {
+    throw new Error(`[realtime] ${name} must be a port number 0-65535, got "${raw}"`)
+  }
+  return n
+}
+const SOCKET_PORT = portFromEnv('REALTIME_PORT', 3003)
+const INTERNAL_PORT = portFromEnv('REALTIME_INTERNAL_PORT', 3004)
+const boundPort = (server: { address(): unknown }, fallback: number) => {
+  const a = server.address()
+  return a && typeof a === 'object' && 'port' in a ? (a as { port: number }).port : fallback
+}
 // Bind to loopback by default: Caddy proxies the browser to :3003 and the
 // Next.js app POSTs to :3004 — both from this same host. The internal broadcast
 // API is unauthenticated, so it must never listen on a public interface.
@@ -200,14 +225,16 @@ const INTERNAL_PORT = 3004
 const HOST = process.env.REALTIME_HOST || '127.0.0.1'
 
 httpServer.listen(SOCKET_PORT, HOST, () => {
-  console.log(`[realtime] Socket.IO server running on ${HOST}:${SOCKET_PORT}`)
-  console.log(`[realtime] Health check: GET http://${HOST}:${SOCKET_PORT}/health`)
+  const port = boundPort(httpServer, SOCKET_PORT)
+  console.log(`[realtime] Socket.IO server running on ${HOST}:${port}`)
+  console.log(`[realtime] Health check: GET http://${HOST}:${port}/health`)
 })
 
 internalServer.listen(INTERNAL_PORT, HOST, () => {
-  console.log(`[realtime] Internal broadcast API on ${HOST}:${INTERNAL_PORT}`)
+  const port = boundPort(internalServer, INTERNAL_PORT)
+  console.log(`[realtime] Internal broadcast API on ${HOST}:${port}`)
   console.log(
-    `[realtime] Broadcast endpoint: POST http://${HOST}:${INTERNAL_PORT}/api/broadcast`
+    `[realtime] Broadcast endpoint: POST http://${HOST}:${port}/api/broadcast`
   )
 })
 

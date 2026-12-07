@@ -10,10 +10,22 @@ import { z } from 'zod'
 import { logAudit } from '@/lib/audit'
 import { resolveMailTenant, mailErrorResponse } from '@/lib/mailcow-tenant'
 import { setCatchAll } from '@/lib/mailcow-manage'
+import { mailDestinationSchema } from '@/lib/email-alias-schema'
+import { limitEmailMutation } from '@/lib/email-rate-limit'
 
 const schema = z.object({
-  domain: z.string().min(3).max(253),
-  destination: z.string().max(255).nullable().optional(),
+  // Must be one of the tenant's domains — setCatchAll checks that.
+  domain: z
+    .string()
+    .trim()
+    .min(3)
+    .max(253)
+    .regex(/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i, 'Enter a domain like example.com'),
+  // Empty / null turns the catch-all off; anything else must be one address.
+  destination: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? null : v),
+    mailDestinationSchema.nullable().optional()
+  ),
 })
 
 export async function POST(
@@ -24,7 +36,11 @@ export async function POST(
   try {
     const { domains, auth } = await resolveMailTenant(request, id)
     const body = schema.parse(await request.json())
-    const dest = body.destination?.trim() ? body.destination.trim() : null
+    const dest = body.destination ? body.destination.toLowerCase() : null
+    if (dest) {
+      const limited = limitEmailMutation('mailRouting', auth.userId)
+      if (limited) return limited
+    }
     const result = await setCatchAll(body.domain, dest, domains)
     await logAudit({
       userId: auth.userId,

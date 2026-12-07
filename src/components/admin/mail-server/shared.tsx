@@ -44,7 +44,8 @@ export const LOG_KINDS = [
 ] as const
 
 export interface Overview {
-  health: MailHealth
+  /** null when the health lookup failed but other counts loaded. */
+  health: MailHealth | null
   queued: number | null
   deferred: number | null
   quarantined: number | null

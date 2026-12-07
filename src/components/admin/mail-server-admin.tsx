@@ -44,7 +44,7 @@ export default function EmailCenter() {
     setVisited((v) => (v.has(next) ? v : new Set(v).add(next)))
   }
 
-  const version = overview.data?.health.version
+  const version = overview.data?.health?.version
 
   const panel = (value: MailTab, node: ReactNode) => (
     <TabsContent value={value} forceMount className="mt-2 data-[state=inactive]:hidden">

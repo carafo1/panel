@@ -10,6 +10,11 @@
  * its own route). Mailcow models them all as an alias, so this does too rather
  * than inventing a distinction the mail server does not have.
  *
+ * POST refuses (409 ALIAS_SHADOWS_MAILBOX) an alias whose address is an
+ * existing mailbox unless the mailbox is one of its destinations: Mailcow would
+ * otherwise silently stop delivering to the mailbox. POST and re-pointing
+ * PATCH share the per-user routing rate limit (lib/email-rate-limit).
+ *
  * Scoping is `resolveEmailService` → `domains: [service.domain]`, and every
  * mailcow-manage alias call re-checks ownership against that list before
  * touching anything, so an id from the client cannot reach another tenant.
@@ -27,10 +32,21 @@ import {
   updateAlias,
   deleteAlias,
 } from '@/lib/mailcow-manage'
+import { listMailboxes, friendlyMailcowError } from '@/lib/mailcow'
+import {
+  MAIL_ADDRESS_RE,
+  MAX_MAIL_ADDRESS_LENGTH,
+  aliasShadowsMailbox,
+} from '@/lib/email-mailbox-policy'
+import { limitEmailMutation } from '@/lib/email-rate-limit'
 
-// No commas: destinations are joined with ',' for Mailcow's `goto`, so a comma
-// inside one entry would smuggle in an extra destination.
-const emailRe = /^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/
+// No commas or whitespace (MAIL_ADDRESS_RE): destinations are joined with ','
+// for Mailcow's `goto`, so either inside one entry would smuggle in another.
+const destination = z
+  .string()
+  .trim()
+  .max(MAX_MAIL_ADDRESS_LENGTH)
+  .regex(MAIL_ADDRESS_RE, 'Each destination must be an email address')
 
 const createSchema = z.object({
   localPart: z
@@ -39,7 +55,7 @@ const createSchema = z.object({
     .max(64)
     .regex(/^[a-z0-9._+-]+$/i, 'Use letters, digits, dots, dashes or underscores'),
   destinations: z
-    .array(z.string().regex(emailRe, 'Each destination must be an email address'))
+    .array(destination)
     .min(1, 'Add at least one destination')
     .max(100),
   active: z.boolean().optional(),
@@ -47,11 +63,7 @@ const createSchema = z.object({
 
 const patchSchema = z.object({
   id: z.number().int().positive(),
-  destinations: z
-    .array(z.string().regex(emailRe, 'Each destination must be an email address'))
-    .min(1)
-    .max(100)
-    .optional(),
+  destinations: z.array(destination).min(1).max(100).optional(),
   active: z.boolean().optional(),
 })
 
@@ -90,6 +102,33 @@ export async function POST(
 
     const body = createSchema.parse(await request.json())
     const address = `${body.localPart.toLowerCase()}@${service.domain}`
+
+    const limited = limitEmailMutation('mailRouting', auth.userId)
+    if (limited) return limited
+
+    // An alias with a mailbox's own address REPLACES delivery to that mailbox.
+    // From this form that is almost always an accident, so refuse it unless
+    // the mailbox stays one of the destinations; deliberate forwarding has its
+    // own place (the mailbox's Forwarding tab) that explains the trade-off.
+    const listed = await listMailboxes(service.domain)
+    if (!listed.success) {
+      return NextResponse.json(
+        { error: friendlyMailcowError(listed.error) },
+        { status: 502 }
+      )
+    }
+    const mailboxAddresses = (listed.mailboxes || []).map((b) => b.address)
+    if (aliasShadowsMailbox(address, body.destinations, mailboxAddresses)) {
+      return NextResponse.json(
+        {
+          error: `${address} is a mailbox. An alias with the same address would stop mail reaching it. To send its mail somewhere else, open the mailbox's settings and use the Forwarding tab — or add ${address} itself as one of the destinations.`,
+          code: 'ALIAS_SHADOWS_MAILBOX',
+          mailbox: address,
+        },
+        { status: 409 }
+      )
+    }
+
     const result = await createAlias(
       address,
       body.destinations,
@@ -143,6 +182,13 @@ export async function PATCH(
       )
     }
     const body = patchSchema.parse(await request.json())
+
+    // Re-pointing an alias changes where mail goes, so it shares the routing
+    // budget. Only disabling it is free: that can only stop forwarding.
+    if (body.destinations !== undefined || body.active === true) {
+      const limited = limitEmailMutation('mailRouting', auth.userId)
+      if (limited) return limited
+    }
 
     const result = await updateAlias(
       body.id,

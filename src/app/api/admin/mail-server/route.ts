@@ -47,12 +47,17 @@ export async function GET(request: Request) {
   try {
     switch (view) {
       case 'overview': {
+        // Each part fails on its own, so one broken lookup does not hide the
+        // others. Only when every part fails is the mail server unreachable.
         const [health, queue, quarantine, security] = await Promise.all([
-          getMailHealth(),
+          getMailHealth().catch(() => null),
           getQueue().catch(() => null),
           getAllQuarantine().catch(() => null),
           getSecurityOverview().catch(() => null),
         ])
+        if (!health && !queue && !quarantine && !security) {
+          throw new Error('every mail-server lookup failed')
+        }
         return NextResponse.json({
           health,
           queued: queue?.length ?? null,

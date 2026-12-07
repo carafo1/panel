@@ -3,6 +3,7 @@
  *   GET — where this mailbox forwards to, if anywhere
  *   PUT — set it { targets: string[], keepCopy: boolean, active?: boolean }
  *         or turn it off { targets: [] }
+ *         (setting targets shares the 30 per 10 min per-user routing budget)
  *
  * Mailcow forwards a mailbox through an alias with the mailbox's own address.
  * Its destinations REPLACE normal delivery, so "keep a copy" is expressed by
@@ -31,13 +32,20 @@ import {
   forwardingGoto,
   parseForwarding,
   MAX_FORWARD_TARGETS,
+  MAIL_ADDRESS_RE,
+  MAX_MAIL_ADDRESS_LENGTH,
 } from '@/lib/email-mailbox-policy'
-
-const emailRe = /^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/
+import { limitEmailMutation } from '@/lib/email-rate-limit'
 
 const saveSchema = z.object({
   targets: z
-    .array(z.string().trim().max(254).regex(emailRe, 'Each target must be an email address'))
+    .array(
+      z
+        .string()
+        .trim()
+        .max(MAX_MAIL_ADDRESS_LENGTH)
+        .regex(MAIL_ADDRESS_RE, 'Each target must be an email address')
+    )
     .max(MAX_FORWARD_TARGETS, `Forward to at most ${MAX_FORWARD_TARGETS} addresses`),
   keepCopy: z.boolean().default(true),
   active: z.boolean().default(true),
@@ -104,6 +112,12 @@ export async function PUT(
     const goto = forwardingGoto(address, body.targets, body.keepCopy)
     // Only the mailbox itself left (no real target) means "no forwarding".
     const targets = goto.filter((g) => g !== address)
+    // Pointing mail somewhere spends the shared routing budget; turning
+    // forwarding off is always allowed, so a limited customer can still stop it.
+    if (targets.length > 0) {
+      const limited = limitEmailMutation('mailRouting', auth.userId)
+      if (limited) return limited
+    }
     const existing = await currentAlias(address, domains)
 
     let result: { success: boolean; error?: string }
