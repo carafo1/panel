@@ -89,6 +89,25 @@ export function composeProjectFlag(deployPath: string | null | undefined): strin
 }
 
 /**
+ * Shell run in the project directory just before `docker compose up`:
+ * removes a container that holds one of this compose file's
+ * `container_name`s but is NOT one of its services. Imported WordPress sites
+ * ran as service "web" while the deployer generates "wordpress"; compose then
+ * refused with "container name already in use" and every redeploy failed.
+ * Only exact, valid Docker names are touched, and containers that already
+ * belong to a service of this file are left for compose to recreate.
+ * `projectFlag` is composeProjectFlag(deployPath).
+ */
+export function staleServiceContainerCleanup(projectFlag: string): string {
+  return (
+    `for n in $(docker compose ${projectFlag}config 2>/dev/null | sed -n "s/^ *container_name: *//p" | tr -d "\\"'" | grep -E '^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$'); do ` +
+    `svc=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "$n" 2>/dev/null) || continue; ` +
+    `docker compose ${projectFlag}config --services 2>/dev/null | grep -qxF "$svc" || docker rm -f "$n" >/dev/null; ` +
+    `done; true`
+  )
+}
+
+/**
  * A `docker ps --filter name=` value that matches exactly one container name.
  *
  * Docker's name filter is an unanchored regular expression, and it is matched
