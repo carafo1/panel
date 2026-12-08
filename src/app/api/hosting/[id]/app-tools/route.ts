@@ -45,9 +45,15 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const body = (await request.json().catch(() => null)) as { tool?: unknown } | null
     const toolId = typeof body?.tool === 'string' ? body.tool : ''
 
+    // Access to the project is checked BEFORE the tool lookup: someone else's
+    // project id must answer 404 like everywhere else, not reveal through
+    // "Unknown tool" vs a permission error that the project exists.
+    const viewAccess = await requireProjectAccess(decoded, id, 'view')
+    if (!viewAccess.ok) return viewAccess.response
+
     const permission = toolId ? await appToolPermission(id, toolId) : null
     if (!permission) return NextResponse.json({ error: 'Unknown tool' }, { status: 400 })
-    const access = await requireProjectAccess(decoded, id, permission)
+    const access = permission === 'view' ? viewAccess : await requireProjectAccess(decoded, id, permission)
     if (!access.ok) return access.response
 
     const result = await runAppTool(id, toolId)

@@ -344,7 +344,8 @@ export function SiteOverview({
         </h3>
         <dl className="grid grid-cols-1 gap-x-8 gap-y-2 rounded-xl border bg-card p-4 text-sm sm:grid-cols-2 sm:p-5">
           <DetailRow label="Address">{primaryDomain ?? NO_DOMAIN_LABEL}</DetailRow>
-          <DetailRow label="Server">{project.server ? `${project.server.name} · ${project.server.region}` : 'Not assigned yet'}</DetailRow>
+          {/* Internal server names ("Localhost (this server)") mean nothing to a customer: show where the site is hosted. */}
+          <DetailRow label="Hosted in">{project.server ? regionLabel(project.server.region) : 'Not assigned yet'}</DetailRow>
           <DetailRow label="Created">{formatDate(project.createdAt)}</DetailRow>
           <DetailRow label="Auto-deploy">
             {project.autoDeploy ? 'On' : 'Off'}{' '}
@@ -367,4 +368,17 @@ function DetailRow({ label, children }: { label: string; children: ReactNode }) 
       <dd className="min-w-0 truncate">{children}</dd>
     </div>
   )
+}
+
+/** Customer wording for a server region code such as "eu-central". */
+function regionLabel(region: string | null | undefined): string {
+  const r = (region || '').toLowerCase()
+  const known: Record<string, string> = {
+    'eu-central': 'Europe (Central)',
+    'eu-west': 'Europe (West)',
+    'us-east': 'United States (East)',
+    'us-west': 'United States (West)',
+    'af-east': 'Africa (East)',
+  }
+  return known[r] || (region ? region : 'Our data centre')
 }

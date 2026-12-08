@@ -128,9 +128,12 @@ export function HomePage({ onGetStarted }: HomePageProps) {
               </div>
 
               <div className="mt-10 flex flex-wrap items-center justify-center lg:justify-start gap-x-8 gap-y-3 text-sm text-zinc-400 animate-fade-in-up" style={{ animationDelay: '0.6s' }}>
-                <span className="inline-flex items-center gap-2"><Check className="size-4 text-indigo-400" /> {getContent('home.hero.check1')}</span>
-                <span className="inline-flex items-center gap-2"><Check className="size-4 text-indigo-400" /> {getContent('home.hero.check2')}</span>
-                <span className="inline-flex items-center gap-2"><Check className="size-4 text-indigo-400" /> {getContent('home.hero.check3')}</span>
+                {(['home.hero.check1', 'home.hero.check2', 'home.hero.check3'] as const)
+                  .map((key) => getContent(key).trim())
+                  .filter(Boolean)
+                  .map((text) => (
+                    <span key={text} className="inline-flex items-center gap-2"><Check className="size-4 text-indigo-400" /> {text}</span>
+                  ))}
               </div>
             </div>
 
@@ -153,6 +156,7 @@ export function HomePage({ onGetStarted }: HomePageProps) {
       </section>
 
       {/* TECH STACK MARQUEE */}
+      {techStack.length > 0 && (
       <section className="border-b bg-background py-10">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 mb-6 text-center">
           <p className="text-xs uppercase tracking-[0.2em] text-muted-foreground font-medium">{getContent('home.techStack.label')}</p>
@@ -165,6 +169,7 @@ export function HomePage({ onGetStarted }: HomePageProps) {
           </div>
         </div>
       </section>
+      )}
 
       {/* STATS */}
       {stats.length > 0 && (

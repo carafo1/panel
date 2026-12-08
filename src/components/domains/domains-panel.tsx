@@ -407,6 +407,12 @@ interface Domain {
   nameservers?: string[] | string | null
   dnsRecords?: DnsRecord[]
   projectId?: string | null
+  /** External domains: how to finish connecting (GET /api/domains/:id). */
+  setup?: {
+    nameservers: string[]
+    aRecord: { type: 'A'; name: '@'; value: string } | null
+    txt: { type: 'TXT'; host: string; name: string; value: string }
+  } | null
 }
 
 /**
@@ -498,9 +504,12 @@ const statusLabel = domainStatusLabel
  * stored status string.
  */
 function connectionLabel(d: Domain): string {
+  // Same rules as the API's externalDomainStatus, so the header badge and
+  // this line never contradict each other.
+  if (d.status === 'pending_verification') return 'Ownership not verified yet'
   const c = d.connection
-  if (!c) return 'Not attached to a site'
-  if (c.verified && c.zoneCreated) return 'Live'
+  if (!c) return 'Not attached to a website'
+  if (c.verified && (c.zoneCreated || c.sslStatus === 'issued')) return 'Live'
   if (c.verified) return 'Verified, finishing setup'
   return 'Awaiting DNS change'
 }
@@ -1324,11 +1333,13 @@ function ConnectDomainDialog({
     setError(null)
     setSaving(true)
     try {
-      const data = await apiFetch<{ domain: { id: string; name: string }; created: boolean }>('/domains', {
+      const data = await apiFetch<{ domain: { id: string; name: string }; created: boolean; verified: boolean }>('/domains', {
         method: 'POST',
         body: JSON.stringify({ domain: name }),
       })
-      toast.success(data.created ? `${data.domain.name} added to My Domains` : `${data.domain.name} is already in My Domains`)
+      if (!data.created) toast.success(`${data.domain.name} is already in My Domains`)
+      else if (data.verified) toast.success(`${data.domain.name} added and verified`)
+      else toast.success(`${data.domain.name} added`, { description: 'Follow the next steps to prove you own it and point it here.' })
       onConnected(data.domain.id)
     } catch (err) {
       setError(serverMessage(err, 'The domain could not be added. Try again.'))
@@ -1346,8 +1357,9 @@ function ConnectDomainDialog({
             Connect a domain you own
           </DialogTitle>
           <DialogDescription>
-            For a domain registered with another provider. It stays registered there; you
-            manage its DNS here and can use it for websites and email. Nothing is charged.
+            For a domain registered with another provider. It stays registered there. After adding
+            it you prove you own it (a TXT record, or pointing its nameservers here), then you can
+            use it for websites and email. Nothing is charged.
           </DialogDescription>
         </DialogHeader>
         <form
@@ -1851,53 +1863,224 @@ function ModeBadge({ mode }: { mode?: 'managed' | 'external' }) {
   return null
 }
 
+function CopyValue({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="min-w-0">
+      <div className="text-[11px] uppercase tracking-wide text-muted-foreground">{label}</div>
+      <div className="flex items-center gap-1.5">
+        <code className="min-w-0 flex-1 break-all rounded bg-muted px-2 py-1 text-xs">{value}</code>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="h-7 w-7 shrink-0 p-0"
+          onClick={() => {
+            void navigator.clipboard?.writeText(value)
+            toast.success(`${label} copied`)
+          }}
+          aria-label={`Copy ${label.toLowerCase()}`}
+        >
+          <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 /**
- * Shown on an external domain's detail view, in place of the registrar tabs.
- * States plainly what we can and cannot do, so nobody goes looking for a
- * renew button that was never going to work.
+ * Shown on an external domain's detail view, in place of the registrar tabs:
+ * what to do next to finish connecting it (prove ownership, point DNS here),
+ * a "Check now" that runs the real checks, what we can and cannot do for a
+ * domain registered elsewhere, and removal.
  */
-function ExternalDomainNotice({ domain }: { domain: Domain }) {
+function ExternalDomainNotice({
+  domain,
+  onUpdated,
+  onRemoved,
+}: {
+  domain: Domain
+  onUpdated: () => void
+  onRemoved: () => void
+}) {
+  const [checking, setChecking] = useState(false)
+  const [checkResult, setCheckResult] = useState<{ ok: boolean; text: string } | null>(null)
+  const [confirmRemove, setConfirmRemove] = useState(false)
+  const [removing, setRemoving] = useState(false)
+  const setup = domain.setup
+  const unverified = domain.status === 'pending_verification'
+  const resultId = useId()
+
+  const checkNow = async () => {
+    setChecking(true)
+    setCheckResult(null)
+    try {
+      const v = await apiFetch<{ verified: boolean; message?: string }>(`/domains/${domain.id}/verify`, { method: 'POST' })
+      if (!v.verified) {
+        setCheckResult({ ok: false, text: v.message || 'Not verified yet. DNS changes can take a few minutes to appear.' })
+        return
+      }
+      let text = unverified ? 'Ownership verified.' : 'Ownership is verified.'
+      if ((domain.dnsRecords?.length ?? 0) > 0) {
+        try {
+          const p = await apiFetch<{ overallPropagation: number }>(`/domains/${domain.id}/propagation`)
+          text += ` Your DNS records are ${p.overallPropagation}% propagated across public resolvers.`
+        } catch {
+          /* propagation is informational */
+        }
+      }
+      setCheckResult({ ok: true, text })
+      if (unverified) {
+        toast.success(`${domain.name} verified`)
+        onUpdated()
+      }
+    } catch (err) {
+      setCheckResult({ ok: false, text: serverMessage(err, 'The check could not run. Try again in a moment.') })
+    } finally {
+      setChecking(false)
+    }
+  }
+
+  const remove = async () => {
+    setRemoving(true)
+    try {
+      await apiFetch(`/domains/${domain.id}`, { method: 'DELETE' })
+      toast.success(`${domain.name} removed from My Domains`)
+      setConfirmRemove(false)
+      onRemoved()
+    } catch (err) {
+      toast.error('The domain was not removed', { description: serverMessage(err) })
+    } finally {
+      setRemoving(false)
+    }
+  }
+
   return (
     <Card className="border-sky-500/30 bg-sky-500/5">
       <CardHeader className="pb-3">
         <CardTitle className="flex items-center gap-2 text-base">
-          <Globe className="h-4 w-4 text-sky-600" />
-          Connected domain
+          <Globe className="h-4 w-4 text-sky-600" aria-hidden="true" />
+          External domain
         </CardTitle>
         <CardDescription>
-          {domain.name} is registered with another provider. It&apos;s connected here
-          for hosting, but its registration is managed where you bought it.
+          {domain.name} is registered with another provider. Its registration (renewal, nameservers at the
+          registrar, transfer lock) stays there; here you prove you own it and point it at this server.
         </CardDescription>
       </CardHeader>
-      <CardContent className="grid gap-4 sm:grid-cols-2 text-sm">
-        <div>
-          <div className="font-medium mb-1.5 flex items-center gap-1.5">
-            <CheckCircle2 className="h-3.5 w-3.5 text-indigo-500" />
-            You can do here
+      <CardContent className="space-y-5 text-sm">
+        {setup && (
+          <section aria-labelledby={`${resultId}-steps`} className="space-y-3 rounded-md border bg-background p-3">
+            <h3 id={`${resultId}-steps`} className="font-medium">
+              {unverified ? 'Next steps to connect this domain' : 'How this domain reaches this server'}
+            </h3>
+            {unverified && (
+              <div className="space-y-2">
+                <p className="text-xs text-muted-foreground">
+                  <span className="font-medium text-foreground">1. Prove you own it.</span> At the DNS provider for
+                  {' '}{domain.name}, add this TXT record. (Pointing the nameservers here, step 2, also proves it.)
+                </p>
+                <div className="grid gap-2 sm:grid-cols-[6rem_minmax(0,12rem)_minmax(0,1fr)]">
+                  <CopyValue label="Type" value={setup.txt.type} />
+                  <CopyValue label="Name" value={setup.txt.name} />
+                  <CopyValue label="Value" value={setup.txt.value} />
+                </div>
+              </div>
+            )}
+            <div className="space-y-2">
+              <p className="text-xs text-muted-foreground">
+                <span className="font-medium text-foreground">{unverified ? '2. ' : ''}Point it here.</span> Recommended:
+                change the nameservers at your registrar to ours, so we host its DNS and you can edit records on the DNS tab.
+              </p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {setup.nameservers.map((ns, i) => (
+                  <CopyValue key={ns} label={`Nameserver ${i + 1}`} value={ns} />
+                ))}
+              </div>
+              {setup.aRecord && (
+                <>
+                  <p className="text-xs text-muted-foreground">
+                    Or keep your current DNS provider and add an A record for the domain itself:
+                  </p>
+                  <div className="grid gap-2 sm:grid-cols-[6rem_6rem_minmax(0,1fr)]">
+                    <CopyValue label="Type" value="A" />
+                    <CopyValue label="Name" value="@" />
+                    <CopyValue label="Points to" value={setup.aRecord.value} />
+                  </div>
+                </>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <Button size="sm" onClick={checkNow} disabled={checking} aria-describedby={checkResult ? `${resultId}-result` : undefined}>
+                {checking ? <Loader2 className="h-4 w-4 animate-spin me-2" aria-hidden="true" /> : <RefreshCw className="h-4 w-4 me-2" aria-hidden="true" />}
+                Check now
+              </Button>
+              <p id={`${resultId}-result`} role="status" aria-live="polite" className={`text-xs ${checkResult ? (checkResult.ok ? 'text-indigo-600' : 'text-amber-700 dark:text-amber-400') : 'text-muted-foreground'}`}>
+                {checkResult ? checkResult.text : unverified ? 'We also check automatically every few minutes.' : ''}
+              </p>
+            </div>
+          </section>
+        )}
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <div className="font-medium mb-1.5 flex items-center gap-1.5">
+              <CheckCircle2 className="h-3.5 w-3.5 text-indigo-500" aria-hidden="true" />
+              You can do here
+            </div>
+            <ul className="list-disc list-inside space-y-0.5 text-muted-foreground text-xs">
+              <li>Point it at a website on this server</li>
+              <li>Manage DNS records (once delegated to our nameservers)</li>
+              <li>Automatic SSL certificates</li>
+            </ul>
           </div>
-          <ul className="list-disc list-inside space-y-0.5 text-muted-foreground text-xs">
-            <li>Point it at a website on this server</li>
-            <li>Manage DNS records (once delegated to our nameservers)</li>
-            <li>Automatic SSL certificates</li>
-          </ul>
-        </div>
-        <div>
-          <div className="font-medium mb-1.5 flex items-center gap-1.5">
-            <ExternalLink className="h-3.5 w-3.5 text-muted-foreground" />
-            Do at your registrar
+          <div>
+            <div className="font-medium mb-1.5 flex items-center gap-1.5">
+              <ExternalLink className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+              Do at your registrar
+            </div>
+            <ul className="list-disc list-inside space-y-0.5 text-muted-foreground text-xs">
+              <li>Renewals and expiry</li>
+              <li>Nameserver changes</li>
+              <li>Transfer lock &amp; WHOIS privacy</li>
+              <li>Auth / EPP codes</li>
+            </ul>
           </div>
-          <ul className="list-disc list-inside space-y-0.5 text-muted-foreground text-xs">
-            <li>Renewals and expiry</li>
-            <li>Nameserver changes</li>
-            <li>Transfer lock &amp; WHOIS privacy</li>
-            <li>Auth / EPP codes</li>
-          </ul>
         </div>
-        <p className="sm:col-span-2 text-xs text-muted-foreground">
-          Want everything in one place? Transfer it in from the Domains page and
-          we&apos;ll manage the registration for you.
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+          <p className="text-xs text-muted-foreground">
+            Want everything in one place? Transfer it in from the Domains page.
+          </p>
+          <Button variant="outline" size="sm" className="text-red-600 hover:text-red-700" onClick={() => setConfirmRemove(true)}>
+            <Trash2 className="h-3.5 w-3.5 me-1.5" aria-hidden="true" /> Remove domain
+          </Button>
+        </div>
       </CardContent>
+
+      <AlertDialog open={confirmRemove} onOpenChange={(o) => !removing && setConfirmRemove(o)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Remove {domain.name}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This removes the domain and the DNS records saved for it from your account. The registration at your
+              provider is not affected. A domain still used by one of your websites or for email cannot be removed
+              until it is detached there.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={removing}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(e) => {
+                e.preventDefault()
+                void remove()
+              }}
+              disabled={removing}
+              className="bg-red-600 hover:bg-red-700"
+            >
+              {removing && <Loader2 className="h-4 w-4 animate-spin me-2" aria-hidden="true" />}
+              Remove domain
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </Card>
   )
 }
@@ -2051,7 +2234,7 @@ function DomainDetail({
         registrar operations we cannot perform on them — the API now refuses
         with a 409, so showing the controls would only produce dead buttons.
       */}
-      {isExternal && <ExternalDomainNotice domain={domain} />}
+      {isExternal && <ExternalDomainNotice domain={domain} onUpdated={load} onRemoved={onBack} />}
 
       <Tabs value={section} onValueChange={(v) => setSection(v as typeof section)}>
         <TabsList className={`grid w-full h-auto ${isExternal ? 'grid-cols-3' : 'grid-cols-3 sm:grid-cols-6'}`}>
@@ -2336,15 +2519,24 @@ function DnsSection({ domain, onUpdated }: { domain: Domain; onUpdated: () => vo
   const save = async () => {
     setSaving(true)
     try {
-      // Save via the DNS endpoint (existing route handles upsert)
-      await apiFetch(`/domains/${domain.id}/dns`, {
+      // The editor sends the complete set: the server publishes the
+      // difference (deletions and edits included) and stores what went live.
+      const res = await apiFetch<{ message: string; published: boolean; target: string }>(`/domains/${domain.id}/dns`, {
         method: 'PUT',
         body: JSON.stringify({ records }),
       })
-      toast.success('DNS records saved', { description: `${records.length} records synced to Apsamo` })
+      if (res.published) {
+        toast.success('DNS records published', {
+          description: `${res.message}. Changes can take a few minutes to reach every resolver.`,
+        })
+      } else {
+        toast.info('No changes to save', { description: 'The records match what is already published.' })
+      }
       onUpdated()
     } catch (err) {
-      toast.error('Failed to save DNS', { description: serverMessage(err) })
+      // Nothing was published or stored; the server says why (and, for a
+      // domain whose DNS is hosted elsewhere, where to add the records).
+      toast.error('DNS was not saved', { description: serverMessage(err), duration: 12000 })
     } finally {
       setSaving(false)
     }
@@ -2359,7 +2551,10 @@ function DnsSection({ domain, onUpdated }: { domain: Domain; onUpdated: () => vo
               <Database className="h-5 w-5 text-indigo-500" />
               DNS Records
             </CardTitle>
-            <CardDescription>A, AAAA, CNAME, MX, TXT, SRV, CAA, NS</CardDescription>
+            <CardDescription>
+              A, AAAA, CNAME, MX, TXT, SRV (value: weight port target), CAA (0 issue &quot;ca.example&quot;),
+              NS (subdomains only). Names can be @, www, _dmarc, mail._domainkey or blog.dev.
+            </CardDescription>
           </div>
           <Button variant="outline" size="sm" onClick={() => setShowEmailGen(true)}>
             <Mail className="h-4 w-4 me-1" /> Email DNS
@@ -2555,22 +2750,38 @@ function SecuritySection({ domain, onUpdated }: { domain: Domain; onUpdated: () 
   const [busy, setBusy] = useState<string | null>(null)
   const [authCode, setAuthCode] = useState<string | null>(null)
   const [showCode, setShowCode] = useState(false)
+  /** A risky change waiting for the customer's confirmation. */
+  const [pending, setPending] = useState<{ field: 'whoisPrivacy' | 'locked'; value: boolean } | null>(null)
+  const [passwordOpen, setPasswordOpen] = useState(false)
+  const [password, setPassword] = useState('')
+  const [passwordError, setPasswordError] = useState<string | null>(null)
 
-  const toggle = async (field: 'whoisPrivacy' | 'locked' | 'autoRenew', value: boolean) => {
+  const toggle = async (field: 'whoisPrivacy' | 'locked' | 'autoRenew', value: boolean, confirmed = false) => {
+    // Unlocking (first step of a transfer away) and turning privacy off
+    // (publishes contact details) are confirmed first; the API requires it.
+    if (!value && (field === 'locked' || field === 'whoisPrivacy') && !confirmed) {
+      setPending({ field, value })
+      return
+    }
     setBusy(field)
     try {
       const endpoint = field === 'whoisPrivacy' ? 'privacy' : field === 'locked' ? 'lock' : 'auto-renew'
       const bodyKey = field === 'whoisPrivacy' ? 'enabled' : field === 'locked' ? 'locked' : 'enabled'
       await apiFetch(`/domains/${domain.id}/${endpoint}`, {
         method: 'PUT',
-        body: JSON.stringify({ [bodyKey]: value }),
+        body: JSON.stringify({ [bodyKey]: value, ...(confirmed ? { confirm: true } : {}) }),
       })
       const words: Record<typeof field, [string, string]> = {
         whoisPrivacy: ['WHOIS privacy turned on', 'WHOIS privacy turned off'],
         locked: ['Registrar lock turned on', 'Registrar lock turned off'],
         autoRenew: ['Auto-renew turned on', 'Auto-renew turned off'],
       }
-      toast.success(words[field][value ? 0 : 1], { description: domain.name })
+      toast.success(words[field][value ? 0 : 1], {
+        description:
+          field === 'autoRenew' && value
+            ? 'We will invoice the renewal 30 days before expiry and renew once it is paid (wallet credit is used first).'
+            : domain.name,
+      })
       onUpdated()
     } catch (err) {
       toast.error('That change was not saved', { description: serverMessage(err) })
@@ -2580,13 +2791,23 @@ function SecuritySection({ domain, onUpdated }: { domain: Domain; onUpdated: () 
   }
 
   const getAuthCode = async () => {
+    if (!password) {
+      setPasswordError('Enter your password.')
+      return
+    }
     setBusy('authCode')
+    setPasswordError(null)
     try {
-      const data = await apiFetch(`/domains/${domain.id}/auth-code`)
+      const data = await apiFetch(`/domains/${domain.id}/auth-code`, {
+        method: 'POST',
+        body: JSON.stringify({ password }),
+      })
       setAuthCode(data.data?.authCode || null)
       setShowCode(true)
+      setPasswordOpen(false)
+      setPassword('')
     } catch (err) {
-      toast.error('Failed to get auth code', { description: (err as Error).message })
+      setPasswordError(serverMessage(err, 'The auth code could not be retrieved.'))
     } finally {
       setBusy(null)
     }
@@ -2622,7 +2843,7 @@ function SecuritySection({ domain, onUpdated }: { domain: Domain; onUpdated: () 
           <SecurityToggle
             icon={RefreshCw}
             title="Auto-Renew"
-            description="Automatically renew before expiration to prevent loss"
+            description="We invoice the renewal 30 days before expiry and renew once it is paid"
             checked={domain.autoRenew ?? false}
             disabled={busy === 'autoRenew'}
             onToggle={(v) => toggle('autoRenew', v)}
@@ -2640,25 +2861,108 @@ function SecuritySection({ domain, onUpdated }: { domain: Domain; onUpdated: () 
         <CardContent className="space-y-3">
           {authCode && showCode ? (
             <div className="flex items-center gap-2">
-              <Input value={authCode} readOnly className="font-mono" />
-              <Button variant="outline" size="icon" onClick={() => { navigator.clipboard.writeText(authCode); toast.success('Auth code copied') }}>
+              <Input value={authCode} readOnly className="font-mono" aria-label="Auth code" />
+              <Button variant="outline" size="icon" aria-label="Copy auth code" onClick={() => { navigator.clipboard.writeText(authCode); toast.success('Auth code copied') }}>
                 <Copy className="h-4 w-4" />
               </Button>
-              <Button variant="outline" size="icon" onClick={() => setShowCode(false)}>
+              <Button variant="outline" size="icon" aria-label="Hide auth code" onClick={() => setShowCode(false)}>
                 <EyeOff className="h-4 w-4" />
               </Button>
             </div>
           ) : (
-            <Button variant="outline" onClick={getAuthCode} disabled={busy === 'authCode'}>
-              {busy === 'authCode' ? <Loader2 className="h-4 w-4 animate-spin me-2" /> : <KeyRound className="h-4 w-4 me-2" />}
+            <Button
+              variant="outline"
+              onClick={() => {
+                setPasswordError(null)
+                setPasswordOpen(true)
+              }}
+              disabled={busy === 'authCode' || domain.locked === true}
+            >
+              <KeyRound className="h-4 w-4 me-2" />
               Reveal Auth Code
             </Button>
           )}
           <p className="text-xs text-muted-foreground">
-            Keep this code secure. Anyone with it can initiate a transfer of your domain.
+            {domain.locked
+              ? 'Turn the registrar lock off first: a locked domain cannot be transferred.'
+              : 'Keep this code secure. Anyone with it can initiate a transfer of your domain.'}
           </p>
         </CardContent>
       </Card>
+
+      <AlertDialog open={pending !== null} onOpenChange={(o) => !o && setPending(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {pending?.field === 'locked' ? `Unlock ${domain.name}?` : 'Turn WHOIS privacy off?'}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {pending?.field === 'locked'
+                ? 'An unlocked domain can be transferred to another registrar by anyone holding its auth code. Only unlock it when you are about to transfer it.'
+                : 'Your name, address, email and phone number will be published in public WHOIS records, where spammers collect them.'}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                const p = pending
+                setPending(null)
+                if (p) void toggle(p.field, p.value, true)
+              }}
+            >
+              {pending?.field === 'locked' ? 'Unlock domain' : 'Turn privacy off'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <Dialog open={passwordOpen} onOpenChange={(o) => busy !== 'authCode' && setPasswordOpen(o)}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Confirm your password</DialogTitle>
+            <DialogDescription>
+              The auth code lets anyone transfer {domain.name} away, so we ask for your password first.
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="space-y-3"
+            onSubmit={(e) => {
+              e.preventDefault()
+              void getAuthCode()
+            }}
+          >
+            <div className="space-y-2">
+              <Label htmlFor="epp-password">Password</Label>
+              <Input
+                id="epp-password"
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.target.value)
+                  setPasswordError(null)
+                }}
+                aria-invalid={!!passwordError}
+                aria-describedby={passwordError ? 'epp-password-error' : undefined}
+                autoFocus
+              />
+              {passwordError && (
+                <p id="epp-password-error" role="alert" className="text-sm text-destructive">{passwordError}</p>
+              )}
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setPasswordOpen(false)} disabled={busy === 'authCode'}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={busy === 'authCode' || !password}>
+                {busy === 'authCode' && <Loader2 className="h-4 w-4 animate-spin me-2" aria-hidden="true" />}
+                Reveal code
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }
@@ -2700,7 +3004,14 @@ function RenewTransferSection({ domain, onUpdated }: { domain: Domain; onUpdated
   const [years, setYears] = useState(1)
   const [renewing, setRenewing] = useState(false)
   const [renewMethod, setRenewMethod] = useState('')
-  const { methods, quote } = useDomainQuote(domain.name, 'renew', years)
+  const { methods, quote, error: quoteError } = useDomainQuote(domain.name, 'renew', years)
+  // Registrations are capped at 10 years from today.
+  const maxYears = (() => {
+    if (!domain.expiresAt) return 9
+    const remaining = (new Date(domain.expiresAt).getTime() - Date.now()) / (365.25 * 24 * 60 * 60 * 1000)
+    return Math.max(0, Math.floor(10 - Math.max(0, remaining)))
+  })()
+  const yearOptions = [1, 2, 3, 5, 10].filter((y) => y <= maxYears)
 
   useEffect(() => {
     if (!renewMethod && methods.length > 0) setRenewMethod(methods[0].method)
@@ -2761,7 +3072,7 @@ function RenewTransferSection({ domain, onUpdated }: { domain: Domain; onUpdated
             <Select value={String(years)} onValueChange={(v) => setYears(Number(v))}>
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
-                {[1, 2, 3, 5, 10].map((y) => <SelectItem key={y} value={String(y)}>{y} year{y > 1 ? 's' : ''}</SelectItem>)}
+                {yearOptions.map((y) => <SelectItem key={y} value={String(y)}>{y} year{y > 1 ? 's' : ''}</SelectItem>)}
               </SelectContent>
             </Select>
           </div>
@@ -2778,6 +3089,12 @@ function RenewTransferSection({ domain, onUpdated }: { domain: Domain; onUpdated
               </div>
             </div>
           )}
+          {maxYears < 1 ? (
+            <p className="text-xs text-muted-foreground">Already registered for the maximum 10 years.</p>
+          ) : (
+            <p className="text-xs text-muted-foreground">Up to {maxYears} more year{maxYears === 1 ? '' : 's'} (registrations are capped at 10 years).</p>
+          )}
+          {quoteError && <p role="alert" className="text-xs text-destructive">{quoteError}</p>}
           <PaymentMethodPicker
             methods={methods}
             value={renewMethod}
@@ -2786,7 +3103,7 @@ function RenewTransferSection({ domain, onUpdated }: { domain: Domain; onUpdated
           />
           <Button
             onClick={renew}
-            disabled={renewing || methods.length === 0}
+            disabled={renewing || methods.length === 0 || maxYears < 1 || years > maxYears}
             className="w-full"
           >
             {renewing ? <Loader2 className="h-4 w-4 animate-spin me-2" /> : <RefreshCw className="h-4 w-4 me-2" />}

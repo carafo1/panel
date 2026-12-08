@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
+import { cleanName } from '@/lib/password-policy'
+import { logAudit } from '@/lib/audit'
 
 export async function GET(
   request: Request,
@@ -52,10 +54,11 @@ export async function GET(
       return NextResponse.json({ error: 'Team not found' }, { status: 404 })
     }
 
-    // Verify user is a member
+    // Verify user is a member. A team you are not in answers exactly like
+    // one that does not exist (404), so team ids cannot be probed.
     const membership = team.members.find((m) => m.userId === decoded.userId)
     if (!membership) {
-      return NextResponse.json({ error: 'Access denied' }, { status: 403 })
+      return NextResponse.json({ error: 'Team not found' }, { status: 404 })
     }
 
     return NextResponse.json({
@@ -115,9 +118,12 @@ export async function PATCH(
       return NextResponse.json({ error: 'Team not found' }, { status: 404 })
     }
 
-    // Only owner or admin can update
+    // Only owner or admin can update; non-members get 404.
     const membership = team.members.find((m) => m.userId === decoded.userId)
-    if (!membership || (membership.role !== 'owner' && membership.role !== 'admin')) {
+    if (!membership) {
+      return NextResponse.json({ error: 'Team not found' }, { status: 404 })
+    }
+    if (membership.role !== 'owner' && membership.role !== 'admin') {
       return NextResponse.json({ error: 'Only owner or admin can update team' }, { status: 403 })
     }
 
@@ -128,15 +134,22 @@ export async function PATCH(
         { status: 400 }
       )
     }
-    const { name } = body
-
-    if (!name || typeof name !== 'string' || name.trim().length === 0) {
-      return NextResponse.json({ error: 'Team name is required' }, { status: 400 })
+    const checked = cleanName((body as { name?: unknown }).name, 'Team name')
+    if (!checked.ok) {
+      return NextResponse.json({ error: checked.error }, { status: 400 })
     }
 
     const updated = await db.team.update({
       where: { id: teamId },
-      data: { name: name.trim() },
+      data: { name: checked.value },
+    })
+    await logAudit({
+      userId: decoded.userId,
+      action: 'team.rename',
+      resource: 'team',
+      resourceId: teamId,
+      req: request,
+      metadata: { from: team.name, to: updated.name },
     })
 
     return NextResponse.json({
@@ -174,9 +187,10 @@ export async function DELETE(
 
     const team = await db.team.findUnique({
       where: { id: teamId },
+      include: { members: { where: { userId: decoded.userId }, select: { id: true } } },
     })
 
-    if (!team) {
+    if (!team || (team.ownerId !== decoded.userId && team.members.length === 0)) {
       return NextResponse.json({ error: 'Team not found' }, { status: 404 })
     }
 
@@ -186,6 +200,14 @@ export async function DELETE(
     }
 
     await db.team.delete({ where: { id: teamId } })
+    await logAudit({
+      userId: decoded.userId,
+      action: 'team.delete',
+      resource: 'team',
+      resourceId: teamId,
+      req: request,
+      metadata: { name: team.name },
+    })
 
     return NextResponse.json({ success: true })
   } catch (error) {

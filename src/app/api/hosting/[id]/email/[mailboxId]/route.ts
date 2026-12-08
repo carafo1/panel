@@ -4,19 +4,27 @@ import { authenticateRequest } from '@/lib/auth'
 import { logAudit } from '@/lib/audit'
 import { requireProjectAccess } from '@/lib/project-access'
 import { encrypt } from '@/lib/encryption'
-import { deleteMailbox as mailcowDeleteMailbox } from '@/lib/mailcow'
+import { isAdmin } from '@/lib/security'
+import { deleteMailbox as mailcowDeleteMailbox, updateMailbox as mailcowUpdateMailbox } from '@/lib/mailcow'
+import { ownerMailboxPlan, ownerMailboxUsage, mailServerFailure } from '@/lib/vps/website-mailbox'
+import {
+  decideWebsiteMailbox,
+  mailboxState,
+  parseQuotaBytes,
+  quotaBytesToMB,
+} from '@/lib/vps/website-mailbox-policy'
 
 /**
  * Project Email Mailbox Endpoint (single)
  * =========================================
  *
  *   PATCH   /api/hosting/[id]/email/[mailboxId]
- *              body: { password?, quota?, active? }
- *              — update the mailbox password (re-encrypted), quota, or active
- *                flag. Any subset of fields may be supplied.
+ *              body: { password?, quota?, active? }   (quota in bytes)
+ *              — change the password, size, or enabled flag. Applied on the
+ *                mail server first; the row only changes when that worked.
  *
  *   DELETE  /api/hosting/[id]/email/[mailboxId]
- *              — delete the mailbox row and best-effort remove it from Mailcow.
+ *              — remove the mailbox from the mail server, then the row.
  *
  * Access: the caller needs 'data' on the project in the URL (owner, platform
  * admin, team owner/admin). The mailbox is then verified to belong to that
@@ -76,37 +84,44 @@ export async function PATCH(
       return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
     }
 
-    const data: {
-      password?: string
-      quota?: number
-      active?: boolean
-    } = {}
-
-    let plaintextPassword: string | null = null
+    const data: { password?: string; quota?: bigint; active?: boolean } = {}
+    const remote: { password?: string; quotaMB?: number; active?: boolean } = {}
 
     if (typeof body.password === 'string' && body.password.length > 0) {
-      if (body.password.length < 8) {
+      if (body.password.length < 8 || body.password.length > 256) {
         return NextResponse.json(
-          { error: 'Password must be at least 8 characters long.' },
+          { error: 'Password must be between 8 and 256 characters long.' },
           { status: 400 }
         )
       }
       data.password = encrypt(body.password)
-      plaintextPassword = body.password
+      remote.password = body.password
     }
 
-    if (typeof body.quota === 'number') {
-      if (body.quota <= 0 || body.quota > 50 * 1024 * 1024 * 1024) {
-        return NextResponse.json(
-          { error: 'Quota must be between 1 byte and 50 GB.' },
-          { status: 400 }
-        )
+    if (body.quota !== undefined) {
+      const quotaBytes = parseQuotaBytes(body.quota)
+      if (quotaBytes === null) {
+        return NextResponse.json({ error: 'Mailbox size must be at least 1 MB.' }, { status: 400 })
       }
-      data.quota = Math.floor(body.quota)
+      const plan = isAdmin(decoded.role) ? null : await ownerMailboxPlan(access.ownerId)
+      const usage = await ownerMailboxUsage(access.ownerId, mailbox.id)
+      const verdict = decideWebsiteMailbox({
+        plan,
+        existingCount: usage.count,
+        allocatedBytes: usage.allocatedBytes,
+        quotaBytes,
+        resize: true,
+      })
+      if (!verdict.ok) {
+        return NextResponse.json({ error: verdict.error, code: verdict.code }, { status: verdict.status })
+      }
+      data.quota = BigInt(verdict.quotaBytes)
+      remote.quotaMB = quotaBytesToMB(verdict.quotaBytes)
     }
 
     if (typeof body.active === 'boolean') {
       data.active = body.active
+      remote.active = body.active
     }
 
     if (Object.keys(data).length === 0) {
@@ -114,6 +129,29 @@ export async function PATCH(
         { error: 'No updatable fields supplied (password, quota, active).' },
         { status: 400 }
       )
+    }
+
+    // A pending mailbox was never created on the mail server, so there is
+    // nothing there to change: saying "updated" would be untrue.
+    if (!mailbox.mailcowId) {
+      return NextResponse.json(
+        {
+          error: 'This mailbox was never set up on the mail server. Delete it and create it again.',
+          code: 'MAILBOX_PENDING',
+        },
+        { status: 409 }
+      )
+    }
+
+    // Mail server first: the password used to change only in our database,
+    // so the customer was told it had changed while the old one kept working.
+    const applied = await mailcowUpdateMailbox({ address: mailbox.address, ...remote }).catch((err) => ({
+      success: false,
+      error: err instanceof Error ? err.message : String(err),
+    }))
+    if (!applied.success) {
+      console.error(`[email] mail server refused update of ${mailbox.address}:`, applied.error)
+      return mailServerFailure(applied.error)
     }
 
     const updated = await db.emailMailbox.update({
@@ -142,17 +180,16 @@ export async function PATCH(
         domainId: updated.domainId,
         domainName: mailbox.domain.name,
         password: maskPassword(updated.password),
-        // Only present when the caller changed the password. Returned ONCE so
-        // the UI can show the "save these credentials" dialog.
-        plaintextPassword,
-        quota: updated.quota,
+        quota: Number(updated.quota),
         active: updated.active,
+        status: mailboxState(updated),
         isDefault: updated.isDefault,
         mailcowId: updated.mailcowId || null,
         dkimEnabled: updated.dkimEnabled,
         createdAt: updated.createdAt.toISOString(),
         updatedAt: updated.updatedAt.toISOString(),
       },
+      updatedFields: Object.keys(data),
     })
   } catch (error) {
     console.error('Patch email mailbox error:', error)
@@ -179,13 +216,19 @@ export async function DELETE(
       return NextResponse.json({ error: 'Mailbox not found' }, { status: 404 })
     }
 
-    // Best-effort: ask Mailcow to delete the mailbox. Demo mode returns
-    // simulated success. Failures don't block the DB row deletion because the
-    // DB is the source of truth for what the user sees.
-    try {
-      await mailcowDeleteMailbox(mailbox.address)
-    } catch (err) {
-      console.warn('[email] mailcow deleteMailbox failed (continuing):', err)
+    // Remove it from the mail server first, unless it never got there
+    // (pending). "Already gone" (access_denied) counts as removed. Any other
+    // failure keeps the row: deleting it would hide a mailbox that still
+    // receives mail and still accepts its password.
+    if (mailbox.mailcowId) {
+      const removed = await mailcowDeleteMailbox(mailbox.address).catch((err) => ({
+        success: false,
+        error: err instanceof Error ? err.message : String(err),
+      }))
+      if (!removed.success && !/access_denied/i.test(removed.error || '')) {
+        console.error(`[email] mail server refused delete of ${mailbox.address}:`, removed.error)
+        return mailServerFailure(removed.error)
+      }
     }
 
     await db.emailMailbox.delete({ where: { id: mailboxId } })

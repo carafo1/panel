@@ -172,9 +172,17 @@ export default function OverviewPanel() {
         }
 
         // Plan info
-        if (subData.subscription?.plan) {
+        // Only live plans: a pending (unpaid) or rejected order is never shown
+        // as the customer's plan. Several live plans (hosting + email) are
+        // named together.
+        const livePlans: string[] = Array.isArray(subData.subscriptions)
+          ? (subData.subscriptions as Array<{ isCurrent?: boolean; plan?: { name?: string } }>)
+              .filter((s) => s.isCurrent && s.plan?.name)
+              .map((s) => s.plan!.name as string)
+          : []
+        if (subData.subscription?.plan && subData.subscription.isCurrent !== false) {
           setPlanInfo({
-            name: subData.subscription.plan.name,
+            name: [...new Set(livePlans.length ? livePlans : [subData.subscription.plan.name])].join(' + '),
             storage: subData.subscription.plan.storage || '10GB',
             bandwidth: subData.subscription.plan.bandwidth || '100GB',
             projects: subData.subscription.plan.projects || 3,
@@ -423,7 +431,7 @@ export default function OverviewPanel() {
         </div>
         {planInfo && (
           <Badge className="bg-indigo-50 text-indigo-700 border-indigo-200 shrink-0 self-start sm:self-auto">
-            {planInfo.name} Plan
+            {planInfo.name.includes(' + ') ? `Plans: ${planInfo.name}` : `${planInfo.name} Plan`}
           </Badge>
         )}
       </div>

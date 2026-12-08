@@ -16,9 +16,9 @@ export async function GET(
   const { id } = await params
   try {
     const domain = await db.domain.findUnique({ where: { id } })
-    if (!domain) return apiError.notFound('Domain not found')
-    if (domain.userId !== user.userId && user.role !== 'admin' && user.role !== 'super_admin') {
-      return apiError.forbidden()
+    // Another tenant's domain id answers exactly like a missing one.
+    if (!domain || (domain.userId !== user.userId && user.role !== 'admin' && user.role !== 'super_admin')) {
+      return apiError.notFound('Domain not found')
     }
 
     const logs = await db.domainLog.findMany({

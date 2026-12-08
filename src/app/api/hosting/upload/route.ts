@@ -15,6 +15,7 @@ import {
   ALLOWED_EXTENSIONS,
   MAX_UPLOAD_BYTES,
 } from '@/lib/migration'
+import { checkStagingAllowance, verifyUploadContent, type UploadMetadata } from '@/lib/migration/uploads'
 
 /**
  * Backup upload endpoint.
@@ -155,6 +156,8 @@ async function handleSingleUpload(request: Request, userId: string) {
     if (exceedsProxyBodyLimit(request)) {
       return tooLarge(PROXY_BODY_LIMIT_BYTES, ' Upload it in chunks (the Import Site wizard does this automatically).')
     }
+    const refused = await checkStagingAllowance(userId, declaredLength(request) ?? 0)
+    if (refused) return NextResponse.json({ error: refused, code: 'UPLOAD_NOT_ALLOWED' }, { status: 409 })
     const meta = await storeUpload(userId, filename, request.body)
     return uploadResponse(request, userId, meta)
   }
@@ -187,6 +190,8 @@ async function handleSingleUpload(request: Request, userId: string) {
         { status: 413 }
       )
     }
+    const refused = await checkStagingAllowance(userId, file.size)
+    if (refused) return NextResponse.json({ error: refused, code: 'UPLOAD_NOT_ALLOWED' }, { status: 409 })
     const buf = Buffer.from(await file.arrayBuffer())
     const meta = await storeUpload(userId, filename, buf)
     return uploadResponse(request, userId, meta)
@@ -229,6 +234,10 @@ async function handleBegin(request: Request, userId: string) {
       { status: 413 }
     )
   }
+
+  // Per-account caps on staged uploads and free disk, before any byte arrives.
+  const refused = await checkStagingAllowance(userId, size)
+  if (refused) return NextResponse.json({ error: refused, code: 'UPLOAD_NOT_ALLOWED' }, { status: 409 })
 
   const meta = await beginChunkedUpload(userId, filename, totalChunks, size)
   return NextResponse.json({
@@ -334,11 +343,19 @@ function rejectBadFile(filename: string): NextResponse | null {
   return null
 }
 
-async function uploadResponse(
-  request: Request,
-  userId: string,
-  meta: { uploadId: string; filename: string; sizeBytes: number }
-) {
+async function uploadResponse(request: Request, userId: string, meta: UploadMetadata) {
+  // The content must match the extension (a renamed HTML page or program is
+  // not a backup). Refused uploads are deleted at once.
+  if (!(await verifyUploadContent(meta))) {
+    await deleteUpload(meta.uploadId)
+    return NextResponse.json(
+      {
+        error: `"${meta.filename}" does not look like a ${meta.extension} file. Check that you chose the right backup file.`,
+        code: 'UPLOAD_CONTENT_MISMATCH',
+      },
+      { status: 400 }
+    )
+  }
   await logAudit({
     userId,
     action: 'migration.upload',

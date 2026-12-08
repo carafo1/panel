@@ -79,8 +79,12 @@ async function countUsage(
       return db.project.count({ where: { userId, environment: 'production' } })
 
     case 'domains':
-      // Deleted rows are tombstones, not live domains.
-      return db.domain.count({ where: { userId, status: { not: 'deleted' } } })
+      // Registrations held through us count; deleted rows are tombstones,
+      // and domains registered elsewhere ("connect a domain you own") have
+      // their own cap (lib/domain-verification MAX_EXTERNAL_DOMAINS).
+      return db.domain.count({
+        where: { userId, status: { not: 'deleted' }, provider: 'dynadot', externalId: { not: null } },
+      })
 
     case 'databases':
       return db.websiteDatabase.count({ where: { project: { userId } } })

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
+import { updateLinkedProject } from '@/lib/github-deploy-link'
 
 export async function POST(req: NextRequest) {
   try {
@@ -23,7 +24,7 @@ export async function POST(req: NextRequest) {
     }
     const { projectId } = body
 
-    if (!projectId) {
+    if (typeof projectId !== 'string' || !projectId) {
       return NextResponse.json({ error: 'Project ID is required' }, { status: 400 })
     }
 
@@ -43,6 +44,13 @@ export async function POST(req: NextRequest) {
     await db.githubIntegration.delete({
       where: { id: integration.id },
     })
+    // Stop the auto-deploy sweep for a website that followed this repository.
+    // Its repo URL and token stay, so a manual redeploy still works.
+    await updateLinkedProject({
+      projectId,
+      repoFullName: integration.repoFullName,
+      autoDeploy: false,
+    }).catch(() => false)
 
     return NextResponse.json({ success: true })
   } catch (error) {

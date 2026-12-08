@@ -42,7 +42,7 @@ import { stat } from 'fs/promises'
 import { scrubInternals } from '@/lib/customer-text'
 import { generateLaravelEnv, MANAGED_LARAVEL_ENV_MARKER } from './laravel-env'
 import path from 'path'
-import { UPLOAD_ROOT } from '../migration/uploads'
+import { uploadRoot } from '../migration/uploads'
 import { db } from '@/lib/db'
 import { STACK_DEFINITIONS, getStackDefinition } from '@/lib/stacks'
 import { isValidEnvKey, yamlQuoted, safeRuntimeVersion, safeDocumentRoot } from '@/lib/safe-values'
@@ -88,6 +88,8 @@ import {
 import { archiveListingCommand, findUnsafeArchiveEntries, unsafeArchiveMessage } from './archive-safety'
 import { putFileFromPath } from '../migration/remote'
 import { zipEntryNames, zipFolderToFlatten, ZIP_FLATTEN_METHODS } from './zip-layout'
+import { parseWpSalts, renderWpSalts } from './wp-salts'
+import { apacheTuningConf, sitePhpIni, effectiveSiteRamMB, phpMemoryLimitMB } from './php-sizing'
 import { ensureSiteMail, getSiteMailRuntime } from '@/lib/site-mail'
 import {
   isSiteMailMethod,
@@ -517,6 +519,32 @@ const COMPOSE_FILE_NAMES = [
  * one of these names is never something we want to keep.
  */
 /**
+ * Write the files the WordPress compose mounts read-only: php.ini and the
+ * Apache worker sizing (see php-sizing.ts), both derived from the site's
+ * memory. Always rewritten, so a redeploy applies the current sizing;
+ * idempotent. A link or an empty folder Docker created at either path (from
+ * a start before the file existed) is replaced.
+ */
+async function writeSiteTuningFiles(
+  client: Parameters<typeof exec>[0],
+  deployPath: string,
+  planRamMB: number | null | undefined,
+  hostRamGB: number | null | undefined,
+  log?: (m: string) => void
+): Promise<void> {
+  const ram = effectiveSiteRamMB(planRamMB, hostRamGB)
+  await unlinkSymlinks(client, deployPath, ['php.ini', 'apache-tuning.conf'])
+  await exec(
+    client,
+    `cd ${shellQuote(deployPath)} && for f in php.ini apache-tuning.conf; do if [ -d "$f" ] && [ ! -L "$f" ]; then rmdir "$f" 2>/dev/null; fi; done; true`,
+    { timeoutMs: 15000 }
+  )
+  await putFile(client, `${deployPath}/php.ini`, sitePhpIni(ram), { mode: 0o644 })
+  await putFile(client, `${deployPath}/apache-tuning.conf`, apacheTuningConf(ram), { mode: 0o644 })
+  log?.(`PHP and Apache sized for ${ram} MB of memory.`)
+}
+
+/**
  * Write the managed wp-config-docker.php (mounted over wp-config.php) with the
  * site's real database credentials. Idempotent; safe before or after the
  * container starts.
@@ -552,7 +580,7 @@ async function writeWordPressConfig(
     }
   }
   const mailRuntime = await getSiteMailRuntime(projectId).catch(() => null)
-  const cfg = `<?php
+  const buildCfg = (salts: string) => `<?php
 // Behind the Caddy reverse proxy WordPress must trust X-Forwarded-Proto,
 // otherwise it emits http:// asset URLs on https pages and the browser
 // blocks them (mixed-content / unstyled admin + install pages).
@@ -566,6 +594,7 @@ define('DB_PASSWORD', ${JSON.stringify(dbPass)});
 define('DB_HOST',     ${JSON.stringify(dbHost)});
 define('DB_CHARSET', 'utf8mb4');
 define('DB_COLLATE', '');
+${salts}
 \$table_prefix = 'wp_';
 define('WP_DEBUG', false);
 if (!defined('ABSPATH')) define('ABSPATH', dirname(__FILE__) . '/');
@@ -627,6 +656,14 @@ require_once ABSPATH . 'wp-settings.php';
     if (!credentialsComplete) {
       log('WARNING: no provisioned database found on the project row — wp-config will contain placeholder DB values.')
     }
+    // Keys and salts: keep the ones the managed file already has (so a
+    // redeploy does not log everyone out), generate the missing ones.
+    let existingSalts: ReturnType<typeof parseWpSalts> = {}
+    if (state === 'MANAGED') {
+      const cur = await exec(client, `cat ${shellQuote(`${site}/wp-config.php`)}`, { timeoutMs: 15000 })
+      if (cur.exitCode === 0) existingSalts = parseWpSalts(cur.stdout)
+    }
+    const cfg = buildCfg(renderWpSalts(existingSalts))
     await unlinkSymlinks(client, site, ['wp-config.php'])
     await putFile(client, `${site}/wp-config.php`, cfg, { mode: 0o640 })
     await exec(client, `chown 33:33 ${shellQuote(`${site}/wp-config.php`)}`, { timeoutMs: 15000 })
@@ -1170,7 +1207,7 @@ async function deployMethodProject(
           data: { sourceCommit: sha.stdout.trim() || null },
         }).catch(() => {})
       } else if (source === 'zip' && settings.uploadId) {
-        const localZip = path.join(UPLOAD_ROOT, `${settings.uploadId}.zip`)
+        const localZip = path.join(uploadRoot(), `${settings.uploadId}.zip`)
         let zipSize: number
         try {
           const st = await stat(localZip)
@@ -1405,6 +1442,9 @@ async function deployMethodProject(
         await unlinkSymlinks(client, deployPath, ['docker-compose.yml'])
         await putFile(client, `${deployPath}/docker-compose.yml`, composeYml, { mode: 0o644 })
         stageLog('docker-compose.yml written')
+        if (composeYml.includes('apache-tuning.conf')) {
+          await writeSiteTuningFiles(client, deployPath, project.resourceRamMB, project.server?.ramGB, stageLog)
+        }
       }
       // Validate what compose will really run, for customer and generated
       // files alike, before anything is built. A customer file may not name
@@ -2359,6 +2399,9 @@ export async function applyEnvironment(
       }
       await unlinkSymlinks(client, deployPath, ['docker-compose.yml'])
       await putFile(client, `${deployPath}/docker-compose.yml`, composeYml, { mode: 0o644 })
+      if (composeYml.includes('apache-tuning.conf')) {
+        await writeSiteTuningFiles(client, deployPath, project.resourceRamMB, project.server?.ramGB)
+      }
       await validateComposeOnHost(client, {
         deployPath,
         externalPort,
@@ -2488,6 +2531,36 @@ export async function removeProjectContainer(projectId: string): Promise<{ ok: b
 
 // ─── Container status ────────────────────────────────────────────────────
 
+/**
+ * `docker inspect` template for getContainerStatus. Every optional field is
+ * guarded: Go templates abort with `map has no entry for key "Health"` on a
+ * container without a healthcheck, and `index $conf 0` fails on an exposed
+ * port with no host binding. Either error used to make every such site
+ * report "Container not found". Output, e.g.:
+ *   <id>|/name|running||wordpress:php8.2-apache|80/tcp->30000 |<created>
+ */
+export const CONTAINER_STATUS_TEMPLATE =
+  '{{.Id}}|{{.Name}}|{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{.Config.Image}}|' +
+  '{{range $p, $conf := .NetworkSettings.Ports}}{{if $conf}}{{$p}}->{{(index $conf 0).HostPort}} {{else}}{{$p}} {{end}}{{end}}|{{.Created}}'
+
+/** Parse one line printed with CONTAINER_STATUS_TEMPLATE; null when it is not one. */
+export function parseContainerStatusLine(
+  line: string
+): (Omit<ContainerStatus, 'state'> & { state: string }) | null {
+  const parts = line.trim().split('|')
+  if (parts.length < 7 || !parts[0] || !parts[2]) return null
+  const [id, name, state, health, image, ports, ...rest] = parts
+  return {
+    containerId: id,
+    name: name.replace(/^\//, ''),
+    state,
+    status: health && health !== '<no value>' ? `${state} (${health})` : state,
+    image,
+    ports: ports ? ports.trim().split(' ').filter(Boolean) : [],
+    createdAt: rest.join('|'),
+  }
+}
+
 export async function getContainerStatus(projectId: string): Promise<ContainerStatus | null> {
   const project = await db.project.findUnique({ where: { id: projectId }, include: { server: true } })
   if (!project || !project.containerName) return null
@@ -2512,10 +2585,11 @@ export async function getContainerStatus(projectId: string): Promise<ContainerSt
     return await withConnection(creds, async (client) => {
       const r = await exec(
         client,
-        `docker inspect --format '{{.Id}}|{{.Name}}|{{.State.Status}}|{{.State.Health.Status}}|{{.Config.Image}}|{{range $p, $conf := .NetworkSettings.Ports}}{{$p}}->{{(index $conf 0).HostPort}} {{end}}|{{.Created}}' ${shellQuote(containerName)} 2>/dev/null`,
+        `docker inspect --format ${shellQuote(CONTAINER_STATUS_TEMPLATE)} ${shellQuote(containerName)} 2>/dev/null`,
         { timeoutMs: 10000 }
       )
-      if (r.exitCode !== 0) {
+      const parsed = r.exitCode === 0 ? parseContainerStatusLine(r.stdout) : null
+      if (!parsed) {
         return {
           containerId: project.containerId || '',
           name: containerName,
@@ -2526,17 +2600,7 @@ export async function getContainerStatus(projectId: string): Promise<ContainerSt
           createdAt: '',
         }
       }
-      const parts = r.stdout.trim().split('|')
-      const [id, name, state, health, image, ports, created] = parts
-      return {
-        containerId: id,
-        name: name.replace(/^\//, ''),
-        state: state as ContainerStatus['state'],
-        status: health && health !== '<no value>' ? `${state} (${health})` : state,
-        image,
-        ports: ports ? ports.trim().split(' ').filter(Boolean) : [],
-        createdAt: created || '',
-      }
+      return { ...parsed, state: parsed.state as ContainerStatus['state'] }
     })
   } catch (err) {
     console.error('[vps-deploy] container status error:', err)
@@ -2779,6 +2843,7 @@ CMD ["php-fpm"]
     return `FROM php:${phpVersion}-apache
 RUN docker-php-ext-install mysqli pdo pdo_mysql && a2enmod rewrite
 ${phpIni}
+${apacheTuningDockerfileLine(effectiveSiteRamMB(project.resourceRamMB))}
 ${msmtpDockerfileBlock(siteMail)}COPY . ${documentRoot}/
 RUN chown -R www-data:www-data ${documentRoot}
 EXPOSE 80
@@ -3017,8 +3082,10 @@ CMD ["sh", "-c", "${startCmd}"]
  * sane 128M–512M, is the usual shape.
  */
 function phpIniBlock(ramMB?: number | null): string {
-  const ram = ramMB && ramMB > 0 ? ramMB : 512
-  const memoryLimit = Math.min(512, Math.max(128, Math.round(ram / 4)))
+  // 256M by default, scaled for bigger plans (see php-sizing.ts). The old
+  // "a quarter of RAM up to 512M" gave 512M per request on a 2 GB plan,
+  // which with Apache's default 150 workers let the site OOM itself.
+  const memoryLimit = phpMemoryLimitMB(ramMB)
   // Uploads are bounded by the request memory, and post_max_size must exceed
   // upload_max_filesize or the upload fails with an empty $_FILES.
   const uploadMB = Math.min(256, Math.max(8, Math.round(memoryLimit / 2)))
@@ -3067,6 +3134,19 @@ function phpIniBlock(ramMB?: number | null): string {
     .map((d, i) => `echo '${d}' ${i === 0 ? '>' : '>>'} ${ini}`)
     .join(' && ')
   return `RUN ${writes}`
+}
+
+/**
+ * One Dockerfile line writing the Apache worker sizing into conf-enabled
+ * (for the Apache PHP image, which is built rather than mounted).
+ */
+function apacheTuningDockerfileLine(ramMB: number): string {
+  const lines = apacheTuningConf(ramMB)
+    .split('\n')
+    .filter((l) => l.trim() && !l.startsWith('#'))
+  const target = '/etc/apache2/conf-enabled/zz-apsamo-tuning.conf'
+  // printf's format is '%s\n' in the Dockerfile (backslash-n for the shell).
+  return `RUN printf '%s\\n' ${lines.map((l) => `'${l}'`).join(' ')} > ${target}`
 }
 
 /**
@@ -3285,6 +3365,10 @@ ${envEntries(opts.envVars) ? envEntries(opts.envVars) + '\n' : ''}    volumes:
       # the file manager, SFTP and backups see every file. The image copies
       # WordPress core in on first start without touching existing content.
       - ./site:/var/www/html
+      # Sized to this site's memory and rewritten on every deploy (see
+      # writeSiteTuningFiles): PHP limits and Apache worker counts.
+      - ./php.ini:/usr/local/etc/php/conf.d/zz-apsamo.ini:ro
+      - ./apache-tuning.conf:/etc/apache2/conf-enabled/zz-apsamo-tuning.conf:ro
 ${limits ? limits + '\n' : ''}${health ? health + '\n' : ''}    networks:
       - default
       - deployhub
@@ -3446,6 +3530,7 @@ define('DB_PASSWORD', 'changeme');
 define('DB_HOST',     'db');
 define('DB_CHARSET', 'utf8mb4');
 define('DB_COLLATE', '');
+${renderWpSalts()}
 $table_prefix = 'wp_';
 define('WP_DEBUG', false);
 if (!defined('ABSPATH')) define('ABSPATH', dirname(__FILE__) . '/');

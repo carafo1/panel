@@ -21,14 +21,15 @@ export async function GET(
   const { id, dbId } = await params
   const wantsJson = new URL(request.url).searchParams.get('json') === '1'
   try {
+    // Access first, so an anonymous caller learns nothing about this server.
+    const { conn, auth, project } = await resolveTenantDatabase(request, id, dbId)
+
     if (!isPmaConfigured()) {
       return NextResponse.json(
-        { error: 'phpMyAdmin is not configured on this server' },
+        { error: 'phpMyAdmin is not available yet. Please try again later.' },
         { status: 503 }
       )
     }
-
-    const { conn, auth, project } = await resolveTenantDatabase(request, id, dbId)
 
     const { url, expiresAt } = await createPmaSession(conn)
 

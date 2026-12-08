@@ -108,6 +108,11 @@ interface MonitorStats {
 
 type StatusKey = 'up' | 'down' | 'unknown' | 'paused'
 
+/** Uptime text: "—" until the monitor has actually been checked. */
+function uptimeText(pct: number | null | undefined, checked: boolean): string {
+  return checked && pct != null ? `${pct.toFixed(2)}%` : '—'
+}
+
 function statusKey(m: Monitor): StatusKey {
   if (!m.enabled) return 'paused'
   if (m.lastStatus === 'up') return 'up'
@@ -294,7 +299,7 @@ function AddMonitorDialog({
               />
             </div>
             <p className="text-xs text-muted-foreground">
-              A 2xx or 3xx response counts as “up”. Redirects are followed.
+              A 2xx or 3xx response counts as “up” (redirects are not followed). A site is reported down after two failed checks in a row.
             </p>
           </div>
 
@@ -564,9 +569,15 @@ function MonitorDetailDialog({
                 <div className="text-[10px] text-muted-foreground uppercase tracking-wide">
                   Uptime
                 </div>
-                <div className={`text-xl font-bold ${uptimeColor(stats?.uptimePct ?? monitor.uptimePct)}`}>
-                  {(stats?.uptimePct ?? monitor.uptimePct).toFixed(2)}%
-                </div>
+                {(() => {
+                  const checked = stats ? stats.totalChecks > 0 : !!monitor.lastCheckedAt
+                  const pct = stats ? stats.uptimePct : monitor.uptimePct
+                  return (
+                    <div className={`text-xl font-bold ${checked ? uptimeColor(pct) : 'text-muted-foreground'}`}>
+                      {uptimeText(pct, checked)}
+                    </div>
+                  )
+                })()}
               </Card>
               <Card className="p-3">
                 <div className="text-[10px] text-muted-foreground uppercase tracking-wide">
@@ -762,8 +773,8 @@ function MonitorCard({
         <div className="grid grid-cols-3 gap-3 text-xs">
           <div>
             <div className="text-muted-foreground mb-1">Uptime</div>
-            <div className={`font-semibold ${uptimeColor(monitor.uptimePct)}`}>
-              {monitor.uptimePct.toFixed(2)}%
+            <div className={`font-semibold ${monitor.lastCheckedAt ? uptimeColor(monitor.uptimePct) : 'text-muted-foreground'}`}>
+              {uptimeText(monitor.uptimePct, !!monitor.lastCheckedAt)}
             </div>
           </div>
           <div>
@@ -780,8 +791,9 @@ function MonitorCard({
           </div>
         </div>
         <Progress
-          value={monitor.uptimePct}
-          className={`mt-3 h-1.5 ${uptimeBarClass(monitor.uptimePct)}`}
+          value={monitor.lastCheckedAt ? monitor.uptimePct : 0}
+          aria-label="Uptime, last 24 hours"
+          className={`mt-3 h-1.5 ${monitor.lastCheckedAt ? uptimeBarClass(monitor.uptimePct) : ''}`}
         />
       </CardContent>
 
@@ -906,19 +918,22 @@ export default function UptimePanel() {
   const handleRunNow = async () => {
     setRunning(true)
     try {
-      // Non-admin users will get a 403 from this endpoint; we surface the
-      // error so they know to ask an admin to wire up a cron.
+      // Checks only this account's monitors (rate limited on the server).
       const res = await apiFetch('/monitors/run', { method: 'POST' })
-      toast.success(
-        `Ran ${res.checked} check${res.checked === 1 ? '' : 's'} — ${res.up} up, ${res.down} down`
-      )
+      if (!res.checked) {
+        toast.info('No active monitors to check')
+      } else {
+        toast.success(
+          `Checked ${res.checked} monitor${res.checked === 1 ? '' : 's'}: ${res.up} up, ${res.down} down`
+        )
+      }
       // Give the DB a moment then refresh.
       setTimeout(() => loadMonitors(), 500)
     } catch (err) {
       toast.error(
         err instanceof Error
-          ? `Couldn't trigger sweep: ${err.message}`
-          : 'Failed to trigger sweep'
+          ? `Couldn't run checks: ${err.message}`
+          : 'Could not run checks'
       )
     } finally {
       setRunning(false)
@@ -935,10 +950,12 @@ export default function UptimePanel() {
   const upCount = monitors.filter((m) => statusKey(m) === 'up').length
   const downCount = monitors.filter((m) => statusKey(m) === 'down').length
   const pausedCount = monitors.filter((m) => statusKey(m) === 'paused').length
+  // Only monitors that have been checked count towards the average.
+  const checkedMonitors = monitors.filter((m) => m.lastCheckedAt)
   const avgUptime =
-    total === 0
-      ? 0
-      : monitors.reduce((sum, m) => sum + m.uptimePct, 0) / total
+    checkedMonitors.length === 0
+      ? null
+      : checkedMonitors.reduce((sum, m) => sum + m.uptimePct, 0) / checkedMonitors.length
 
   return (
     <div className="space-y-5">
@@ -1023,8 +1040,8 @@ export default function UptimePanel() {
               <div className="text-[10px] text-muted-foreground uppercase tracking-wide">
                 Avg Uptime
               </div>
-              <div className={`text-2xl font-bold ${uptimeColor(avgUptime)}`}>
-                {mounted ? avgUptime.toFixed(2) : '0.00'}%
+              <div className={`text-2xl font-bold ${avgUptime != null ? uptimeColor(avgUptime) : 'text-muted-foreground'}`}>
+                {mounted ? uptimeText(avgUptime, avgUptime != null) : '—'}
               </div>
             </div>
             <TrendingUp className="size-5 text-muted-foreground" />

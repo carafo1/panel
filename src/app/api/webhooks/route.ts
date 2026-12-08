@@ -3,7 +3,7 @@ import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
 import { maskSecret } from '@/lib/security'
 import { checkPublicUrlSyntax } from '@/lib/ssrf'
-import crypto from 'crypto'
+import { generateWebhookSecret, parseWebhookEvents } from '@/lib/webhook-delivery'
 
 export async function GET(request: Request) {
   try {
@@ -104,14 +104,14 @@ export async function POST(request: Request) {
     }
     const { name, url, projectId, events, active } = body
 
-    if (!name || name.trim().length === 0) {
+    if (typeof name !== 'string' || name.trim().length === 0 || name.trim().length > 100) {
       return NextResponse.json(
-        { error: 'Webhook name is required' },
+        { error: 'Webhook name is required (up to 100 characters)' },
         { status: 400 }
       )
     }
 
-    if (!url || url.trim().length === 0) {
+    if (typeof url !== 'string' || url.trim().length === 0 || url.length > 2048) {
       return NextResponse.json(
         { error: 'Webhook URL is required' },
         { status: 400 }
@@ -127,14 +127,15 @@ export async function POST(request: Request) {
       )
     }
 
-    if (!events || !Array.isArray(events) || events.length === 0) {
-      return NextResponse.json(
-        { error: 'At least one event type is required' },
-        { status: 400 }
-      )
+    const parsedEvents = parseWebhookEvents(events)
+    if (!parsedEvents.ok) {
+      return NextResponse.json({ error: parsedEvents.error }, { status: 400 })
     }
 
     // If projectId is provided, verify it belongs to the user
+    if (projectId !== undefined && projectId !== null && typeof projectId !== 'string') {
+      return NextResponse.json({ error: 'Invalid project' }, { status: 400 })
+    }
     if (projectId) {
       const project = await db.project.findFirst({
         where: { id: projectId, userId: decoded.userId },
@@ -148,7 +149,7 @@ export async function POST(request: Request) {
     }
 
     // Generate a random secret for webhook signature verification
-    const secret = `whsec_${crypto.randomBytes(32).toString('hex')}`
+    const secret = generateWebhookSecret()
 
     const webhook = await db.webhook.create({
       data: {
@@ -157,8 +158,8 @@ export async function POST(request: Request) {
         name: name.trim(),
         url: url.trim(),
         secret,
-        events: JSON.stringify(events),
-        active: active !== undefined ? active : true,
+        events: JSON.stringify(parsedEvents.events),
+        active: typeof active === 'boolean' ? active : true,
       },
       include: {
         project: {
@@ -177,7 +178,9 @@ export async function POST(request: Request) {
           id: webhook.id,
           name: webhook.name,
           url: webhook.url,
+          // The only time the full secret is returned (rotate is the other).
           secret: webhook.secret,
+          secretShownOnce: true,
           events: JSON.parse(webhook.events),
           active: webhook.active,
           projectId: webhook.projectId,

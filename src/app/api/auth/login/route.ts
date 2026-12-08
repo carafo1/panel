@@ -4,6 +4,8 @@ import { verifyPassword, issueSession, generateTwoFactorTempToken, effectiveRole
 import { logAudit } from '@/lib/audit'
 import { withRateLimit } from '@/lib/rate-limit'
 import { attachSession } from '@/lib/session'
+import { normalizeEmail } from '@/lib/password-policy'
+import { findUserIdByEmail } from '@/lib/account-security'
 
 // Brute-force protection: 10 login attempts per IP per minute.
 export const POST = withRateLimit(loginHandler, { limit: 10, windowMs: 60_000 })
@@ -17,9 +19,11 @@ async function loginHandler(request: Request) {
         { status: 400 }
       )
     }
-    const { email, password } = body
+    const { password } = body as { password?: unknown }
+    // Lower-cased: addresses are case-insensitive (lib/password-policy).
+    const email = normalizeEmail(body.email)
 
-    if (!email || !password) {
+    if (!email || typeof password !== 'string' || !password) {
       return NextResponse.json(
         { error: 'Email and password are required' },
         { status: 400 }
@@ -27,7 +31,8 @@ async function loginHandler(request: Request) {
     }
 
     // Find user
-    const user = await db.user.findUnique({ where: { email } })
+    const userId = await findUserIdByEmail(body.email)
+    const user = userId ? await db.user.findUnique({ where: { id: userId } }) : null
     if (!user) {
       // Audit failed login (unknown user - no userId)
       await logAudit({
@@ -132,6 +137,7 @@ async function loginHandler(request: Request) {
           adminTwoFactorRequired: effectiveRole(user.role, false) !== user.role,
           avatar: user.avatar,
           emailVerified: user.emailVerified,
+          twoFactorEnabled: user.twoFactorEnabled,
           createdAt: user.createdAt,
         },
         token,

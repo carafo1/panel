@@ -39,8 +39,14 @@ export async function POST(request: Request) {
       )
     }
 
+    const body = await request.json().catch(() => null)
+    const subscriptionId = typeof body?.subscriptionId === 'string' ? body.subscriptionId : null
     const subscription = await db.subscription.findFirst({
-      where: { userId: decoded.userId, cancelAtPeriodEnd: true },
+      where: {
+        userId: decoded.userId,
+        cancelAtPeriodEnd: true,
+        ...(subscriptionId ? { id: subscriptionId } : {}),
+      },
       include: { plan: true },
       orderBy: { createdAt: 'desc' },
     })
@@ -79,7 +85,8 @@ export async function POST(request: Request) {
       data: {
         cancelAtPeriodEnd: false,
         autoRenew: true,
-        status: 'active',
+        // Status is left as it is: resuming a past-due plan must not clear
+        // the debt that made it past due.
         // Clear the cancellation record too, or the account would keep
         // showing "cancelled on <date> because <reason>" for a subscription
         // that is running normally again.

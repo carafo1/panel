@@ -1,4 +1,6 @@
 import { NextResponse } from 'next/server'
+import { withGitTokenSetting } from '@/lib/github-token'
+import { pickServerForSite, noCapacityResponse } from '@/lib/vps/server-capacity'
 import { withRateLimit } from '@/lib/rate-limit'
 import crypto from 'crypto'
 import { db } from '@/lib/db'
@@ -271,31 +273,16 @@ async function handleWizardCreate(
   }
 
   // ── Server assignment ─────────────────────────────────────────────
-  const serverCandidates = await db.server.findMany({
-    where: { status: 'active' },
-    include: { _count: { select: { projects: true } } },
-  })
-  serverCandidates.sort((a, b) => {
-    if (a.dockerInstalled !== b.dockerInstalled) {
-      return a.dockerInstalled ? -1 : 1
-    }
-    const pa = a._count?.projects ?? 0
-    const pb = b._count?.projects ?? 0
-    if (pa !== pb) return pa - pb
-    return a.createdAt.getTime() - b.createdAt.getTime()
-  })
-  const server = serverCandidates[0] || null
-  if (!server) {
-    return NextResponse.json(
-      { error: 'No active servers available. Add a server in admin panel first.' },
-      { status: 400 }
-    )
-  }
-
   // ── Resource limits from the plan ─────────────────────────────────
+  // Read first: the server is chosen by what this site needs.
   const planResources = subscription?.plan
     ? parsePlanResources(subscription.plan)
     : { cpuCores: 1, ramMB: 512, storageGB: 5 }
+  const siteNeeds = { ramMB: planResources.ramMB ?? 512, storageGB: planResources.storageGB ?? 5 }
+  // By real free RAM and disk; customers get a plain 503, operators an alert.
+  const server = await pickServerForSite(siteNeeds)
+  if (!server) return noCapacityResponse(siteNeeds)
+
 
   // ── Resolve per-method config ─────────────────────────────────────
   const cfg = body.config || {}
@@ -325,15 +312,21 @@ async function handleWizardCreate(
   }
 
   // Install settings — full wizard config persisted as JSON for re-deploys.
-  const installSettings = JSON.stringify({
-    method: methodId,
-    source,
-    gitUrl: body.gitUrl || null,
-    gitBranch: body.gitBranch || 'main',
-    gitProvider: body.gitProvider || null,
-    uploadId: body.uploadId || null,
-    config: cfg,
-  })
+  // A private repository's token is stored encrypted as gitTokenEnc (read by
+  // the deployer and auto-deploy); it never sits in the JSON in plain text.
+  const gitToken = typeof body.gitToken === 'string' && body.gitToken.trim() ? body.gitToken.trim().slice(0, 512) : null
+  const installSettings = withGitTokenSetting(
+    JSON.stringify({
+      method: methodId,
+      source,
+      gitUrl: body.gitUrl || null,
+      gitBranch: body.gitBranch || 'main',
+      gitProvider: body.gitProvider || null,
+      uploadId: body.uploadId || null,
+      config: cfg,
+    }),
+    gitToken
+  )
 
   // Default to auto so existing callers (and the payment path) behave exactly
   // as before; only an explicit 'manual' holds the build back.
@@ -706,26 +699,10 @@ async function handleLegacyCreate(
     )
   }
 
-  const serverCandidates = await db.server.findMany({
-    where: { status: 'active' },
-    include: { _count: { select: { projects: true } } },
-  })
-  serverCandidates.sort((a, b) => {
-    if (a.dockerInstalled !== b.dockerInstalled) {
-      return a.dockerInstalled ? -1 : 1
-    }
-    const pa = a._count?.projects ?? 0
-    const pb = b._count?.projects ?? 0
-    if (pa !== pb) return pa - pb
-    return a.createdAt.getTime() - b.createdAt.getTime()
-  })
-  const server = serverCandidates[0] || null
-  if (!server) {
-    return NextResponse.json(
-      { error: 'No active servers available. Add a server in admin panel first.' },
-      { status: 400 }
-    )
-  }
+  // By real free RAM and disk; customers get a plain 503, operators an alert.
+  const legacyNeeds = { ramMB: 512, storageGB: 5 }
+  const server = await pickServerForSite(legacyNeeds)
+  if (!server) return noCapacityResponse(legacyNeeds)
 
   // Same choice as the wizard path, so both entry points behave identically.
   const autoDeploy = (body as { deployMode?: string }).deployMode !== 'manual'

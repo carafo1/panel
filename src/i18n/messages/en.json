@@ -216,6 +216,8 @@
   "status": {
     "title": "System status",
     "allOk": "All systems operational",
+    "noKnownIssues": "No known issues",
+    "noKnownIssuesHint": "Some services are not checked automatically. They show a problem only when our team reports one.",
     "maintenance": "Scheduled maintenance in progress",
     "degraded": "Some services are degraded",
     "partial": "Partial service outage",
@@ -236,7 +238,8 @@
       "partial_outage": "Partial outage",
       "major_outage": "Major outage",
       "maintenance": "Under maintenance",
-      "unknown": "No live check"
+      "unknown": "No live check",
+      "noReports": "No incidents reported"
     },
     "components": {
       "panel": "Control panel & API",

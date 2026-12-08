@@ -87,6 +87,18 @@ export function validateIpAddress(ip: string): { ok: boolean; message: string } 
     if (Number.isNaN(n) || n < 0 || n > 32) {
       return { ok: false, message: 'CIDR prefix must be 0-32' }
     }
+    // 0.0.0.0/0 is "everyone": blocking it takes the website offline for all
+    // visitors, its owner included. Anything wider than /8 is refused too.
+    if (n < 8) {
+      return {
+        ok: false,
+        message:
+          'That range covers a large part of the internet (or everyone) and would take your website offline for all visitors. Use a narrower range (/8 or longer).',
+      }
+    }
+  }
+  if (ipPart === '0.0.0.0' || ipPart === '255.255.255.255') {
+    return { ok: false, message: `${ipPart} is not a visitor address and cannot be blocked.` }
   }
   return { ok: true, message: 'Valid IP address' }
 }

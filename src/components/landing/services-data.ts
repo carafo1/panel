@@ -155,19 +155,17 @@ export const SERVICES: Service[] = [
   {
     slug: 'web-hosting',
     name: 'Web Hosting',
-    tagline: 'Managed hosting that just works — zero-downtime deploys, auto-SSL, global CDN.',
+    tagline: 'Managed hosting that just works — Git deploys, auto-SSL, uptime monitoring.',
     description:
-      'Containerized hosting on a global edge network. Push to GitHub → we build → we deploy → we scale. Automatic HTTPS, instant rollbacks, real-time logs, and 99.9% uptime SLA. Stop wrestling with servers and start shipping.',
+      'Containerized hosting managed from one panel. Push to GitHub → we build → we deploy. Automatic HTTPS, rollbacks, real-time logs and uptime monitoring. Stop wrestling with servers and start shipping.',
     icon: Server,
     accent: 'from-indigo-950 to-indigo-500',
     features: [
       'Containerized Docker deployments',
       'Automatic SSL via Let\u2019s Encrypt',
-      'Global CDN with 280+ edge locations',
-      'Zero-downtime rolling deploys',
-      'Instant rollbacks (1 click)',
+      'Rollbacks to earlier deployments',
       'Real-time logs, metrics & alerts',
-      'Custom domains & wildcard DNS',
+      'Custom domains with automatic DNS',
     ],
     plans: [
       {
@@ -212,15 +210,14 @@ export const SERVICES: Service[] = [
           '2 TB bandwidth',
           'Team collaboration',
           'Dedicated IPs',
-          '24/7 priority support',
-          '99.9% uptime SLA',
+          'Priority support',
         ],
       },
     ],
     highlights: [
       {
         title: 'Deploy in seconds',
-        description: 'Connect GitHub, push to main, and watch your site go live in under 30 seconds — every time.',
+        description: 'Connect GitHub and every push to your branch builds and deploys automatically.',
         icon: Server,
       },
       {
@@ -229,13 +226,13 @@ export const SERVICES: Service[] = [
         icon: Globe,
       },
       {
-        title: 'Global edge network',
-        description: 'Your static assets served from 280+ edge locations worldwide. Sub-50ms TTFB anywhere on earth.',
+        title: 'Uptime monitoring',
+        description: 'Get alerted in the panel and by email when your site stops responding, and when it recovers.',
         icon: LayoutGrid,
       },
       {
         title: 'One-click rollbacks',
-        description: 'Every deploy is immutable and versioned. Bad push? Roll back to the last good state in one click.',
+        description: 'Earlier deployments are kept. Bad push? Roll back to the last good one from the panel.',
         icon: Code2,
       },
     ],
@@ -246,15 +243,15 @@ export const SERVICES: Service[] = [
       },
       {
         q: 'Do you support custom domains?',
-        a: 'Yes — every plan supports unlimited custom domains. We auto-provision SSL and configure DNS records for you.',
+        a: 'Yes. Connect your own domain or register one with us; we issue the SSL certificate and set up the DNS records for you.',
       },
       {
-        q: 'What is your uptime SLA?',
-        a: 'Business and Enterprise plans include a 99.9% uptime SLA with service credits if we miss it. Historical uptime is 99.97% over the last 12 months.',
+        q: 'Is there an uptime guarantee?',
+        a: 'There is no contractual uptime SLA. We monitor the platform and publish incidents and maintenance on our status page at /status.',
       },
       {
-        q: 'Can I scale vertically and horizontally?',
-        a: 'Yes. Adjust RAM/CPU per project at any time, and enable autoscaling for stateless web services to handle traffic spikes.',
+        q: 'Can I get more resources later?',
+        a: 'Yes. You can move to a larger plan at any time. Resources are fixed per plan; there is no autoscaling.',
       },
     ],
   },
@@ -265,13 +262,13 @@ export const SERVICES: Service[] = [
   {
     slug: 'domain-registration',
     name: 'Domain Registration',
-    tagline: 'Search 100+ TLDs with real-time availability and instant live pricing.',
+    tagline: 'Search popular TLDs with live availability and pricing.',
     description:
-      'Find, register, renew, and transfer domains in seconds. Real-time availability across 100+ TLDs, transparent registrar-direct pricing, automatic DNS, free WHOIS privacy, and one-click transfer. Apsamo Technology is your one-stop domain shop.',
+      'Find, register, renew, and transfer domains in seconds. Live availability for popular TLDs, transparent registrar-direct pricing, automatic DNS, free WHOIS privacy, and one-click transfer. Apsamo Technology is your one-stop domain shop.',
     icon: Globe,
     accent: 'from-indigo-400 to-indigo-600',
     features: [
-      'Real-time availability across 100+ TLDs',
+      'Live availability for popular TLDs',
       'Live registrar-direct pricing',
       'Free WHOIS privacy forever',
       'Automatic DNS management',
@@ -426,7 +423,7 @@ export const SERVICES: Service[] = [
           'SSO / SAML / SCIM',
           'Custom billing & contracts',
           'Dedicated infrastructure',
-          'SLA + 24/7 support',
+          'Support terms agreed in your contract',
           'Custom compliance (SOC2, HIPAA)',
           'Dedicated success manager',
         ],

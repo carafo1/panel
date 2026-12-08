@@ -37,16 +37,16 @@ export async function GET(
   const wantsJson = new URL(request.url).searchParams.get('json') === '1'
 
   try {
-    if (!isPgAdminConfigured()) {
-      return NextResponse.json(
-        { error: 'pgAdmin is not configured on this server' },
-        { status: 503 }
-      )
-    }
-
     const auth = await authenticateRequest(request)
     if (!auth) {
       return NextResponse.json({ error: 'Invalid or expired token' }, { status: 401 })
+    }
+
+    if (!isPgAdminConfigured()) {
+      return NextResponse.json(
+        { error: 'pgAdmin is not available yet. Please try again later.' },
+        { status: 503 }
+      )
     }
 
     // Access: project owner, platform admins and team owners/admins ('data').

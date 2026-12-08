@@ -492,6 +492,29 @@ export async function removeProjectProxy(projectId: string): Promise<ProjectProx
  *
  * SSL off: Plain HTTP listener on port 80.
  */
+/**
+ * Paths no website may serve, matched at any depth (RE2-compatible, so it
+ * works as a Caddy path_regexp and can be unit-tested with the JS engine):
+ *   - leftovers of an import or a migration plugin: *.imported, copies of
+ *     wp-config.php (wp-config.php.bak, wp-config.php.old …), archives and
+ *     dumps (*.zip, *.tar*, *.tgz, *.gz, *.sql, *.wpress, *.daf, *.bak, *.bk),
+ *     All-in-One WP Migration / UpdraftPlus / Duplicator backup folders;
+ *   - version control and secrets: .git, .env (and .env.*);
+ *   - files other hosts install into the site: monarx-analyzer.php.
+ * Case-insensitive.
+ */
+export const BLOCKED_ANY_DEPTH_PATTERN = String.raw`(\.imported$|/wp-config\.php\.[^/]+$|\.(zip|tar|tgz|gz|bz2|xz|7z|rar|sql|wpress|daf|bak|bk)$|\.tar\.[^/]+$|/wp-content/(ai1wm-backups|updraft)(/|$)|/backups-dup-[^/]*(/|$)|/\.git(/|$)|/\.env(\.[^/]*)?$|/monarx-analyzer\.php$)`
+
+/** The Caddy form: RE2 takes the case-insensitive flag inline. */
+export const BLOCKED_ANY_DEPTH_CADDY = `(?i)${BLOCKED_ANY_DEPTH_PATTERN}`
+
+const BLOCKED_ANY_DEPTH_JS = new RegExp(BLOCKED_ANY_DEPTH_PATTERN, 'i')
+
+/** Is this request path refused by the any-depth block list? */
+export function isBlockedWebPath(urlPath: string): boolean {
+  return BLOCKED_ANY_DEPTH_JS.test(urlPath)
+}
+
 export function generateCaddyBlock(cfg: ProxyConfig): string {
   const lines: string[] = []
 
@@ -542,6 +565,11 @@ export function generateCaddyBlock(cfg: ProxyConfig): string {
   lines.push(`      path /Dockerfile /docker-compose.yml /docker-compose.yaml`)
   lines.push(`    }`)
   lines.push(`    respond @apsamo_blocked 404`)
+  // Same idea at ANY depth: backups, archives, dumps and copies of
+  // wp-config.php that imports and other hosts leave behind anywhere in the
+  // tree (one path_regexp per matcher, so they share one expression).
+  lines.push(`    @apsamo_blocked_any path_regexp ${BLOCKED_ANY_DEPTH_CADDY}`)
+  lines.push(`    respond @apsamo_blocked_any 404`)
 
   // ── IP rules — injected BEFORE reverse_proxy so they take precedence. ──
   // Allow-list mode (any 'allow' rule): every other address gets 403. This

@@ -6,7 +6,10 @@
  *
  *   jobs          10s   POST /api/admin/jobs/process   automation job queue
  *   monitors      60s   POST /api/monitors/run         uptime checks + alerts
- *   domains        2m   POST /api/domains/sweep        custom-domain DNS / SSL
+ *   domains        2m   POST /api/domains/sweep        custom-domain DNS / SSL,
+ *                                                       domain ownership claims
+ *   domain-renewals 1h  POST /api/domains/expiry-sweep expiry reminders, billed
+ *                                                       domain auto-renewal
  *   auto-deploy    3m   POST /api/cron/auto-deploy     redeploy when a branch moves,
  *                                                       reap stuck deployments
  *   health         5m   POST /api/health/check         email/in-app admin alerts
@@ -82,6 +85,16 @@ const TASKS: TaskDef[] = [
     everyMs: 2 * MINUTE,
     timeoutMs: 90 * SECOND,
     summarize: (b) => (n(b.connected) > 0 ? `checked=${n(b.checked)} connected=${n(b.connected)}` : null),
+  },
+  {
+    name: 'domain-renewals',
+    path: '/api/domains/expiry-sweep',
+    everyMs: 60 * MINUTE,
+    timeoutMs: 5 * MINUTE,
+    summarize: (b) =>
+      n(b.reminders) || n(b.ordersCreated) || n(b.errors)
+        ? `reminders=${n(b.reminders)} orders=${n(b.ordersCreated)} paidFromCredit=${n(b.paidFromCredit)} errors=${n(b.errors)}`
+        : null,
   },
   {
     name: 'auto-deploy',

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { sweepPendingDomains } from '@/lib/custom-domains'
 import { requireAdminRole } from '@/lib/auth'
 import { recordHeartbeat } from '@/lib/health'
+import { sweepDomainClaims } from '@/lib/domain-verification'
 
 /**
  * Continuous DNS verification for pending custom domains.
@@ -33,11 +34,20 @@ export async function POST(request: Request) {
     if (result.connected > 0 || result.failed > 0) {
       console.log('[domain-sweep]', JSON.stringify(result))
     }
+    // "Connect a domain you own" claims: auto-verify once DNS is published,
+    // backfill legacy rows from platform evidence, expire stale claims.
+    const claims = await sweepDomainClaims().catch((err) => {
+      console.error('[domain-sweep] claim sweep failed:', err)
+      return null
+    })
+    if (claims && (claims.backfilled || claims.downgraded || claims.verified || claims.expired)) {
+      console.log('[domain-sweep] claims', JSON.stringify(claims))
+    }
     await recordHeartbeat(
       'domains',
       `checked=${result.checked} connected=${result.connected}`
     )
-    return NextResponse.json({ success: true, ...result })
+    return NextResponse.json({ success: true, ...result, claims })
   } catch (error) {
     console.error('[domain-sweep] failed:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

@@ -9,6 +9,8 @@
  *   - ?check= reports a hostname already used by a website.
  */
 import { describe, it, expect, beforeAll } from 'bun:test'
+// No live DNS lookups from tests: claims stay unproven unless a test proves them.
+process.env.DOMAIN_VERIFY_DNS = 'off'
 import { db } from '@/lib/db'
 import * as domains from '@/app/api/domains/route'
 import { BRAND_DOMAIN } from '@/lib/brand-config'
@@ -34,14 +36,21 @@ describe('POST /api/domains', () => {
     expect((await connect(null, host('anon'))).status).toBe(401)
   })
 
-  it('creates an external row for the caller, without any registrar claim', async () => {
+  it('creates an unproven external claim for the caller, with a TXT challenge and next steps', async () => {
     const name = host('own')
     const res = await connect(alice, `https://${name}/some/path`)
     expect(res.status).toBe(201)
     const body = await res.json()
     expect(body.domain.name).toBe(name)
-    const row = await db.domain.findUnique({ where: { name } })
+    expect(body.verified).toBe(false)
+    expect(body.domain.status).toBe('pending_verification')
+    expect(body.setup.txt.host).toBe(`_apsamo-verify.${name}`)
+    expect(body.setup.nameservers.length).toBeGreaterThanOrEqual(2)
+    const row = await db.domain.findUnique({ where: { name }, include: { verification: true } })
     expect(row?.userId).toBe(alice.id)
+    expect(row?.status).toBe('pending_verification')
+    expect(row?.verification?.verified).toBe(false)
+    expect(row?.verification?.verificationCode).toBe(body.setup.txt.value)
     expect(row?.provider).toBe('external')
     expect(row?.registrar).toBe('external')
     expect(row?.externalId).toBeNull()
@@ -70,9 +79,17 @@ describe('POST /api/domains', () => {
     }
   })
 
-  it("refuses another account's domain and another account's website domain", async () => {
+  it("an unproven claim never blocks another account; a verified one does", async () => {
+    const claimed = host('bobclaim')
+    expect((await connect(bob, claimed)).status).toBe(201)
+    const takeover = await connect(alice, claimed)
+    expect(takeover.status).toBe(201)
+    expect((await db.domain.findUnique({ where: { name: claimed } }))?.userId).toBe(alice.id)
+
     const taken = host('bobs')
     expect((await connect(bob, taken)).status).toBe(201)
+    const row = await db.domain.findUniqueOrThrow({ where: { name: taken } })
+    await db.domain.update({ where: { id: row.id }, data: { status: 'active', verification: { update: { verified: true } } } })
     const res = await connect(alice, taken)
     expect(res.status).toBe(409)
     expect((await res.json()).code).toBe('DOMAIN_IN_USE')
@@ -105,7 +122,10 @@ describe('GET /api/domains lists website domains', () => {
     expect(body.websiteDomains.some((w: { name: string }) => w.name === bobZone)).toBe(false)
 
     // Connecting it (Manage DNS) moves it into the domain rows: no duplicate.
-    expect((await connect(alice, zone)).status).toBe(201)
+    // The account's own verified website on it proves control at once.
+    const conn = await connect(alice, zone)
+    expect(conn.status).toBe(201)
+    expect((await conn.json()).verified).toBe(true)
     const after = await (await list(alice)).json()
     expect(after.websiteDomains.some((w: { name: string }) => w.name === zone)).toBe(false)
     expect(after.domains.filter((d: { name: string }) => d.name === zone)).toHaveLength(1)

@@ -5,7 +5,7 @@ import { isAdmin } from '@/lib/security'
 import { domainMode, isRegistrarManaged } from '@/lib/domain-ownership'
 import { logAudit } from '@/lib/audit'
 import { rateLimit } from '@/lib/rate-limit'
-import { connectExternalDomain, hostnameUseForNewSite, websiteOnlyZones } from '@/lib/connect-external-domain'
+import { connectExternalDomain, hostnameUseForNewSite, websiteOnlyZones, externalDomainStatus } from '@/lib/connect-external-domain'
 
 export async function GET(request: Request) {
   try {
@@ -80,13 +80,7 @@ export async function GET(request: Request) {
         // Managed domains carry a real registrar lifecycle. External ones do
         // not, so report their connection state instead of a stored string
         // that claims "active" for a domain still pointing somewhere else.
-        status: managed
-          ? d.status
-          : conn?.verified
-          ? 'connected'
-          : conn
-          ? 'pending_dns'
-          : 'not_connected',
+        status: managed ? d.status : externalDomainStatus(d, conn),
         // What the worker last observed, so the UI can explain the state
         // instead of asserting one.
         connection: conn
@@ -198,12 +192,19 @@ export async function POST(request: Request) {
         resource: 'domain',
         resourceId: result.domain.id,
         req: request,
-        metadata: { name: result.domain.name },
+        metadata: { name: result.domain.name, verified: result.verified, tookOver: !!result.tookOver },
       })
     }
 
     return NextResponse.json(
-      { domain: result.domain, created: result.created },
+      {
+        domain: result.domain,
+        created: result.created,
+        verified: result.verified,
+        // Next steps: nameservers to delegate to, or an A record, plus the
+        // TXT challenge that proves ownership.
+        setup: result.setup,
+      },
       { status: result.created ? 201 : 200 }
     )
   } catch (error) {

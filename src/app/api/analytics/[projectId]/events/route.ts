@@ -33,25 +33,34 @@ export async function POST(
       )
     }
     const events = Array.isArray(body) ? body : [body]
+    if (events.length > 500) {
+      return NextResponse.json({ error: 'At most 500 events per request' }, { status: 400 })
+    }
+    const str = (v: unknown, max: number) =>
+      typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null
+    const int = (v: unknown, min: number, max: number) =>
+      typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max ? v : null
 
     const created: Awaited<ReturnType<typeof db.analyticsEvent.create>>[] = []
     for (const event of events) {
-      const { type, path, method, status, duration, country, city, userAgent, ip } = event
+      if (!event || typeof event !== 'object') continue
+      const { type, path, method, status, duration, country, city, userAgent, ip } = event as Record<string, unknown>
 
-      if (!type) continue
+      const safeType = str(type, 40)
+      if (!safeType) continue
 
       const analyticsEvent = await db.analyticsEvent.create({
         data: {
           projectId,
-          type,
-          path: path || null,
-          method: method || null,
-          status: status || null,
-          duration: duration || null,
-          country: country || null,
-          city: city || null,
-          userAgent: userAgent || null,
-          ip: ip || null,
+          type: safeType,
+          path: str(path, 512),
+          method: str(method, 10),
+          status: int(status, 100, 599),
+          duration: int(duration, 0, 3_600_000),
+          country: str(country, 64),
+          city: str(city, 100),
+          userAgent: str(userAgent, 512),
+          ip: str(ip, 64),
         },
       })
       created.push(analyticsEvent)

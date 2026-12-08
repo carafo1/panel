@@ -23,6 +23,7 @@ import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
 import { logAudit } from '@/lib/audit'
+import { isStripeManaged } from '@/lib/subscription-rules'
 
 export async function PATCH(request: Request) {
   try {
@@ -49,14 +50,25 @@ export async function PATCH(request: Request) {
       )
     }
 
-    const subscription = await db.subscription.findFirst({
+    // Which subscription: named explicitly (a customer can hold hosting and
+    // email); without an id only when there is exactly one.
+    const subscriptionId = typeof body?.subscriptionId === 'string' ? body.subscriptionId : null
+    const candidates = await db.subscription.findMany({
       where: {
         userId: decoded.userId,
         status: { in: ['active', 'trialing', 'past_due'] },
+        ...(subscriptionId ? { id: subscriptionId } : {}),
       },
       include: { plan: true },
       orderBy: { createdAt: 'desc' },
     })
+    if (!subscriptionId && candidates.length > 1) {
+      return NextResponse.json(
+        { error: 'Say which subscription to change (subscriptionId).', code: 'SUBSCRIPTION_REQUIRED' },
+        { status: 400 }
+      )
+    }
+    const subscription = candidates[0]
     if (!subscription) {
       return NextResponse.json(
         { error: 'No active subscription' },
@@ -64,7 +76,9 @@ export async function PATCH(request: Request) {
       )
     }
 
-    if (subscription.stripeSubId) {
+    // Only a subscription Stripe really bills; panel-managed ones (including
+    // old rows stamped with the sub_sim_ placeholder) are ours to toggle.
+    if (isStripeManaged(subscription.stripeSubId)) {
       return NextResponse.json(
         {
           error:

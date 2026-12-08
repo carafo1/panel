@@ -23,7 +23,8 @@ export function ContactPage() {
     { icon: Phone, title: 'Phone', value: getContent('contact.info.phone'), desc: getContent('contact.info.phoneDesc') },
     { icon: MapPin, title: 'Office', value: getContent('contact.info.office'), desc: getContent('contact.info.officeDesc') },
     { icon: Clock, title: 'Support', value: getContent('contact.info.support'), desc: getContent('contact.info.supportDesc') },
-  ]
+    // An item without a value (e.g. no phone line) is not shown at all.
+  ].filter((info) => info.value.trim() !== '')
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()

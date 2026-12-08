@@ -83,6 +83,8 @@ services:
       # install and leaves it alone.
       - ./site:/var/www/html
       - ./php.ini:/usr/local/etc/php/conf.d/zz-apsamo.ini:ro
+      # Apache worker counts sized to the site's memory (written with php.ini).
+      - ./apache-tuning.conf:/etc/apache2/conf-enabled/zz-apsamo-tuning.conf:ro
 ${limits}    networks:
       - default
       - ${DOCKER_NETWORK}

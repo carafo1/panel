@@ -35,10 +35,13 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ marked: result.count })
     }
 
-    if (notificationIds && Array.isArray(notificationIds) && notificationIds.length > 0) {
+    const ids = Array.isArray(notificationIds)
+      ? notificationIds.filter((x): x is string => typeof x === 'string' && x.length <= 64).slice(0, 200)
+      : []
+    if (ids.length > 0) {
       const result = await db.notification.updateMany({
         where: {
-          id: { in: notificationIds },
+          id: { in: ids },
           userId: decoded.userId,
         },
         data: { read: true },

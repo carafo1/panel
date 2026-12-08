@@ -7,60 +7,28 @@ import {
   Accordion, AccordionContent, AccordionItem, AccordionTrigger,
 } from '@/components/ui/accordion'
 import {
-  ArrowRight, Check, Sparkles, Server, Globe, GitBranch, Zap,
-  Shield, Activity, RotateCcw, Lock, HardDrive, Network, Gauge,
-  Cloud, RefreshCw, Cpu, Layers, ArrowDown,
+  ArrowRight, Server, GitBranch, Zap, Activity, RotateCcw, Lock, HardDrive, Network,
+  Cloud, Cpu, Layers,
 } from 'lucide-react'
-import { PageHero, ScrollReveal, StaggerCard, useCountUp } from '../ui-helpers'
+import { PageHero, ScrollReveal, StaggerCard } from '../ui-helpers'
 import { useAppStore } from '@/store/app-store'
 import { HostingPlansSection } from '../plan-pricing'
 import { useSiteContent, useServiceBySlug } from '../site-data-context'
 
-const STATS = [
-  { value: 99.97, suffix: '%', label: '12-month uptime' },
-  { value: 280, suffix: '+', label: 'Edge locations' },
-  { value: 30, suffix: 's', label: 'Avg. deploy time' },
-  { value: 50, suffix: 'ms', label: 'Global TTFB' },
-]
-
 const DEPLOY_FLOW = [
   { icon: GitBranch, title: 'Push to Git', desc: 'Connect your GitHub repo. Every push to main triggers a build.', color: 'from-indigo-400 to-indigo-500' },
   { icon: Cpu, title: 'Auto Build', desc: 'We detect your framework, install deps, and build in an isolated container.', color: 'from-indigo-500 to-indigo-600' },
-  { icon: Cloud, title: 'Deploy', desc: 'Zero-downtime rolling deploy to the edge. Your new version is live in seconds.', color: 'from-indigo-600 to-indigo-700' },
-  { icon: Gauge, title: 'Scale', desc: 'Autoscaling handles traffic spikes automatically. Pay only for what you use.', color: 'from-indigo-500 to-indigo-700' },
+  { icon: Cloud, title: 'Deploy', desc: 'The new version replaces the old one on your server once the build succeeds.', color: 'from-indigo-600 to-indigo-700' },
+  { icon: Activity, title: 'Monitor', desc: 'Uptime checks tell you when the site stops responding, and when it recovers.', color: 'from-indigo-500 to-indigo-700' },
 ]
 
 const FEATURES = [
   { icon: Lock, title: 'Automatic SSL', desc: 'Free Let\u2019s Encrypt certificates, auto-renewed and auto-installed. Never think about HTTPS again.' },
-  { icon: Globe, title: 'Global CDN', desc: 'Static assets served from 280+ edge locations. Sub-50ms TTFB anywhere on earth.' },
-  { icon: RotateCcw, title: 'Instant Rollbacks', desc: 'Every deploy is immutable and versioned. Bad push? Roll back in one click, zero downtime.' },
-  { icon: Activity, title: 'Real-time Logs', desc: 'Stream build, runtime, and access logs live. Filter, search, and export on demand.' },
-  { icon: Network, title: 'Custom Domains', desc: 'Unlimited custom domains per project. DNS and SSL configured automatically.' },
-  { icon: HardDrive, title: 'Managed Postgres', desc: 'Add a database with one click. Daily backups, point-in-time recovery, read replicas.' },
-  { icon: Zap, title: 'Cron & Workers', desc: 'Schedule background jobs and run long-lived workers alongside your web service.' },
-  { icon: Shield, title: 'DDoS Protection', desc: 'Enterprise-grade DDoS mitigation and WAF included on every plan, at no extra cost.' },
-]
-
-const REGIONS = [
-  { city: 'Mogadishu', region: 'East Africa' },
-  { city: 'Nairobi', region: 'East Africa' },
-  { city: 'Cape Town', region: 'Africa' },
-  { city: 'Dubai', region: 'Middle East' },
-  { city: 'Frankfurt', region: 'Europe' },
-  { city: 'London', region: 'Europe' },
-  { city: 'New York', region: 'N. America' },
-  { city: 'San Francisco', region: 'N. America' },
-  { city: 'Singapore', region: 'Asia' },
-  { city: 'Tokyo', region: 'Asia' },
-  { city: 'Sydney', region: 'Oceania' },
-  { city: 'São Paulo', region: 'S. America' },
-]
-
-const BENCHMARKS = [
-  { label: 'Cold start', us: '180ms', them: '2.4s', win: true },
-  { label: 'Deploy time', us: '30s', them: '8m', win: true },
-  { label: 'TTFB (p95)', us: '48ms', them: '320ms', win: true },
-  { label: 'Rollback', us: '1 click', them: 'manual', win: true },
+  { icon: RotateCcw, title: 'Instant Rollbacks', desc: 'Earlier deployments are kept. Bad push? Roll back to a previous one from the panel.' },
+  { icon: Activity, title: 'Real-time Logs', desc: 'Follow build and runtime logs from the panel while they happen.' },
+  { icon: Network, title: 'Custom Domains', desc: 'Connect your own domains. DNS and SSL are set up for you.' },
+  { icon: HardDrive, title: 'Databases & Backups', desc: 'Create databases from the panel and take backups of your site and data.' },
+  { icon: Zap, title: 'Cron Jobs', desc: 'Schedule recurring jobs for your site from the panel.' },
 ]
 
 const FALLBACK_FAQS = [
@@ -70,15 +38,15 @@ const FALLBACK_FAQS = [
   },
   {
     q: 'Do you support custom domains?',
-    a: 'Yes — every plan supports unlimited custom domains. We auto-provision SSL and configure DNS records for you.',
+    a: 'Yes. Connect your own domain or register one with us; we issue the SSL certificate and set up the DNS records for you.',
   },
   {
-    q: 'What is your uptime SLA?',
-    a: 'Business and Enterprise plans include a 99.9% uptime SLA with service credits if we miss it. Historical uptime is 99.97% over the last 12 months.',
+    q: 'Is there an uptime guarantee?',
+    a: 'There is no contractual uptime SLA. We monitor the platform and publish incidents and maintenance on our status page at /status.',
   },
   {
-    q: 'Can I scale vertically and horizontally?',
-    a: 'Yes. Adjust RAM/CPU per project at any time, and enable autoscaling for stateless web services to handle traffic spikes.',
+    q: 'Can I get more resources later?',
+    a: 'Yes. You can move to a larger plan at any time. Resources are fixed per plan; there is no autoscaling.',
   },
 ]
 
@@ -91,12 +59,6 @@ export function HostingPage({ onGetStarted }: HostingPageProps) {
   const { getContent } = useSiteContent()
   const service = useServiceBySlug('web-hosting')
   const faqs = service?.faqs?.length ? service.faqs : FALLBACK_FAQS
-  const stat0 = useCountUp<HTMLParagraphElement>(STATS[0].value, 1800)
-  const stat1 = useCountUp<HTMLParagraphElement>(STATS[1].value, 1800)
-  const stat2 = useCountUp<HTMLParagraphElement>(STATS[2].value, 1800)
-  const stat3 = useCountUp<HTMLParagraphElement>(STATS[3].value, 1800)
-  const statRefs = [stat0, stat1, stat2, stat3]
-
   return (
     <>
       <PageHero
@@ -105,24 +67,6 @@ export function HostingPage({ onGetStarted }: HostingPageProps) {
         subtitle={getContent('svc.web-hosting.hero.subtitle')}
       />
 
-      {/* Infra stats */}
-      <section className="border-b bg-background py-12">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-6">
-            {STATS.map((s, i) => (
-              <ScrollReveal key={s.label} delay={i * 80}>
-                <div className="rounded-2xl glass-light dark:glass p-5 text-center shadow-modern">
-                  <p ref={statRefs[i].ref} className="text-3xl sm:text-4xl font-extrabold text-gradient-brand">
-                    {statRefs[i].value}{s.suffix}
-                  </p>
-                  <p className="text-xs sm:text-sm text-muted-foreground mt-1">{s.label}</p>
-                </div>
-              </ScrollReveal>
-            ))}
-          </div>
-        </div>
-      </section>
-
       {/* Deploy flow */}
       <section className="py-24 bg-background">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
@@ -130,7 +74,7 @@ export function HostingPage({ onGetStarted }: HostingPageProps) {
             <div className="text-center mb-16">
               <Badge variant="outline" className="mb-4 border-indigo-500/30 text-indigo-600 dark:text-indigo-400">Deploy Flow</Badge>
               <h2 className="text-3xl sm:text-4xl font-extrabold tracking-tight"><span className="text-gradient-brand">{getContent('svc.web-hosting.deploy.title')}</span></h2>
-              <p className="mt-3 text-muted-foreground max-w-2xl mx-auto">No SSH, no YAML, no DevOps hire required. Connect your repo and watch it ship.</p>
+              <p className="mt-3 text-muted-foreground max-w-2xl mx-auto">Connect your repository and the panel builds and deploys it for you.</p>
             </div>
           </ScrollReveal>
           <div className="grid grid-cols-1 md:grid-cols-4 gap-6 relative">
@@ -169,7 +113,7 @@ export function HostingPage({ onGetStarted }: HostingPageProps) {
             <div className="text-center mb-14">
               <Badge variant="outline" className="mb-4 border-indigo-500/30 text-indigo-600 dark:text-indigo-400">Features</Badge>
               <h2 className="text-3xl sm:text-4xl font-extrabold tracking-tight"><span className="text-gradient-brand">{getContent('svc.web-hosting.features.title')}</span></h2>
-              <p className="mt-3 text-muted-foreground max-w-2xl mx-auto">Every plan ships with the full feature set. You only pay for compute and bandwidth.</p>
+              <p className="mt-3 text-muted-foreground max-w-2xl mx-auto">What you can use on our hosting plans. Limits differ per plan — see pricing below.</p>
             </div>
           </ScrollReveal>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
@@ -194,64 +138,21 @@ export function HostingPage({ onGetStarted }: HostingPageProps) {
         </div>
       </section>
 
-      {/* Edge network + benchmarks */}
+      {/* Monitoring + status */}
       <section className="py-24 bg-background">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-12 items-center">
-            <ScrollReveal>
-              <Badge variant="outline" className="mb-4 border-indigo-500/30 text-indigo-600 dark:text-indigo-400">Global Network</Badge>
-              <h2 className="text-3xl sm:text-4xl font-extrabold tracking-tight mb-4"><span className="text-gradient-brand">{getContent('svc.web-hosting.edge.title')}</span></h2>
-              <p className="text-muted-foreground leading-relaxed mb-6">
-                Your content is replicated across a global anycast network. Whichever region your users hit, the nearest edge node responds — typically in under 50ms.
-              </p>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                {REGIONS.map((r) => (
-                  <div key={r.city} className="flex items-center gap-2 rounded-lg border bg-card/60 px-3 py-2">
-                    <Globe className="size-3.5 text-indigo-500 shrink-0" />
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold truncate">{r.city}</p>
-                      <p className="text-[10px] text-muted-foreground truncate">{r.region}</p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </ScrollReveal>
-            <ScrollReveal delay={150}>
-              <Card className="relative overflow-hidden border-indigo-500/30 shadow-glow-indigo bg-card/80 backdrop-blur-sm">
-                <div className="absolute -top-20 -end-20 size-56 rounded-full bg-indigo-500/15 blur-3xl" />
-                <CardContent className="p-6 sm:p-8 relative">
-                  <div className="flex items-center gap-3 mb-6">
-                    <div className="flex size-11 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-indigo-700 text-white shadow-glow-indigo">
-                      <Gauge className="size-5" />
-                    </div>
-                    <div>
-                      <h3 className="text-lg font-bold">Apsamo Technology vs. The Rest</h3>
-                      <p className="text-xs text-muted-foreground">Real benchmarks, same workload</p>
-                    </div>
-                  </div>
-                  <div className="space-y-3">
-                    {BENCHMARKS.map((b) => (
-                      <div key={b.label} className="grid grid-cols-3 items-center gap-2 rounded-xl bg-muted/40 p-3">
-                        <span className="text-sm font-medium">{b.label}</span>
-                        <div className="text-center">
-                          <div className="inline-flex items-center gap-1 rounded-md bg-indigo-500/15 px-2 py-0.5 text-sm font-bold text-indigo-600 dark:text-indigo-300">
-                            <Check className="size-3" /> {b.us}
-                          </div>
-                          <p className="text-[10px] text-muted-foreground mt-0.5">Apsamo Technology</p>
-                        </div>
-                        <div className="text-center">
-                          <div className="inline-flex items-center gap-1 rounded-md bg-muted px-2 py-0.5 text-sm font-medium text-muted-foreground">
-                            {b.them}
-                          </div>
-                          <p className="text-[10px] text-muted-foreground mt-0.5">Others</p>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </CardContent>
-              </Card>
-            </ScrollReveal>
-          </div>
+        <div className="mx-auto max-w-3xl px-4 sm:px-6 lg:px-8 text-center">
+          <ScrollReveal>
+            <Badge variant="outline" className="mb-4 border-indigo-500/30 text-indigo-600 dark:text-indigo-400">Monitoring</Badge>
+            <h2 className="text-3xl sm:text-4xl font-extrabold tracking-tight mb-4"><span className="text-gradient-brand">{getContent('svc.web-hosting.edge.title')}</span></h2>
+            <p className="text-muted-foreground leading-relaxed mb-6">
+              Add an uptime monitor to your site and we alert you in the panel and by email when it stops responding, and again when it is back.
+              Platform incidents and planned maintenance are published on our public status page.
+            </p>
+            <a href="/status" className="inline-flex items-center gap-2 rounded-md border px-5 h-11 text-sm font-medium hover:bg-muted transition-colors">
+              <Activity className="size-4 text-indigo-500" />
+              View system status
+            </a>
+          </ScrollReveal>
         </div>
       </section>
 
@@ -263,7 +164,7 @@ export function HostingPage({ onGetStarted }: HostingPageProps) {
             <div className="text-center mb-10">
               <Badge variant="outline" className="mb-4 border-indigo-500/30 text-indigo-600 dark:text-indigo-400">Pricing</Badge>
               <h2 className="text-3xl sm:text-4xl font-extrabold tracking-tight"><span className="text-gradient-brand">{getContent('svc.web-hosting.pricing.title')}</span></h2>
-              <p className="mt-3 text-muted-foreground">Start small and upgrade in one click. No downtime, no migration.</p>
+              <p className="mt-3 text-muted-foreground">Start small and move to a larger plan when you need it.</p>
             </div>
           </ScrollReveal>
           <HostingPlansSection onGetStarted={() => onGetStarted()} />
@@ -297,7 +198,7 @@ export function HostingPage({ onGetStarted }: HostingPageProps) {
         <div className="relative z-10 mx-auto max-w-3xl px-4 sm:px-6 lg:px-8 text-center py-24">
           <ScrollReveal>
             <h2 className="text-3xl sm:text-5xl font-extrabold tracking-tight mb-4"><span className="text-gradient-brand">{getContent('svc.web-hosting.cta.title')}</span></h2>
-            <p className="text-zinc-300 text-lg mb-8 max-w-xl mx-auto">Connect a repo, pick a plan, and go live in under five minutes. No credit card to start.</p>
+            <p className="text-zinc-300 text-lg mb-8 max-w-xl mx-auto">Create an account, pick a plan, and deploy your site from the panel.</p>
             <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
               <Button size="lg" className="btn-shimmer bg-indigo-500 hover:bg-indigo-600 text-white px-10 h-12 border-0 shadow-glow-indigo hover:scale-105 transition-all" onClick={onGetStarted}>
                 <Server className="size-4 me-2" />

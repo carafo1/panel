@@ -59,6 +59,7 @@ export async function GET(
     // already trusted and do not require DNS verification.
     const requiresVerification =
       domain.provider === 'custom' ||
+      domain.provider === 'external' ||
       domain.status === 'pending_verification'
 
     if (!domain.verification) {
@@ -76,12 +77,15 @@ export async function GET(
     }
 
     const code = domain.verification.verificationCode
+    // Claims made from "Connect a domain you own" publish the challenge at
+    // _apsamo-verify.<domain>; older custom-domain codes live at the apex.
+    const txtName = code.startsWith('apsamo-domain-verification=') ? '_apsamo-verify' : '@'
 
     return NextResponse.json({
       code,
-      txtName: '@',
+      txtName,
       txtValue: code,
-      instructions: `Add a TXT record with name @ and value: ${code}`,
+      instructions: `Add a TXT record with name ${txtName} and value: ${code}`,
       verified: domain.verification.verified,
       verifiedAt: domain.verification.verifiedAt,
       requiresVerification,

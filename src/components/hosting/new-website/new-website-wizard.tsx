@@ -218,6 +218,22 @@ export default function NewWebsiteWizard({
   const [confirmClose, setConfirmClose] = useState(false)
 
   const plan = usePlanUsage(open && !intoExisting)
+  /** Set when no server can take a new website right now (checked on open, before any upload). */
+  const [capacityMessage, setCapacityMessage] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!open || intoExisting) return
+    let cancelled = false
+    void fetch('/api/hosting/capacity', { credentials: 'same-origin', cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!cancelled) setCapacityMessage(d && d.available === false ? String(d.message || '') || 'New websites cannot be created right now.' : null)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [open, intoExisting])
   const headingRef = useRef<HTMLHeadingElement | null>(null)
   const bodyRef = useRef<HTMLDivElement | null>(null)
 
@@ -403,7 +419,7 @@ export default function NewWebsiteWizard({
     return total ? Math.floor((loaded / total) * 100) : 0
   })()
 
-  const blocked = !intoExisting && (plan.atLimit || plan.noPlan)
+  const blocked = !intoExisting && (plan.atLimit || plan.noPlan || capacityMessage !== null)
 
   // ── Navigation ───────────────────────────────────────────────────────
   const goNext = async () => {
@@ -736,6 +752,12 @@ export default function NewWebsiteWizard({
                 )
               ) : (
                 <>
+                  {capacityMessage !== null && (
+                    <div role="alert" className="mb-5 rounded-lg border border-destructive/30 bg-destructive/5 p-4">
+                      <p className="text-sm font-medium">New websites are paused</p>
+                      <p className="mt-1 text-sm text-muted-foreground">{capacityMessage}</p>
+                    </div>
+                  )}
                   {blocked && step !== 'goal' ? (
                     <div className="mb-5">
                       <PlanBlocker usage={plan} onDone={onClose} />

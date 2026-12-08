@@ -10,16 +10,9 @@ const VALUES = [
   { icon: Target, title: 'Craftsmanship', desc: 'We sweat every detail — from pixel-perfect UI to sub-100ms API responses. Quality is non-negotiable.' },
   { icon: Heart, title: 'Developer-first', desc: 'Every decision starts with: "Would I want to use this?" We build the tools we wished existed.' },
   { icon: Zap, title: 'Speed', desc: 'Fast to deploy, fast to load, fast to scale. Performance is a feature, and we obsess over it.' },
-  { icon: Shield, title: 'Reliability', desc: '99.9% uptime isn\'t a goal — it\'s the baseline. Your apps deserve infrastructure that never sleeps.' },
+  { icon: Shield, title: 'Reliability', desc: 'We monitor the platform continuously and publish incidents and maintenance openly on our status page.' },
   { icon: Users, title: 'Community', desc: 'Open by default. We contribute to the tools we use and listen closely to the developers we serve.' },
   { icon: Rocket, title: 'Ambition', desc: 'We\'re building the platform we wish we had a decade ago — and the one we\'ll need a decade from now.' },
-]
-
-const STATS = [
-  { value: '2024', label: 'Founded' },
-  { value: '40+', label: 'Team members' },
-  { value: '12', label: 'Countries' },
-  { value: '50K+', label: 'Active users' },
 ]
 
 export function AboutPage() {
@@ -49,22 +42,6 @@ export function AboutPage() {
               </p>
             </div>
           </ScrollReveal>
-        </div>
-      </section>
-
-      {/* Stats */}
-      <section className="py-16 bg-muted/30">
-        <div className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8">
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-6 text-center">
-            {STATS.map((stat, i) => (
-              <StaggerCard key={stat.label} index={i}>
-                <div>
-                  <p className="text-3xl sm:text-4xl font-extrabold text-gradient-brand">{stat.value}</p>
-                  <p className="text-sm text-muted-foreground mt-1">{stat.label}</p>
-                </div>
-              </StaggerCard>
-            ))}
-          </div>
         </div>
       </section>
 

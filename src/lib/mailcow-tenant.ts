@@ -46,12 +46,14 @@ export async function resolveMailTenant(
   /** Team permission needed (lib/project-access). Mail settings are "data". */
   permission: ProjectPermission = 'data'
 ): Promise<MailTenant> {
-  if (!isMailcowConfigured()) {
-    throw new MailAccessError('Email hosting is not configured on this server', 503)
-  }
-
+  // Authenticate first: an anonymous caller gets 401, never a hint about
+  // how this server is set up.
   const auth = await authenticateRequest(request)
   if (!auth) throw new MailAccessError('Invalid or expired token', 401)
+
+  if (!isMailcowConfigured()) {
+    throw new MailAccessError('Email hosting is not available yet. Please try again later.', 503)
+  }
 
   // Owner, platform admin, or a team member whose role allows `permission`.
   const access = await getProjectAccess(auth, projectId)

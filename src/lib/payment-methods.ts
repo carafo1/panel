@@ -176,7 +176,7 @@ export async function getActivePaymentMethods(): Promise<PaymentMethod[]> {
     where: { active: true },
     orderBy: { sortOrder: 'asc' },
   })
-  return rows.map(rowToMethod).filter((m) => gatewayUsable(m.method))
+  return rows.map(rowToMethod).filter((m) => gatewayUsable(m.method, m.config))
 }
 
 /**
@@ -184,8 +184,12 @@ export async function getActivePaymentMethods(): Promise<PaymentMethod[]> {
  * payment. That is fine while developing; in production it handed out paid
  * plans for nothing, so there the method is treated as unavailable.
  */
-function gatewayUsable(method: string): boolean {
+function gatewayUsable(method: string, config?: unknown): boolean {
   if (demoPaymentsAllowed()) return true
+  // In production, placeholder bank details are never shown to a paying
+  // customer: they would send real money to "Bank of Example". (Switching the
+  // method on is refused too — see togglePaymentMethod.)
+  if (method === 'manual' && config !== undefined && manualConfigIsPlaceholder(config)) return false
   if (method === 'stripe') return !isStripeDemoMode()
   if (method === 'waafi') return isWaafiConfigured()
   return true
@@ -217,13 +221,87 @@ export async function getPaymentMethod(
 }
 
 /**
+ * True while the Manual / Bank Transfer config still holds the seeded example
+ * details (or none at all). Activating it then would tell customers to pay
+ * "Bank of Example", account 0000-0000-0000.
+ */
+export function manualConfigIsPlaceholder(config: unknown): boolean {
+  const c = (config && typeof config === 'object' ? config : {}) as Record<string, unknown>
+  const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
+  const isPlaceholderNumber = (v: string) => /^[0\s-]+$/.test(v)
+
+  const accounts = Array.isArray(c.accounts) ? (c.accounts as Array<Record<string, unknown>>) : []
+  const realAccount = accounts.some((a) => {
+    if (!a || typeof a !== 'object') return false
+    const label = str(a.label)
+    const number = str(a.accountNumber) || str(a.iban) || str(a.phone)
+    return !!label && !/bank of example/i.test(label) && !!number && !isPlaceholderNumber(number)
+  })
+  if (realAccount) return false
+
+  const bank = str(c.bankName)
+  const number = str(c.accountNumber) || str(c.iban) || str(c.mobileMoney)
+  if (/bank of example/i.test(bank)) return true
+  if (!number || isPlaceholderNumber(number)) return true
+  return false
+}
+
+export const MANUAL_PLACEHOLDER_ERROR =
+  'Manual / Bank Transfer still has the example bank details ("Bank of Example"). Enter your real account details before turning it on.'
+
+/**
+ * Where a customer sends an offline payment, in the shape the Billing UI
+ * renders: several accounts (banks, mobile money) or the legacy single one.
+ */
+export function manualPaymentDetails(config: unknown, reference: string | null) {
+  const c = (config && typeof config === 'object' ? config : {}) as Record<string, unknown>
+  const str = (k: string, o: Record<string, unknown> = c) =>
+    typeof o[k] === 'string' && (o[k] as string).trim() ? (o[k] as string) : null
+  let accounts = (Array.isArray(c.accounts) ? c.accounts : [])
+    .filter((a): a is Record<string, unknown> => !!a && typeof a === 'object')
+    .map((o) => ({
+      label: str('label', o),
+      type: str('type', o) || 'bank',
+      accountName: str('accountName', o),
+      accountNumber: str('accountNumber', o),
+      iban: str('iban', o),
+      swift: str('swift', o),
+      phone: str('phone', o),
+      note: str('note', o),
+    }))
+    .filter((a) => a.label)
+  if (!accounts.length && (str('bankName') || str('accountNumber'))) {
+    accounts = [
+      {
+        label: str('bankName') || 'Bank transfer',
+        type: 'bank',
+        accountName: str('accountName'),
+        accountNumber: str('accountNumber'),
+        iban: str('iban'),
+        swift: str('swift'),
+        phone: str('mobileMoney'),
+        note: null,
+      },
+    ]
+  }
+  return { reference, instructions: str('instructions'), accounts }
+}
+
+/**
  * Toggle a payment method active/inactive. Super admin only.
+ * Refuses to switch Manual on while it still has the example bank details.
  */
 export async function togglePaymentMethod(
   method: string,
   active: boolean
-): Promise<{ success: boolean }> {
+): Promise<{ success: boolean; error?: string; code?: string }> {
   await ensurePaymentMethodsSeeded()
+  if (active && method === 'manual') {
+    const current = await getPaymentMethod('manual')
+    if (current && manualConfigIsPlaceholder(current.config)) {
+      return { success: false, error: MANUAL_PLACEHOLDER_ERROR, code: 'PLACEHOLDER_BANK_DETAILS' }
+    }
+  }
   try {
     await db.paymentMethodSetting.update({
       where: { method },
@@ -283,9 +361,9 @@ export async function resolveActiveMethod(
   if (!method || typeof method !== 'string') return null
   const m = await getPaymentMethod(method)
   if (!m || !m.active) return null
-  if (!gatewayUsable(m.method)) {
+  if (!gatewayUsable(m.method, m.config)) {
     console.error(
-      `[payment-methods] "${m.method}" is enabled but has no real credentials — refusing to simulate a payment in production`
+      `[payment-methods] "${m.method}" is enabled but has no real credentials or account details — refusing it`
     )
     return null
   }

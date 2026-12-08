@@ -28,9 +28,10 @@ export async function DELETE(
 
     const { keyId } = await params
 
-    // Find the API key and verify ownership
-    const apiKey = await db.apiKey.findUnique({
-      where: { id: keyId },
+    // Scoped to the caller: someone else's key answers 404 exactly like a
+    // key that does not exist, so ids cannot be probed.
+    const apiKey = await db.apiKey.findFirst({
+      where: { id: keyId, userId: decoded.userId },
     })
 
     if (!apiKey) {
@@ -40,18 +41,11 @@ export async function DELETE(
       )
     }
 
-    if (apiKey.userId !== decoded.userId) {
-      return NextResponse.json(
-        { error: 'You can only delete your own API keys' },
-        { status: 403 }
-      )
-    }
-
     const keyName = apiKey.name
     const keyPrefix = apiKey.prefix
 
-    await db.apiKey.delete({
-      where: { id: keyId },
+    await db.apiKey.deleteMany({
+      where: { id: keyId, userId: decoded.userId },
     })
 
     // Audit API key deletion

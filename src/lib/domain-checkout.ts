@@ -26,6 +26,7 @@ import { nextInvoiceNumber, markInvoicePaid } from './invoices'
 import { isRegistrarManaged, registrarUnavailableReason } from './domain-ownership'
 import { checkLimit } from './plan-limits'
 import { encrypt, decrypt } from './encryption'
+import { isDisplaceableClaim } from './domain-verification'
 import {
   runRegistrationPipeline,
   runRenewalPipeline,
@@ -112,6 +113,15 @@ export interface CreateDomainOrderInput {
   projectId?: string | null
   successUrl?: string
   cancelUrl?: string
+  /**
+   * Internal (expiry sweep only, never from a request body): raise the order
+   * and invoice without starting a gateway payment. The invoice is settled
+   * from wallet credit or paid by the customer; fulfilment follows payment
+   * exactly as for any other order.
+   */
+  invoiceOnly?: boolean
+  /** Internal: the expiry this automatic renewal is for (idempotency key). */
+  autoRenewFor?: string
 }
 
 export interface CreateDomainOrderResult {
@@ -142,6 +152,20 @@ const FQDN_REGEX =
   /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/
 
 const MAX_YEARS = 10
+const YEAR_MS = 365.25 * 24 * 60 * 60 * 1000
+
+/**
+ * Most years a renewal may add. Registries cap a registration at 10 years
+ * from today, so a domain with 2.4 years left can take at most 7 more. An
+ * unknown expiry is treated as one year left (conservative).
+ */
+export function maxRenewYears(expiresAt: Date | string | null | undefined, now: Date = new Date()): number {
+  if (!expiresAt) return MAX_YEARS - 1
+  const exp = new Date(expiresAt).getTime()
+  if (!Number.isFinite(exp)) return MAX_YEARS - 1
+  const remaining = Math.max(0, (exp - now.getTime()) / YEAR_MS)
+  return Math.max(0, Math.floor(MAX_YEARS - remaining))
+}
 
 /** ISO-3166 alpha-2, which is what registrars require. */
 const COUNTRY_REGEX = /^[A-Za-z]{2}$/
@@ -222,7 +246,8 @@ export async function quoteDomainOrder(
 
   // A transfer buys exactly one year of extension regardless of what the
   // customer picked — charging for more would be taking money for nothing.
-  const billableYears = kind === 'transfer' ? 1 : years
+  const billableYears =
+    kind === 'transfer' ? 1 : Math.min(Math.max(Math.floor(Number(years)) || 1, 1), MAX_YEARS)
 
   return {
     domain,
@@ -278,9 +303,20 @@ export async function createDomainOrder(
       }
     }
 
-    const existing = await db.domain.findUnique({ where: { name: domain } })
-    // A previously deleted record must not block a fresh purchase.
-    if (existing && existing.status !== 'deleted') {
+    const existing = await db.domain.findUnique({
+      where: { name: domain },
+      include: { verification: { select: { verified: true } } },
+    })
+    // A previously deleted record must not block a fresh purchase, and
+    // neither does an unproven "connect a domain you own" claim (it is
+    // replaced when the registration completes). The buyer's own claim
+    // does not block them either.
+    if (
+      existing &&
+      existing.status !== 'deleted' &&
+      !(existing.userId === input.userId && !existing.externalId) &&
+      !(await isDisplaceableClaim(existing))
+    ) {
       return { success: false, error: 'That domain is already in an account here.' }
     }
 
@@ -326,9 +362,28 @@ export async function createDomainOrder(
       if (contactError) return { success: false, error: contactError }
       // A domain already in ANOTHER customer's account here cannot be
       // transferred into this one (refused before taking money).
-      const held = await db.domain.findUnique({ where: { name: domain } })
-      if (held && held.status !== 'deleted' && held.userId !== input.userId) {
+      const held = await db.domain.findUnique({
+        where: { name: domain },
+        include: { verification: { select: { verified: true } } },
+      })
+      if (held && held.status !== 'deleted' && held.userId !== input.userId && !(await isDisplaceableClaim(held))) {
         return { success: false, error: 'That domain is already in an account here.' }
+      }
+      // Already ours, in this account: there is nothing to transfer, and
+      // the registry would reject it after we had taken the money.
+      if (held && held.status !== 'deleted' && held.userId === input.userId && isRegistrarManaged(held)) {
+        return { success: false, error: 'This domain is already registered through us in your account. Renew it instead.' }
+      }
+      const inFlight = await db.domainOrder.findFirst({
+        where: {
+          domainName: domain,
+          type: 'transfer',
+          status: { in: ['pending_payment', 'processing', 'transfer_pending', 'retry_pending', 'manual_review'] },
+        },
+        select: { id: true, userId: true, status: true },
+      })
+      if (inFlight && (inFlight.userId !== input.userId || inFlight.status !== 'pending_payment')) {
+        return { success: false, error: 'A transfer for this domain is already in progress.' }
       }
     }
 
@@ -351,6 +406,48 @@ export async function createDomainOrder(
         return {
           success: false,
           error: registrarUnavailableReason(owned),
+        }
+      }
+      // Registry cap: never sell years the registry will refuse.
+      const maxYears = maxRenewYears(owned.expiresAt)
+      if (maxYears < 1) {
+        return { success: false, error: 'This domain is already registered for the maximum 10 years.' }
+      }
+      if (Math.floor(Number(input.years) || 1) > maxYears) {
+        return {
+          success: false,
+          error: `This domain can be renewed for at most ${maxYears} more year${maxYears === 1 ? '' : 's'} (registrations are capped at 10 years).`,
+        }
+      }
+      // A renewal already being delivered must not be bought twice.
+      const running = await db.domainOrder.findFirst({
+        where: { domainId: owned.id, type: 'renew', status: { in: ['processing', 'retry_pending', 'manual_review'] } },
+        select: { id: true },
+      })
+      if (running) {
+        return { success: false, error: 'A renewal for this domain is already being processed.' }
+      }
+      // An unpaid automatic-renewal invoice (no gateway session behind it)
+      // is superseded by the customer's own renewal: cancel it so they are
+      // not asked to pay twice. Orders with a gateway payment are left alone.
+      if (!input.invoiceOnly) {
+        const stale = await db.domainOrder.findMany({
+          where: { domainId: owned.id, type: 'renew', status: 'pending_payment' },
+          select: { id: true, metadata: true },
+        })
+        for (const o of stale) {
+          let m: Record<string, unknown> = {}
+          try { m = o.metadata ? JSON.parse(o.metadata) : {} } catch { m = {} }
+          if (!m.autoRenewFor || m.paymentId) continue
+          const cancelled = await db.domainOrder.updateMany({
+            where: { id: o.id, status: 'pending_payment' },
+            data: { status: 'cancelled' },
+          })
+          if (cancelled.count === 1) {
+            await db.invoice
+              .updateMany({ where: { orderId: o.id, status: { in: ['pending', 'unpaid'] }, amountPaid: 0, creditApplied: 0 }, data: { status: 'void' } })
+              .catch(() => {})
+          }
         }
       }
     }
@@ -402,6 +499,7 @@ export async function createDomainOrder(
         authCodeEnc: input.authCode ? encrypt(input.authCode.trim()) : null,
         projectId: input.projectId || null,
         requestedYears: years,
+        ...(input.autoRenewFor ? { autoRenewFor: input.autoRenewFor } : {}),
       }),
     },
   })
@@ -440,6 +538,19 @@ export async function createDomainOrder(
       invoiceNumber: number,
     }
   })
+
+  // ── Invoice-only (automatic renewal): no gateway session ────────────
+  if (input.invoiceOnly) {
+    return {
+      success: true,
+      orderId: order.id,
+      invoiceId: invoice.id,
+      invoiceNumber,
+      amount: quote.total,
+      currency: quote.currency,
+      status: 'invoice_raised',
+    }
+  }
 
   // ── Take the money ──────────────────────────────────────────────────
   const appUrl = process.env.NEXT_PUBLIC_APP_URL || ''

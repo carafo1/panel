@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
 import { isGithubDemoMode } from '@/lib/github'
+import { toSafeIntegration } from '@/lib/github-token'
 
 /**
  * GET /api/github/me
@@ -44,23 +45,7 @@ export async function GET(req: NextRequest) {
     })
 
     return NextResponse.json({
-      integration: integration
-        ? {
-            id: integration.id,
-            userId: integration.userId,
-            projectId: integration.projectId,
-            githubId: integration.githubId,
-            username: integration.username,
-            repoFullName: integration.repoFullName,
-            repoUrl: integration.repoUrl,
-            branch: integration.branch,
-            autoDeploy: integration.autoDeploy,
-            webhookId: integration.webhookId,
-            hasToken: !!integration.accessToken,
-            createdAt: integration.createdAt,
-            updatedAt: integration.updatedAt,
-          }
-        : null,
+      integration: integration ? toSafeIntegration(integration) : null,
       oauthEnabled,
       demoMode,
     })

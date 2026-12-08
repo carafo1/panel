@@ -16,12 +16,12 @@
  *       runs on the host. Localhost jobs are fired by the in-process
  *       scheduler; no host crontab is written.
  *
- *   - REMOTE servers WITH a real Docker container:
- *       The container's own crontab is the source of truth (synced via
- *       `syncCrontab` using a portable `docker cp` approach). The in-process
- *       scheduler is STILL registered so the panel can also fire the job
- *       (executing via `docker exec`), but the container cron daemon is
- *       authoritative for remote hosts.
+ *   - ONE place runs jobs: the panel's in-process scheduler, on every
+ *       server type. Remote jobs used to be written into the container's
+ *       crontab AND registered here, so a job whose container ran a cron
+ *       daemon ran twice. A crontab the panel wrote earlier is now removed
+ *       (clearManagedCrontab), and a per-minute lease in CronLock keeps two
+ *       panel processes from firing the same job.
  *
  *   - No usable execution path (no serverId, or server in demo mode but not
  *       localhost): `executeJobOnce` throws a clear error so the API returns
@@ -53,7 +53,6 @@ import { db } from '@/lib/db'
 import {
   withConnection,
   exec,
-  putFile,
   isServerInDemoMode,
   isLocalHost,
 } from './ssh'
@@ -162,6 +161,151 @@ export function validateCronExpression(expr: string): {
   return { ok: true, message: 'Valid cron expression' }
 }
 
+/** Allowed values per field: minute, hour, day of month, month, day of week. */
+const FIELD_RANGES: ReadonlyArray<readonly [number, number, string]> = [
+  [0, 59, 'minute'],
+  [0, 23, 'hour'],
+  [1, 31, 'day of month'],
+  [1, 12, 'month'],
+  [0, 7, 'day of week'],
+]
+
+/** Limits for customer cron jobs. */
+export const CRON_COMMAND_MAX_BYTES = 2048
+export const CRON_DESCRIPTION_MAX = 200
+/** Jobs may not run more often than this. */
+export const CRON_MIN_INTERVAL_MINUTES = 5
+
+/** Thrown for invalid customer input; the routes turn it into a 400. */
+export class CronInputError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'CronInputError'
+  }
+}
+
+/** Expand one field into its values; null when a value is out of range. */
+function expandField(field: string, min: number, max: number): number[] | null {
+  const out = new Set<number>()
+  for (const part of field.split(',')) {
+    const p = part.trim()
+    const [rangePart, stepPart] = p.split('/')
+    const step = stepPart === undefined ? 1 : Number(stepPart)
+    if (!Number.isInteger(step) || step < 1 || step > max + 1) return null
+    let lo: number
+    let hi: number
+    if (rangePart === '*') {
+      lo = min
+      hi = max
+    } else if (rangePart.includes('-')) {
+      const [a, b] = rangePart.split('-').map(Number)
+      if (!Number.isInteger(a) || !Number.isInteger(b) || a > b) return null
+      lo = a
+      hi = b
+    } else {
+      const n = Number(rangePart)
+      if (!Number.isInteger(n)) return null
+      lo = n
+      // "5/15" means 5, 20, 35, 50 (from 5 to the end).
+      hi = stepPart === undefined ? n : max
+    }
+    if (lo < min || hi > max) return null
+    for (let v = lo; v <= hi; v += step) out.add(v)
+  }
+  return [...out].sort((x, y) => x - y)
+}
+
+/**
+ * Shortest gap in minutes between two runs, judged on the minute field
+ * (the hour and day fields can only make runs rarer). Special strings run
+ * hourly or less often. Null when the expression is not valid.
+ */
+export function cronMinimumIntervalMinutes(expr: string): number | null {
+  const t = (expr || '').trim()
+  if (t.startsWith('@')) return SPECIAL_STRINGS.has(t.toLowerCase()) ? 60 : null
+  const fields = t.split(/\s+/)
+  if (fields.length !== 5) return null
+  const minutes = expandField(fields[0], 0, 59)
+  if (!minutes || minutes.length === 0) return null
+  if (minutes.length === 1) return 60
+  let gap = 60 - minutes[minutes.length - 1] + minutes[0]
+  for (let i = 1; i < minutes.length; i++) gap = Math.min(gap, minutes[i] - minutes[i - 1])
+  return gap
+}
+
+/**
+ * Full check of a schedule for a customer job: syntax, value ranges
+ * (minute 0-59, hour 0-23, day 1-31, month 1-12, weekday 0-7), node-cron's
+ * own parser, and the minimum interval.
+ */
+export function validateCronSchedule(expr: string): { ok: boolean; message: string } {
+  const basic = validateCronExpression(expr)
+  if (!basic.ok) return basic
+  const t = expr.trim()
+  if (!t.startsWith('@')) {
+    const fields = t.split(/\s+/)
+    for (let i = 0; i < 5; i++) {
+      const [min, max, name] = FIELD_RANGES[i]
+      if (!expandField(fields[i], min, max)) {
+        return { ok: false, message: `The ${name} field "${fields[i]}" is out of range (${min}-${max}).` }
+      }
+    }
+    let parsed = false
+    try {
+      parsed = cron.validate(t)
+    } catch {
+      parsed = false
+    }
+    if (!parsed) return { ok: false, message: 'This schedule is not valid.' }
+  }
+  const every = cronMinimumIntervalMinutes(t)
+  if (every !== null && every < CRON_MIN_INTERVAL_MINUTES) {
+    return {
+      ok: false,
+      message: `Jobs can run at most every ${CRON_MIN_INTERVAL_MINUTES} minutes (for example "*/${CRON_MIN_INTERVAL_MINUTES} * * * *").`,
+    }
+  }
+  return { ok: true, message: 'Valid cron expression' }
+}
+
+// Control characters other than tab: a newline would start a second command
+// (and, in a crontab, a second job).
+const CONTROL_RE = /[\u0000-\u0008\u000a-\u001f\u007f]/
+
+/** Validate a job's command; returns the trimmed command or throws CronInputError. */
+export function validateCronCommand(raw: unknown): string {
+  if (typeof raw !== 'string') throw new CronInputError('Command is required')
+  const cmd = raw.trim()
+  if (!cmd) throw new CronInputError('Command is required')
+  if (CONTROL_RE.test(cmd)) throw new CronInputError('The command must be a single line without control characters.')
+  if (Buffer.byteLength(cmd, 'utf8') > CRON_COMMAND_MAX_BYTES) {
+    throw new CronInputError(`The command is too long (at most ${CRON_COMMAND_MAX_BYTES} bytes).`)
+  }
+  return cmd
+}
+
+/** Validate a description; returns it trimmed (or null) or throws CronInputError. */
+export function validateCronDescription(raw: unknown): string | null {
+  if (raw === undefined || raw === null) return null
+  if (typeof raw !== 'string') throw new CronInputError('The description must be text.')
+  const d = raw.trim()
+  if (!d) return null
+  if (CONTROL_RE.test(d)) throw new CronInputError('The description must be a single line.')
+  if (d.length > CRON_DESCRIPTION_MAX) {
+    throw new CronInputError(`The description is too long (at most ${CRON_DESCRIPTION_MAX} characters).`)
+  }
+  return d
+}
+
+/** Validate a schedule; returns it trimmed or throws CronInputError. */
+export function validateCronScheduleInput(raw: unknown): string {
+  if (typeof raw !== 'string' || !raw.trim()) throw new CronInputError('Cron expression is required')
+  if (raw.length > 100) throw new CronInputError('The schedule is too long.')
+  const v = validateCronSchedule(raw)
+  if (!v.ok) throw new CronInputError(v.message)
+  return raw.trim()
+}
+
 // ─── Helpers ─────────────────────────────────────────────────────────────
 
 function shellQuoteLocal(s: string): string {
@@ -261,6 +405,19 @@ export async function startCronScheduler(): Promise<void> {
       console.log(
         `[vps-cron] scheduler started — ${registered}/${jobs.length} enabled job(s) registered`
       )
+      // Jobs run only from here now: remove crontabs earlier versions put
+      // into remote containers, once per project, in the background.
+      const seen = new Set<string>()
+      for (const job of jobs) {
+        const p = job.project
+        if (!p?.serverId || !p.containerName || !p.server || seen.has(p.id)) continue
+        if (isLocalHost(p.server.sshHost) || isServerInDemoMode(p.server)) continue
+        seen.add(p.id)
+        const containerName = p.containerName
+        void getServerCredentials(p.serverId)
+          .then((creds) => withConnection(creds, (client) => clearManagedCrontab(client, containerName)))
+          .catch((err) => console.error(`[vps-cron] could not clear the old crontab of ${p.id}:`, err))
+      }
     } catch (err) {
       console.error('[vps-cron] failed to start scheduler:', err)
       // Leave schedulerStarted=false so a later call can retry.
@@ -308,6 +465,8 @@ function registerScheduledTask(
     job.expression,
     async () => {
       try {
+        // One run per job per minute across every panel process.
+        if (!(await claimScheduledRun(job.id))) return
         await executeJobOnce(job.id)
       } catch (err) {
         // A failing scheduled run must NEVER crash the scheduler.
@@ -326,6 +485,29 @@ function registerScheduledTask(
   )
 
   scheduledTasks.set(job.id, task)
+}
+
+/**
+ * Lease one scheduled run of a job (CronLock row `cronrun:<jobId>`, held
+ * for 55 s). Returns false when another panel process already fired it.
+ */
+async function claimScheduledRun(jobId: string): Promise<boolean> {
+  const name = `cronrun:${jobId}`
+  const now = new Date()
+  const until = new Date(now.getTime() + 55_000)
+  const holder = `${process.pid}-${now.getTime().toString(36)}`
+  try {
+    const taken = await db.cronLock.updateMany({
+      where: { name, lockedUntil: { lte: now } },
+      data: { holder, lockedUntil: until },
+    })
+    if (taken.count === 1) return true
+    if (await db.cronLock.findUnique({ where: { name }, select: { name: true } })) return false
+    await db.cronLock.create({ data: { name, holder, lockedUntil: until } })
+    return true
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -473,13 +655,9 @@ export async function createCronJob(
   projectId: string,
   opts: CreateCronJobInput
 ): Promise<CronJobRow> {
-  const expression = (opts.expression || '').trim()
-  const command = (opts.command || '').trim()
-  if (!expression) throw new Error('Cron expression is required')
-  if (!command) throw new Error('Command is required')
-
-  const valid = validateCronExpression(expression)
-  if (!valid.ok) throw new Error(valid.message)
+  const expression = validateCronScheduleInput(opts.expression)
+  const command = validateCronCommand(opts.command)
+  const description = validateCronDescription(opts.description)
 
   const project = await db.project.findUnique({
     where: { id: projectId },
@@ -492,18 +670,17 @@ export async function createCronJob(
       projectId,
       expression,
       command,
-      description: opts.description?.trim() || null,
+      description,
       enabled: true,
     },
   })
 
-  // ALWAYS register with the in-process scheduler (localhost jobs run here;
-  // remote jobs are also registered as a backup executor).
+  // The in-process scheduler is the only place jobs run.
   await startCronScheduler()
   registerScheduledTask(row, project.server?.sshHost)
 
-  // ONLY sync the container crontab for remote servers with a real container.
-  // Localhost servers are executed by the in-process scheduler — no crontab.
+  // Remove a crontab an earlier version wrote into the container, so the
+  // container's cron daemon cannot run the same jobs a second time.
   if (
     project.serverId &&
     project.containerName &&
@@ -514,10 +691,10 @@ export async function createCronJob(
     try {
       const creds = await getServerCredentials(project.serverId)
       await withConnection(creds, async (client) => {
-        await syncCrontab(client, project.containerName!, projectId)
+        await clearManagedCrontab(client, project.containerName!)
       })
     } catch (err) {
-      console.error('[vps-cron] failed to sync crontab on create:', err)
+      console.error('[vps-cron] failed to clear the container crontab on create:', err)
     }
   }
 
@@ -534,21 +711,9 @@ export async function updateCronJob(
   if (!existing) throw new Error('Cron job not found')
 
   const data: Record<string, unknown> = {}
-  if (patch.expression !== undefined) {
-    const expr = patch.expression.trim()
-    if (!expr) throw new Error('Cron expression cannot be empty')
-    const v = validateCronExpression(expr)
-    if (!v.ok) throw new Error(v.message)
-    data.expression = expr
-  }
-  if (patch.command !== undefined) {
-    const cmd = patch.command.trim()
-    if (!cmd) throw new Error('Command cannot be empty')
-    data.command = cmd
-  }
-  if (patch.description !== undefined) {
-    data.description = patch.description?.trim() || null
-  }
+  if (patch.expression !== undefined) data.expression = validateCronScheduleInput(patch.expression)
+  if (patch.command !== undefined) data.command = validateCronCommand(patch.command)
+  if (patch.description !== undefined) data.description = validateCronDescription(patch.description)
   if (patch.enabled !== undefined) {
     data.enabled = !!patch.enabled
   }
@@ -580,10 +745,10 @@ export async function updateCronJob(
     try {
       const creds = await getServerCredentials(project.serverId)
       await withConnection(creds, async (client) => {
-        await syncCrontab(client, project.containerName!, existing.projectId)
+        await clearManagedCrontab(client, project.containerName!)
       })
     } catch (err) {
-      console.error('[vps-cron] failed to sync crontab on update:', err)
+      console.error('[vps-cron] failed to clear the container crontab on update:', err)
     }
   }
 
@@ -616,15 +781,10 @@ export async function deleteCronJob(jobId: string): Promise<{ ok: boolean }> {
     try {
       const creds = await getServerCredentials(project.serverId)
       await withConnection(creds, async (client) => {
-        await syncCrontab(
-          client,
-          project.containerName!,
-          existing.projectId,
-          jobId
-        )
+        await clearManagedCrontab(client, project.containerName!)
       })
     } catch (err) {
-      console.error('[vps-cron] failed to sync crontab on delete:', err)
+      console.error('[vps-cron] failed to clear the container crontab on delete:', err)
     }
   }
 
@@ -648,71 +808,26 @@ export async function runCronJobNow(jobId: string): Promise<RunCronJobResult> {
   return executeJobOnce(jobId)
 }
 
-// ─── Internal: portable container crontab sync ───────────────────────────
+// ─── Internal: remove the crontab earlier versions wrote ─────────────────
 
 /**
- * Rewrite the entire root crontab inside a container from the DB rows for a
- * project. Portable across Alpine/BusyBox AND Debian-based containers by
- * avoiding `printf`/heredoc quirks — instead:
- *
- *   1. SFTP the new crontab content to a temp file on the remote host.
- *   2. `docker cp <remote-tmp> <container>:/var/spool/cron/crontabs/root`
- *   3. `docker exec <container> sh -c 'mkdir -p /var/spool/cron/crontabs &&
- *      chmod 600 /var/spool/cron/crontabs/root'`
- *   4. Clean up the temp file.
- *
- * `excludeJobId` (when set) omits that job — used by `deleteCronJob` so the
- * crontab is re-synced WITHOUT the deleted job in a single pass.
- *
- * NOTE: only called for REMOTE servers with a real container. Localhost
- * servers are executed by the in-process node-cron scheduler and never touch
- * a container crontab.
+ * Earlier versions copied every job into the container's root crontab as
+ * well as scheduling it here, so a container running a cron daemon ran each
+ * job twice (and a command with a newline could add crontab lines). Jobs now
+ * run only from the panel's scheduler; this removes that crontab, and only
+ * when its first line shows the panel wrote it. Idempotent.
  */
-async function syncCrontab(
+async function clearManagedCrontab(
   client: import('ssh2').Client | LocalClient,
-  containerName: string,
-  projectId: string,
-  excludeJobId?: string
+  containerName: string
 ): Promise<void> {
-  const jobs = await db.cronJob.findMany({
-    where: excludeJobId
-      ? { projectId, id: { not: excludeJobId }, enabled: true }
-      : { projectId, enabled: true },
-  })
-  // Build the new crontab content with a managed-by header.
-  const lines = [
-    '# Managed by Apsamo Panel — DO NOT EDIT MANUALLY',
-    ...jobs.map((j) => `${j.expression} ${j.command}`),
-    '',
-  ]
-  const content = lines.join('\n')
-
-  // 1. Upload the content to a temp file on the remote host (portable: no
-  //    shell-escaping of the content needed — SFTP handles it as bytes).
-  const remoteTmp = `/tmp/apsamo-cron-${Date.now()}-${Math.random()
-    .toString(36)
-    .slice(2)}.txt`
-  await putFile(client, remoteTmp, content, { mode: 0o600 })
-
-  // 2. docker cp into the container + ensure dir/chmod. Using sh -c so the
-  //    mkdir+chmod run inside the container regardless of the container's
-  //    default shell (Alpine=sh, Debian=sh via coreutils).
-  const cpCmd =
-    `docker cp ${shellQuoteLocal(remoteTmp)} ` +
-    `${shellQuoteLocal(containerName)}:/var/spool/cron/crontabs/root && ` +
-    `docker exec ${shellQuoteLocal(containerName)} sh -c ` +
-    shellQuoteLocal(
-      'mkdir -p /var/spool/cron/crontabs && chmod 600 /var/spool/cron/crontabs/root'
-    )
-
-  try {
-    await exec(client, cpCmd, { timeoutMs: 20000 })
-  } finally {
-    // Best-effort cleanup of the temp file on the remote host.
-    await exec(client, `rm -f ${shellQuoteLocal(remoteTmp)}`, {
-      timeoutMs: 5000,
-    }).catch(() => {
-      /* noop */
-    })
-  }
+  if (!isSafeContainerName(containerName)) return
+  const inner =
+    'f=/var/spool/cron/crontabs/root; ' +
+    '[ -f "$f" ] && head -1 "$f" | grep -q "Managed by Apsamo Panel" && rm -f "$f"; true'
+  await exec(
+    client,
+    `docker exec ${shellQuoteLocal(containerName)} sh -c ${shellQuoteLocal(inner)} 2>/dev/null; true`,
+    { timeoutMs: 20000 }
+  )
 }

@@ -268,6 +268,21 @@ function demoState(projectId: string): DemoWp {
 
 // ─── Overview ──────────────────────────────────────────────────────────────
 
+/**
+ * Run shell sections in parallel waves of `wave`, printing their output in
+ * the original order (each into its own temp file, then concatenated).
+ */
+export function buildParallelWpScript(sections: string[], wave = 4): string {
+  const lines = ['D=$(mktemp -d 2>/dev/null || echo /tmp/apsamo-wp-$$); mkdir -p "$D"']
+  sections.forEach((cmd, i) => {
+    lines.push(`( ${cmd} ) > "$D/${i}" 2>/dev/null &`)
+    if ((i + 1) % wave === 0 || i === sections.length - 1) lines.push('wait')
+  })
+  lines.push(`for i in ${sections.map((_, i) => i).join(' ')}; do cat "$D/$i"; done`)
+  lines.push('rm -rf "$D"')
+  return lines.join('\n')
+}
+
 export async function getWordPressOverview(projectId: string): Promise<WpOverview> {
   const { project, demo } = await loadSite(projectId)
   // The site's real domain only; null when none is connected.
@@ -294,16 +309,25 @@ export async function getWordPressOverview(projectId: string): Promise<WpOvervie
   // Each marker is preceded by a bare `echo`: WP-CLI's --format=json output
   // has no trailing newline, so without it the next marker was glued to the
   // JSON ("…}]@@themes") and plugins, themes and admins all parsed as empty.
-  const script = [
-    "echo; echo '@@core'; wp core version 2>/dev/null",
-    "echo; echo '@@update'; wp core check-update --format=json 2>/dev/null",
-    "echo; echo '@@siteurl'; wp option get siteurl 2>/dev/null",
-    "echo; echo '@@maint'; if wp maintenance-mode is-active >/dev/null 2>&1; then echo on; else echo off; fi",
-    "echo; echo '@@debug'; wp config get WP_DEBUG --type=constant 2>/dev/null",
-    "echo; echo '@@plugins'; wp plugin list --fields=name,title,status,version,update,update_version --format=json 2>/dev/null",
-    "echo; echo '@@themes'; wp theme list --fields=name,title,status,version,update,update_version --format=json 2>/dev/null",
-    "echo; echo '@@admins'; wp user list --role=administrator --fields=user_login,user_email --format=json 2>/dev/null",
-  ].join('\n')
+  //
+  // Faster: sections run in two waves of four in parallel (every WP-CLI call
+  // boots WordPress, and the update check waits on wordpress.org), and
+  // read-only calls skip loading plugins and themes. Four at a time, not
+  // eight, so a small container is not pushed towards its memory limit.
+  const S = '--skip-plugins --skip-themes'
+  const script = buildParallelWpScript(
+    [
+      "echo; echo '@@core'; wp core version 2>/dev/null",
+      `echo; echo '@@update'; wp core check-update --format=json ${S} 2>/dev/null`,
+      `echo; echo '@@siteurl'; wp option get siteurl ${S} 2>/dev/null`,
+      "echo; echo '@@maint'; if wp maintenance-mode is-active >/dev/null 2>&1; then echo on; else echo off; fi",
+      "echo; echo '@@debug'; wp config get WP_DEBUG --type=constant 2>/dev/null",
+      `echo; echo '@@plugins'; wp plugin list --fields=name,title,status,version,update,update_version --format=json ${S} 2>/dev/null`,
+      `echo; echo '@@themes'; wp theme list --fields=name,title,status,version,update,update_version --format=json ${S} 2>/dev/null`,
+      `echo; echo '@@admins'; wp user list --role=administrator --fields=user_login,user_email --format=json ${S} 2>/dev/null`,
+    ],
+    4
+  )
   const { output } = await runWp(project, script, 90_000)
 
   const sections: Record<string, string> = {}

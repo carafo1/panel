@@ -21,6 +21,7 @@ import { db } from '@/lib/db'
 import {
   createDomainOrder,
   quoteDomainOrder,
+  maxRenewYears,
   type DomainOrderKind,
   type RegistrantInput,
 } from '@/lib/domain-checkout'
@@ -80,6 +81,31 @@ async function getHandler(request: Request) {
     )
   }
 
+  // A renewal may not take the registration past 10 years from today; the
+  // quote enforces the same cap as the order so the UI can say so first.
+  let maxYears: number | undefined
+  if (kindParam === 'renew') {
+    const owned = await db.domain.findFirst({
+      where: { name: domain, userId: decoded.userId },
+      select: { expiresAt: true },
+    })
+    if (owned) {
+      maxYears = maxRenewYears(owned.expiresAt)
+      if (maxYears < 1 || years > maxYears) {
+        return NextResponse.json(
+          {
+            error:
+              maxYears < 1
+                ? 'This domain is already registered for the maximum 10 years.'
+                : `This domain can be renewed for at most ${maxYears} more year${maxYears === 1 ? '' : 's'}.`,
+            maxYears,
+          },
+          { status: 400 }
+        )
+      }
+    }
+  }
+
   const quote = await quoteDomainOrder(domain, kindParam, years)
   if (!quote) {
     return NextResponse.json(
@@ -93,6 +119,7 @@ async function getHandler(request: Request) {
 
   return NextResponse.json({
     quote,
+    ...(maxYears !== undefined ? { maxYears } : {}),
     paymentMethods: methods.map((m) => ({
       method: m.method,
       displayName: m.displayName,

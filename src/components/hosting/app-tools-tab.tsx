@@ -88,7 +88,7 @@ export function AppToolsTab({ projectId }: { projectId: string }) {
           {list && <Badge variant="outline">{STACK_NAMES[list.stack] || list.stack}</Badge>}
           {list?.demo && <Badge variant="outline">Demo server</Badge>}
         </CardTitle>
-        <CardDescription>Routine maintenance commands for this app, run inside its container.</CardDescription>
+        <CardDescription>Routine maintenance commands for this website.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         {error ? (

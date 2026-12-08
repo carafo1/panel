@@ -11,6 +11,12 @@ import {
 } from '@/lib/subscription-changes'
 import { renewSubscription } from '@/lib/renewals'
 import { resetUsage } from '@/lib/usage'
+import {
+  isStripeManaged,
+  planChangeBlocker,
+  conflictIfActivated,
+  findDuplicateSubscriptions,
+} from '@/lib/subscription-rules'
 
 /**
  * Admin subscription management.
@@ -28,14 +34,6 @@ async function requireAdmin(request: Request): Promise<{
   return decoded ? { decoded } : null
 }
 
-/**
- * True only for subscriptions genuinely billed by Stripe.
- * Checkout stamps `sub_sim_<ts>` on locally-simulated subscriptions — treating
- * those as Stripe-managed would lock the admin out of every subscription.
- */
-function isStripeManaged(stripeSubId: string | null): boolean {
-  return Boolean(stripeSubId && !stripeSubId.startsWith('sub_sim_'))
-}
 
 /** GET /api/admin/subscriptions?status=active|past_due|suspended|all */
 export async function GET(request: Request) {
@@ -50,6 +48,14 @@ export async function GET(request: Request) {
 
     const { searchParams } = new URL(request.url)
     const status = searchParams.get('status')
+
+    // Safety net: customers paying for two subscriptions in the same slot
+    // (e.g. Starter AND Professional hosting). Read-only; recommends which to
+    // cancel. scripts/find-duplicate-subscriptions.ts prints the same report.
+    if (searchParams.get('view') === 'duplicates') {
+      const duplicates = await findDuplicateSubscriptions()
+      return NextResponse.json({ duplicates, count: duplicates.length })
+    }
     const limit = Math.min(Number(searchParams.get('limit')) || 200, 500)
 
     const subs = await db.subscription.findMany({
@@ -98,11 +104,17 @@ export async function GET(request: Request) {
           (s as { cancellationReason?: string | null }).cancellationReason ?? null,
         daysLeft,
         expired: end.getTime() <= now,
+        // Plan change is only offered on a running subscription; the UI hides
+        // the action and shows why otherwise.
+        planChangeBlockedReason: planChangeBlocker(s),
       }
     })
+    const duplicates = await findDuplicateSubscriptions().catch(() => [])
+    const duplicateIds = new Set(duplicates.flatMap((g) => g.subscriptions.map((x) => x.id)))
 
     return NextResponse.json({
-      subscriptions: items,
+      subscriptions: items.map((i) => ({ ...i, duplicate: duplicateIds.has(i.id) })),
+      duplicateCustomers: duplicates.length,
       counts: {
         active: items.filter((i) => i.status === 'active').length,
         pending: items.filter((i) => i.status === 'pending').length,
@@ -334,6 +346,25 @@ export async function PATCH(request: Request) {
 
     let data: Record<string, unknown> = {}
     let message = ''
+
+    // Every action below that leaves the subscription active must not give the
+    // customer a second live subscription for the same product.
+    if (
+      ['extend', 'activate', 'resume'].includes(action) &&
+      !['active', 'trialing'].includes(sub.status)
+    ) {
+      const other = await conflictIfActivated(id)
+      if (other) {
+        return NextResponse.json(
+          {
+            error: `The customer already has a live ${other.planName} subscription (${other.status}) for this product. Reactivating this one would bill them twice. Change the plan on that subscription instead.`,
+            code: 'DUPLICATE_SUBSCRIPTION',
+            conflictingSubscriptionId: other.id,
+          },
+          { status: 409 }
+        )
+      }
+    }
 
     if (action === 'extend') {
       const days = Number(body.days)

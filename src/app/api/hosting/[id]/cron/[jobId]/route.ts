@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { CronInputError } from '@/lib/vps/cron'
 import { db } from '@/lib/db'
 import { authenticateRequest } from '@/lib/auth'
 import { requireProjectAccess } from '@/lib/project-access'
@@ -41,7 +42,14 @@ export async function PATCH(
     if (body?.description !== undefined) patch.description = body.description
     if (body?.enabled !== undefined) patch.enabled = !!body.enabled
 
-    const job = await updateCronJob(jobId, patch)
+    let job: Awaited<ReturnType<typeof updateCronJob>>
+    try {
+      job = await updateCronJob(jobId, patch)
+    } catch (err) {
+      // Invalid schedule, command or description: a 400 with the reason.
+      if (err instanceof CronInputError) return NextResponse.json({ error: err.message }, { status: 400 })
+      throw err
+    }
 
     await logAudit({
       userId: decoded.userId,

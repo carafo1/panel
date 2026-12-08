@@ -70,14 +70,14 @@ export const DEFAULT_CONTENT: Record<string, string> = {
     'From web development and hosting to domain registration and SaaS platforms — Apsamo Technology builds, hosts, and scales your entire online presence.',
   'home.hero.ctaPrimary': 'Start Deploying',
   'home.hero.ctaSecondary': 'Explore Services',
-  'home.hero.check1': 'No credit card required',
+  'home.hero.check1': 'Pay monthly, cancel anytime',
   'home.hero.check2': 'Free SSL on every plan',
-  'home.hero.check3': '99.9% uptime SLA',
+  'home.hero.check3': 'Public status page',
 
   // ── Home: Tech stack marquee ──────────────────────────────────────────
-  'home.techStack.label': 'Powered by a modern, battle-tested stack',
+  'home.techStack.label': 'Built with',
   'home.techStack.items':
-    'React, Next.js, TypeScript, Node.js, Tailwind, Prisma, Docker, Vercel, AWS, Cloudflare, GitHub, FastAPI',
+    'Next.js, React, TypeScript, Bun, Prisma, Docker, GitHub',
 
   // ── Home: Services section ────────────────────────────────────────────
   'home.services.badge': 'Our Services',
@@ -98,12 +98,14 @@ export const DEFAULT_CONTENT: Record<string, string> = {
     'Connect, deploy, and scale — Apsamo Technology handles the infrastructure so you can focus on your product.',
 
   // ── Home: Testimonials ────────────────────────────────────────────────
-  'home.testimonials.badge': 'Loved by Developers',
-  'home.testimonials.title': 'Trusted by teams shipping fast',
+  'home.testimonials.badge': 'Customers',
+  'home.testimonials.title': 'What customers say',
   // Editable stats row + testimonials list (Admin → Pages → Home Page).
-  'home.stats.items': '10000|+|Developers\n99.9|%|Uptime SLA\n50000|+|Sites Hosted\n24|/7|Support',
-  'home.features.items': 'Instant Deploys|Push to git, go live in seconds with automatic build pipelines.\nAuto SSL & DNS|Free SSL certificates and automatic DNS for every domain.\nGlobal CDN|Edge network delivers your content from 300+ locations worldwide.\nReal-time Logs|Stream live build, runtime, and access logs as they happen.\nTeam Collaboration|Invite teammates, manage roles, and deploy together.\nCustom Domains|Connect any domain with automatic HTTPS and DNS config.',
-  'home.howItWorks.items': 'Connect|Link your GitHub repo or upload your code. We support every framework.\nDeploy|Automatic builds, instant rollbacks, and zero-downtime deploys.\nScale|Auto-scaling infrastructure grows with your traffic automatically.',
+  // Empty by default: only real, verifiable figures belong here. An empty
+  // value hides the stats row (and testimonials) entirely.
+  'home.stats.items': '',
+  'home.features.items': 'Instant Deploys|Push to git, go live in seconds with automatic build pipelines.\nAuto SSL & DNS|Free SSL certificates and automatic DNS for every domain.\nUptime Monitoring|Get alerted when your site stops responding, and again when it recovers.\nReal-time Logs|Stream live build, runtime, and access logs as they happen.\nTeam Collaboration|Invite teammates, manage roles, and deploy together.\nCustom Domains|Connect any domain with automatic HTTPS and DNS config.',
+  'home.howItWorks.items': 'Connect|Link your GitHub repo or upload your code. Popular frameworks are detected automatically.\nDeploy|Automatic builds, instant rollbacks, and zero-downtime deploys.\nGrow|Move to a bigger plan when you need more resources.',
   // Legal pages (linked from the footer).
   'legal.privacy.title': 'Privacy Policy',
   'legal.privacy.updated': '',
@@ -111,17 +113,17 @@ export const DEFAULT_CONTENT: Record<string, string> = {
   'legal.terms.title': 'Terms of Service',
   'legal.terms.updated': '',
   'legal.terms.body': 'These Terms govern your use of the Apsamo Technology website and hosting platform. By creating an account or using the service, you agree to these Terms.\n\n## Accounts\nYou are responsible for the security of your account and for all activity under it. You must provide accurate information and keep it up to date.\n\n## Payments and renewals\nPaid plans and domain registrations are billed in advance. Domains renew according to their term and you are responsible for renewal fees. Fees are non-refundable except where required by law.\n\n## Acceptable use\nYou may not use the service for unlawful content, spam, malware, or to infringe the rights of others. We may suspend accounts that violate this policy.\n\n## Availability\nWe aim for high availability but do not guarantee uninterrupted service. Scheduled maintenance and factors outside our control may cause downtime.\n\n## Limitation of liability\nThe service is provided "as is". To the maximum extent permitted by law, we are not liable for indirect or consequential damages.\n\n## Termination\nYou may cancel at any time. We may suspend or terminate accounts that breach these Terms.\n\n## Contact\nQuestions about these Terms? Contact support@apsamo.com.',
-  'home.testimonials.items': 'Apsamo Technology cut our deployment time from hours to seconds. The domain integration alone saved us a full-time role.|Sarah Chen|CTO, Lumen Labs\nFrom MVP to 100k users without touching infrastructure. The SaaS toolkit is genuinely enterprise-grade.|Marcus Webb|Founder, Pulse\nThe best developer experience I have used in a decade. Real-time logs and instant rollbacks are a game changer.|Aisha Patel|Lead Dev, Nimbus',
+  'home.testimonials.items': '',
 
   // ── Home: Pricing preview ─────────────────────────────────────────────
   'home.pricing.badge': 'Pricing',
   'home.pricing.title': 'Simple, transparent pricing',
-  'home.pricing.subtitle': 'Start free, scale as you grow. No hidden fees, ever.',
+  'home.pricing.subtitle': 'Clear monthly prices. Change or cancel your plan at any time.',
 
   // ── Home: Final CTA ───────────────────────────────────────────────────
   'home.cta.title': 'Ready to deploy your next big idea?',
   'home.cta.subtitle':
-    'Join thousands of developers building on Apsamo Technology. Your first deploy is seconds away.',
+    'Create an account, pick a plan, and deploy your site from the panel.',
   'home.cta.button': 'Start Deploying',
 
   // ── Services index page ───────────────────────────────────────────────
@@ -164,7 +166,7 @@ export const DEFAULT_CONTENT: Record<string, string> = {
   'about.story.p2':
     'We set out to build the platform we wished existed: one place to develop, host, register domains, and scale SaaS applications — with automation that handles the boring parts so you can focus on building.',
   'about.story.p3':
-    'Today, Apsamo Technology powers tens of thousands of sites across 12 countries, with a 99.9% uptime SLA and a relentless focus on developer experience. But we\u2019re just getting started.',
+    'Today, Apsamo Technology hosts websites, domains and email for its customers from one panel, with uptime monitoring and a public status page. We’re just getting started.',
   'about.values.badge': 'Our Values',
   'about.values.title': 'What we believe',
   'about.mission.title': 'Our mission',
@@ -181,13 +183,13 @@ export const DEFAULT_CONTENT: Record<string, string> = {
   'contact.info.desc':
     'Whether you\u2019re evaluating Apsamo Technology for your team, need technical support, or want to explore a partnership — reach out through any channel below.',
   'contact.info.email': 'hello@apsamo.tech',
-  'contact.info.emailDesc': 'We reply within 24 hours',
-  'contact.info.phone': '+1 (555) 010-2025',
-  'contact.info.phoneDesc': 'Mon\u2013Fri, 9am\u20136pm EST',
-  'contact.info.office': 'Remote-first, Global',
-  'contact.info.officeDesc': 'Team across 12 countries',
-  'contact.info.support': '24/7',
-  'contact.info.supportDesc': 'Always-on for production issues',
+  'contact.info.emailDesc': 'We aim to reply within one business day',
+  'contact.info.phone': '',
+  'contact.info.phoneDesc': '',
+  'contact.info.office': 'Remote-first',
+  'contact.info.officeDesc': 'We work online',
+  'contact.info.support': 'Support tickets',
+  'contact.info.supportDesc': 'Open a ticket from the panel',
   'contact.form.button': 'Send Message',
 
   // ── Web Development page ──────────────────────────────────────────────
@@ -208,10 +210,10 @@ export const DEFAULT_CONTENT: Record<string, string> = {
   'svc.web-hosting.hero.badge': 'Web Hosting',
   'svc.web-hosting.hero.title': 'Managed hosting that just works',
   'svc.web-hosting.hero.subtitle':
-    'Containerized hosting on a global edge network. Push to GitHub \u2192 we build \u2192 we deploy \u2192 we scale. Automatic HTTPS, instant rollbacks, and 99.9% uptime SLA. Stop wrestling with servers and start shipping.',
-  'svc.web-hosting.deploy.title': 'From push to production in 30 seconds',
+    'Containerized hosting managed from one panel. Push to GitHub → we build → we deploy. Automatic HTTPS, rollbacks and uptime monitoring. Stop wrestling with servers and start shipping.',
+  'svc.web-hosting.deploy.title': 'From push to production automatically',
   'svc.web-hosting.features.title': 'Everything included, nothing extra',
-  'svc.web-hosting.edge.title': 'Served from 280+ edge locations',
+  'svc.web-hosting.edge.title': 'Know when your site is up',
   'svc.web-hosting.pricing.title': 'Scale as you grow',
   'svc.web-hosting.faq.title': 'Frequently asked questions',
   'svc.web-hosting.cta.title': 'Ship your first deploy today',
@@ -221,7 +223,7 @@ export const DEFAULT_CONTENT: Record<string, string> = {
   'svc.domain-registration.hero.badge': 'Domain Registration',
   'svc.domain-registration.hero.title': 'Find & register the perfect domain',
   'svc.domain-registration.hero.subtitle':
-    'Search 100+ TLDs with real-time availability and transparent registrar-direct pricing. Free WHOIS privacy, automatic DNS, and one-click transfers — Apsamo Technology is your one-stop domain shop.',
+    'Search popular TLDs with live availability and transparent registrar-direct pricing. Free WHOIS privacy, automatic DNS, and one-click transfers — Apsamo Technology is your one-stop domain shop.',
   'svc.domain-registration.pricing.title': 'Transparent pricing for every TLD',
   'svc.domain-registration.features.title': 'Every domain comes fully loaded',
   'svc.domain-registration.lifecycle.title': 'From search to live in four steps',
@@ -246,9 +248,9 @@ export const DEFAULT_CONTENT: Record<string, string> = {
 
   // ── Domain search widget ──────────────────────────────────────────────
   'widget.domain.title': 'Find Your Perfect Domain',
-  'widget.domain.subtitle': 'Search 100+ TLDs with live availability & instant pricing',
+  'widget.domain.subtitle': 'Search popular TLDs with live availability & pricing',
   'widget.domain.sectionTitle': 'Check Domain Availability',
-  'widget.domain.sectionSubtitle': 'Real-time search across 100+ TLDs with live wholesale pricing',
+  'widget.domain.sectionSubtitle': 'Live availability and pricing for popular TLDs',
 }
 
 /* ────────────────────────────────────────────────────────────────────────
@@ -429,7 +431,7 @@ export const CONTENT_GROUPS: ContentGroup[] = [
       { key: 'svc.web-hosting.hero.subtitle', label: 'Hero subtitle', type: 'textarea' },
       { key: 'svc.web-hosting.deploy.title', label: 'Deploy flow title' },
       { key: 'svc.web-hosting.features.title', label: 'Features title' },
-      { key: 'svc.web-hosting.edge.title', label: 'Edge network title' },
+      { key: 'svc.web-hosting.edge.title', label: 'Monitoring section title' },
       { key: 'svc.web-hosting.pricing.title', label: 'Pricing title' },
       { key: 'svc.web-hosting.faq.title', label: 'FAQ title' },
       { key: 'svc.web-hosting.cta.title', label: 'CTA title' },

@@ -1,5 +1,6 @@
 'use client'
 
+import { NotificationCenter } from '@/components/notifications/notification-center'
 import { useState } from 'react'
 import {
   Globe,
@@ -265,19 +266,9 @@ export function DashboardLayout({ children, activeTab, onTabChange }: DashboardL
           <span className="text-sm font-medium sm:hidden">{currentLabel}</span>
 
           <div className="ms-auto flex items-center gap-2">
-            {/* Notification bell */}
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button variant="ghost" size="icon" className="relative">
-                  <Bell className="size-4" />
-                  <Badge className="absolute -top-0.5 -end-0.5 flex size-4 items-center justify-center rounded-full bg-indigo-500 p-0 text-[10px] text-white">
-                    3
-                  </Badge>
-                  <span className="sr-only">Notifications</span>
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>Notifications</TooltipContent>
-            </Tooltip>
+            {/* Notification bell: the real notification centre (it showed a
+                hard-coded "3" here before). */}
+            <NotificationCenter />
 
             {/* User avatar dropdown */}
             <DropdownMenu>

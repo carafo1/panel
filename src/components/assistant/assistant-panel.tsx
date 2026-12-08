@@ -85,6 +85,24 @@ export default function AssistantPanel() {
   const [input, setInput] = useState('')
   const [isLoading, setIsLoading] = useState(false)
   const [sessionId, setSessionId] = useState<string | null>(null)
+  /** null until known; false = no AI provider, limited offline helper. */
+  const [aiAvailable, setAiAvailable] = useState<boolean | null>(null)
+  const [maxLength, setMaxLength] = useState(4000)
+
+  useEffect(() => {
+    let cancelled = false
+    fetch('/api/assistant/chat', { credentials: 'same-origin' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (cancelled || !d) return
+        setAiAvailable(!!d.aiAvailable)
+        if (typeof d.maxMessageLength === 'number') setMaxLength(d.maxMessageLength)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [])
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -128,14 +146,17 @@ export default function AssistantPanel() {
 
         if (!response.ok) {
           const errorData = await response.json().catch(() => ({}))
+          // The conversation expired (or the panel restarted): start a new one.
+          if (response.status === 404) setSessionId(null)
           throw new Error(errorData.error || 'Failed to get response')
         }
 
         const data = await response.json()
 
-        if (!sessionId) {
+        if (data.sessionId && data.sessionId !== sessionId) {
           setSessionId(data.sessionId)
         }
+        if (typeof data.aiAvailable === 'boolean') setAiAvailable(data.aiAvailable)
 
         const assistantMessage: ChatMessage = {
           id: `assistant-${Date.now()}`,
@@ -146,8 +167,7 @@ export default function AssistantPanel() {
 
         setMessages((prev) => [...prev, assistantMessage])
       } catch (error) {
-        console.error('Chat error:', error)
-        toast.error('Failed to get AI response. Please try again.')
+        toast.error(error instanceof Error && error.message ? error.message : 'Could not get a response. Please try again.')
       } finally {
         setIsLoading(false)
         inputRef.current?.focus()
@@ -164,7 +184,7 @@ export default function AssistantPanel() {
   const handleClearChat = async () => {
     if (sessionId) {
       try {
-        await fetch(`/api/assistant/chat?sessionId=${sessionId}`, {
+        await fetch(`/api/assistant/chat?sessionId=${encodeURIComponent(sessionId)}`, {
           method: 'DELETE',
           credentials: 'same-origin',
         })
@@ -194,9 +214,11 @@ export default function AssistantPanel() {
             <Sparkles className="size-5 text-white" />
           </div>
           <div>
-            <h2 className="font-bold text-lg">AI Assistant</h2>
+            <h2 className="font-bold text-lg">{aiAvailable === false ? 'Assistant (offline helper)' : 'AI Assistant'}</h2>
             <p className="text-xs text-muted-foreground">
-              Expert help for hosting & deployment
+              {aiAvailable === false
+                ? 'AI answers are not switched on. I can summarise your account and point you to help.'
+                : 'Answers about hosting, domains and deployments'}
             </p>
           </div>
         </div>
@@ -237,7 +259,9 @@ export default function AssistantPanel() {
                   How can I help you?
                 </h3>
                 <p className="text-sm text-muted-foreground text-center max-w-md mb-6">
-                  I&apos;m your Apsamo Panel AI assistant. Ask me anything about hosting, domains, deployments, CI/CD, or cloud infrastructure.
+                  {aiAvailable === false
+                    ? 'This is a limited offline helper: it can summarise your websites and recent activity and point you to the Help Center or Support. It cannot answer questions in its own words.'
+                    : 'Ask about hosting, domains, deployments or your websites. Answers may not always be accurate.'}
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-lg">
                   {QUICK_PROMPTS.map((prompt) => {
@@ -329,7 +353,8 @@ export default function AssistantPanel() {
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              aria-label="Message the AI assistant"
+              maxLength={maxLength}
+              aria-label="Message the assistant"
               placeholder="Ask about hosting, deployment, DNS..."
               disabled={isLoading}
               className="flex-1 h-10 rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"

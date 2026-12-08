@@ -117,8 +117,8 @@ export async function PATCH(request: Request) {
       const toggleResult = await togglePaymentMethod(method, active)
       if (!toggleResult.success) {
         return NextResponse.json(
-          { error: `Failed to update payment method "${method}"` },
-          { status: 500 }
+          { error: toggleResult.error || `Failed to update payment method "${method}"`, code: toggleResult.code },
+          { status: toggleResult.code ? 409 : 500 }
         )
       }
     }

@@ -4,6 +4,7 @@ import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
 import { logAudit } from '@/lib/audit'
 import { isAdmin } from '@/lib/security'
 import { domainMode, isRegistrarManaged } from '@/lib/domain-ownership'
+import { externalDomainStatus, externalDomainSetup } from '@/lib/connect-external-domain'
 
 export async function GET(
   request: Request,
@@ -72,17 +73,15 @@ export async function GET(
       },
     })
 
+    // Next steps for a domain registered elsewhere: delegate to our
+    // nameservers (or point an A record) and the TXT challenge.
+    const setup = managed ? null : await externalDomainSetup(decoded.userId, domain.name)
+
     return NextResponse.json({
       domain: {
         id: domain.id,
         name: domain.name,
-        status: managed
-          ? domain.status
-          : conn?.verified
-          ? 'connected'
-          : conn
-          ? 'pending_dns'
-          : 'not_connected',
+        status: managed ? domain.status : externalDomainStatus(domain, conn),
         connection: conn
           ? {
               verified: conn.verified,
@@ -119,6 +118,7 @@ export async function GET(
               createdAt: domain.verification.createdAt,
             }
           : null,
+        setup,
         createdAt: domain.createdAt,
         updatedAt: domain.updatedAt,
       },
@@ -172,16 +172,57 @@ export async function DELETE(
     const domainName = domain.name
     const domainStatus = domain.status
 
-    // Unlink from any project first (if linked)
-    if (domain.projectId) {
-      await db.project.updateMany({
-        where: { customDomain: domainName },
-        data: { customDomain: null },
-      })
+    // A domain registered through us is a paid registration with a renewal
+    // cycle: removing its row would orphan it at the registrar. It leaves by
+    // transfer (Security tab → auth code), never by deletion here.
+    if (isRegistrarManaged(domain)) {
+      return NextResponse.json(
+        {
+          error: 'This domain is registered through us and cannot be removed. To move it elsewhere, unlock it and transfer it with its auth code.',
+          code: 'registrar_managed',
+        },
+        { status: 409 }
+      )
     }
 
-    // Delete DNS records then the domain itself
-    await db.dnsRecord.deleteMany({ where: { domainId: id } })
+    // A website still serving the name (or a subdomain of it) would keep
+    // using it; detach it there first so nothing goes offline by surprise.
+    const inUse = await db.websiteDomain.findFirst({
+      where: {
+        OR: [{ domain: domainName }, { domain: { endsWith: `.${domainName}` } }],
+        project: { userId: decoded.userId },
+      },
+      select: { domain: true, project: { select: { name: true } } },
+    })
+    const legacyUse = inUse
+      ? null
+      : await db.project.findFirst({
+          where: {
+            userId: decoded.userId,
+            OR: [{ customDomain: domainName }, { customDomain: { endsWith: `.${domainName}` } }],
+          },
+          select: { name: true, customDomain: true },
+        })
+    if (inUse || legacyUse) {
+      const site = inUse?.project.name ?? legacyUse?.name
+      const host = inUse?.domain ?? legacyUse?.customDomain
+      return NextResponse.json(
+        {
+          error: `${host} is used by your website ${site}. Remove it from that website's Domains & SSL page first.`,
+          code: 'domain_in_use',
+        },
+        { status: 409 }
+      )
+    }
+    const mailboxes = await db.emailMailbox.count({ where: { domainId: id } })
+    if (domain.emailHosted || mailboxes > 0) {
+      return NextResponse.json(
+        { error: 'This domain has email hosted on it. Remove its email service first.', code: 'email_hosted' },
+        { status: 409 }
+      )
+    }
+
+    // DNS drafts, the challenge and nameserver rows cascade with the row.
     await db.domain.delete({ where: { id } })
 
     // Audit domain deletion

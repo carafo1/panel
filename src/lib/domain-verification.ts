@@ -20,6 +20,7 @@
 import crypto from 'crypto'
 import { promises as dns } from 'dns'
 import { db } from '@/lib/db'
+import { isRegistrarManaged } from '@/lib/domain-ownership'
 
 /** Subdomain the TXT record is published at. */
 const VERIFY_HOST_PREFIX = '_apsamo-verify'
@@ -81,17 +82,23 @@ export async function isDomainOwnedInPanel(
   domain: string
 ): Promise<boolean> {
   const d = normaliseDomainName(domain)
-  const [owned, service] = await Promise.all([
+  const [row, service] = await Promise.all([
     db.domain.findFirst({
       where: { name: d, userId, status: { in: [...OWNED_DOMAIN_STATUSES] } },
-      select: { id: true },
+      select: {
+        id: true, userId: true, name: true, status: true, provider: true, registrar: true, externalId: true,
+        verification: { select: { verified: true } },
+      },
     }),
     db.emailService.findFirst({
       where: { domain: d, userId },
       select: { id: true },
     }),
   ])
-  return Boolean(owned || service)
+  if (service) return true
+  // An active row is proof only when the registrar holds it for us or its
+  // claim was verified; a legacy row needs platform evidence.
+  return row ? rowProvesOwnership(row) : false
 }
 
 export interface OwnershipCheck {
@@ -158,4 +165,313 @@ export async function assertDomainControl(
     return { verified: true, record: verificationRecord(userId, domain) }
   }
   return checkDomainOwnership(userId, domain)
+}
+
+// ─── Domain-row claims (Domains → "Connect a domain you own") ───────────────
+//
+// A Domain row for a name registered elsewhere is a CLAIM until proven.
+// Connecting creates it as `pending_verification` with a DomainVerification
+// row; it becomes `active` only once DNS proves control (TXT challenge or
+// delegation to our nameservers) or existing platform evidence does (a
+// verified website domain / issued certificate of the same account). Only
+// registrar-managed or verified rows count as owned anywhere in the panel,
+// and an unverified claim never blocks another account: it can be taken over
+// by a claimant who proves control, by a buyer, and it expires on its own.
+
+
+/** Providers a "registered elsewhere" claim row carries. */
+export const CLAIM_PROVIDERS = ['external', 'custom']
+
+/** Unverified claims are removed after this long. */
+export const CLAIM_TTL_DAYS = 7
+/** Per-account caps on external (registered elsewhere) connections. */
+export const MAX_EXTERNAL_DOMAINS = 100
+export const MAX_PENDING_CLAIMS = 10
+
+export interface ClaimRow {
+  id: string
+  userId: string
+  name: string
+  status: string
+  provider?: string | null
+  registrar?: string | null
+  externalId?: string | null
+  emailHosted?: boolean | null
+  verification?: { verified: boolean; createdAt?: Date } | null
+}
+
+/** Proof categories, recorded in DomainLog metadata. */
+export type ControlMethod = 'registrar' | 'dns-txt' | 'nameservers' | 'website' | 'email-service'
+
+/**
+ * Platform evidence that `userId` already controls `name` (or a hostname
+ * under it), without asking DNS: a VERIFIED website domain or an issued
+ * certificate on one of their projects, a website's primary domain (it is
+ * what the proxy serves, so it was verified to get there), or an email
+ * service they already run on it. This is the backfill rule for rows that
+ * were connected before claims had to be proven.
+ */
+export async function platformEvidence(userId: string, rawName: string): Promise<ControlMethod | null> {
+  const name = normaliseDomainName(rawName)
+  const site = await db.websiteDomain.findFirst({
+    where: {
+      OR: [{ domain: name }, { domain: { endsWith: `.${name}` } }],
+      project: { userId },
+      AND: [{ OR: [{ verified: true }, { sslStatus: 'issued' }] }],
+    },
+    select: { id: true },
+  })
+  if (site) return 'website'
+  const primary = await db.project.findFirst({
+    where: { userId, OR: [{ customDomain: name }, { customDomain: { endsWith: `.${name}` } }] },
+    select: { id: true, websiteDomains: { select: { domain: true, verified: true } } },
+  })
+  // A customDomain is only trusted when no unverified WebsiteDomain row says
+  // otherwise (newer flows always create one; legacy rows have none).
+  if (primary && !primary.websiteDomains.some((w) => !w.verified && (w.domain === name || w.domain.endsWith(`.${name}`)))) {
+    return 'website'
+  }
+  const service = await db.emailService.findFirst({ where: { userId, domain: name }, select: { id: true } })
+  if (service) return 'email-service'
+  return null
+}
+
+/** Does any OTHER account reference this zone (website or domain row)? */
+export async function zoneReferencedByOtherAccount(userId: string, rawName: string): Promise<boolean> {
+  const name = normaliseDomainName(rawName)
+  const [site, row] = await Promise.all([
+    db.websiteDomain.findFirst({
+      where: {
+        OR: [{ domain: name }, { domain: { endsWith: `.${name}` } }],
+        project: { userId: { not: userId } },
+      },
+      select: { id: true },
+    }),
+    db.domain.findFirst({
+      where: { name, userId: { not: userId }, status: { not: 'deleted' } },
+      select: { id: true },
+    }),
+  ])
+  return Boolean(site || row)
+}
+
+/** True when the row is registrar-managed or its claim was proven. */
+export function isVerifiedRow(row: ClaimRow): boolean {
+  if (row.status === 'deleted') return false
+  if (isRegistrarManaged(row)) return true
+  return Boolean(row.verification?.verified) && row.status === 'active'
+}
+
+/**
+ * Whether the row is ownership in the panel's eyes. Legacy external rows
+ * (active, no verification row: connected before claims were proven) count
+ * only with platform evidence; the sweep backfills or downgrades them.
+ */
+export async function rowProvesOwnership(row: ClaimRow): Promise<boolean> {
+  if (isVerifiedRow(row)) return true
+  if (row.status !== 'active' || row.verification) return false
+  return (await platformEvidence(row.userId, row.name)) !== null
+}
+
+/**
+ * An unverified claim another account (or a buyer) may displace. Rows that
+ * carry mail (mailboxes cascade with the row) are never displaced here.
+ */
+export async function isDisplaceableClaim(row: ClaimRow & { emailHosted?: boolean | null }): Promise<boolean> {
+  if (row.status === 'deleted') return true
+  if (isRegistrarManaged(row)) return false
+  // Only claims made as "registered elsewhere" are displaceable; a row that
+  // says it came from the registrar is left to reconciliation, never here.
+  if (!CLAIM_PROVIDERS.includes((row.provider || '').toLowerCase())) return false
+  if (row.emailHosted) return false
+  if (await rowProvesOwnership(row)) return false
+  const mailboxes = await db.emailMailbox.count({ where: { domainId: row.id } }).catch(() => 0)
+  return mailboxes === 0
+}
+
+export interface DnsProbe {
+  /** TXT values (chunks joined) at `host`; [] when none. */
+  resolveTxt: (host: string) => Promise<string[]>
+  /** True when the domain's parent delegation points at our nameservers. */
+  delegatedToUs: (domain: string) => Promise<boolean>
+}
+
+const resolver = new dns.Resolver({ timeout: 3000, tries: 1 })
+
+/** Tests set DOMAIN_VERIFY_DNS=off so no lookup leaves the machine. */
+const dnsOff = () => process.env.DOMAIN_VERIFY_DNS === 'off'
+
+export const liveDnsProbe: DnsProbe = {
+  resolveTxt: async (host) => {
+    if (dnsOff()) return []
+    try {
+      const rows = await resolver.resolveTxt(host)
+      return rows.map((chunks) => chunks.join('').trim())
+    } catch {
+      return []
+    }
+  },
+  delegatedToUs: async (domain) => {
+    if (dnsOff()) return false
+    try {
+      const { checkNameserverDelegation } = await import('@/lib/dns-zones')
+      return (await checkNameserverDelegation(domain)).delegated
+    } catch {
+      return false
+    }
+  },
+}
+
+export interface ControlProof {
+  verified: boolean
+  method?: ControlMethod
+  reason?: string
+}
+
+/**
+ * Prove `userId` controls `name` right now: the TXT challenge (at
+ * _apsamo-verify.<name>, or the legacy apex form), platform evidence, or
+ * delegation to our nameservers. Delegation only proves that SOMEONE on the
+ * platform controls the zone, so it is accepted only while no other account
+ * references it.
+ */
+export async function proveDomainControl(
+  userId: string,
+  rawName: string,
+  opts: { code?: string | null; probe?: DnsProbe } = {}
+): Promise<ControlProof> {
+  const name = normaliseDomainName(rawName)
+  const probe = opts.probe ?? liveDnsProbe
+  const record = verificationRecord(userId, name)
+  const accepted = new Set([record.value, ...(opts.code ? [opts.code.trim()] : [])])
+
+  const evidence = await platformEvidence(userId, name)
+  if (evidence) return { verified: true, method: evidence }
+
+  const [atHost, atApex] = await Promise.all([probe.resolveTxt(record.host), probe.resolveTxt(name)])
+  if (atHost.some((v) => accepted.has(v)) || atApex.some((v) => accepted.has(v))) {
+    return { verified: true, method: 'dns-txt' }
+  }
+
+  if (await probe.delegatedToUs(name)) {
+    if (!(await zoneReferencedByOtherAccount(userId, name))) return { verified: true, method: 'nameservers' }
+    return {
+      verified: false,
+      reason: 'This domain points at our nameservers, but another account also references it. Add the TXT record to prove it is yours.',
+    }
+  }
+  return {
+    verified: false,
+    reason: atHost.length
+      ? 'A verification record exists but does not match. Check it was copied exactly.'
+      : 'No verification record found yet. DNS changes can take a few minutes to appear.',
+  }
+}
+
+/** Mark a claim verified (status active + verification row), idempotently. */
+export async function markClaimVerified(domainId: string, userId: string, name: string, method: ControlMethod): Promise<void> {
+  const code = verificationRecord(userId, name).value
+  await db.$transaction([
+    db.domain.update({ where: { id: domainId }, data: { status: 'active' } }),
+    db.domainVerification.upsert({
+      where: { domainId },
+      create: { domainId, verificationCode: code, verified: true, verifiedAt: new Date() },
+      update: { verified: true, verifiedAt: new Date() },
+    }),
+    db.domainLog.create({
+      data: {
+        domainId,
+        userId,
+        action: 'verify',
+        status: 'success',
+        message: `Ownership of ${name} verified (${method})`,
+        metadata: JSON.stringify({ method }),
+      },
+    }),
+  ])
+}
+
+export interface ClaimSweepResult {
+  backfilled: number
+  downgraded: number
+  verified: number
+  expired: number
+}
+
+/**
+ * Keep claims honest. Safe and idempotent, never touches registrar-managed
+ * rows, never deletes anything that carries mail:
+ *   1. legacy active external rows with no verification row: platform
+ *      evidence or our nameservers → verified; otherwise → pending_verification
+ *      (with a challenge, so the owner can prove it);
+ *   2. pending claims: re-checked (auto-verify once DNS is published);
+ *   3. pending claims older than CLAIM_TTL_DAYS that still fail: removed.
+ */
+export async function sweepDomainClaims(
+  opts: { now?: Date; probe?: DnsProbe; batch?: number } = {}
+): Promise<ClaimSweepResult> {
+  const now = opts.now ?? new Date()
+  const probe = opts.probe ?? liveDnsProbe
+  const batch = opts.batch ?? 25
+  const out: ClaimSweepResult = { backfilled: 0, downgraded: 0, verified: 0, expired: 0 }
+
+  const legacy = await db.domain.findMany({
+    where: { status: 'active', verification: null, provider: { in: CLAIM_PROVIDERS } },
+    select: { id: true, userId: true, name: true, status: true, provider: true, externalId: true },
+    take: batch,
+  })
+  for (const row of legacy) {
+    if (isRegistrarManaged(row)) continue
+    const proof = await proveDomainControl(row.userId, row.name, { probe })
+    if (proof.verified && proof.method) {
+      await markClaimVerified(row.id, row.userId, row.name, proof.method)
+      out.backfilled++
+      continue
+    }
+    await db.$transaction([
+      db.domain.update({ where: { id: row.id }, data: { status: 'pending_verification' } }),
+      db.domainVerification.create({
+        data: { domainId: row.id, verificationCode: verificationRecord(row.userId, row.name).value, verified: false },
+      }),
+      db.domainLog.create({
+        data: {
+          domainId: row.id,
+          userId: row.userId,
+          action: 'verify',
+          status: 'pending',
+          message: `Ownership of ${row.name} was never proven; verification is now required`,
+        },
+      }),
+    ])
+    out.downgraded++
+  }
+
+  const pending = await db.domain.findMany({
+    where: { status: 'pending_verification', provider: { in: CLAIM_PROVIDERS }, verification: { verified: false } },
+    select: {
+      id: true, userId: true, name: true, status: true, provider: true, externalId: true, emailHosted: true,
+      verification: { select: { verified: true, createdAt: true, verificationCode: true } },
+    },
+    orderBy: { updatedAt: 'asc' },
+    take: batch,
+  })
+  const ttlMs = CLAIM_TTL_DAYS * 24 * 60 * 60 * 1000
+  for (const row of pending) {
+    if (isRegistrarManaged(row)) continue
+    const proof = await proveDomainControl(row.userId, row.name, { probe, code: row.verification?.verificationCode })
+    if (proof.verified && proof.method) {
+      await markClaimVerified(row.id, row.userId, row.name, proof.method)
+      out.verified++
+      continue
+    }
+    const startedAt = row.verification?.createdAt ?? now
+    if (now.getTime() - startedAt.getTime() > ttlMs && (await isDisplaceableClaim(row))) {
+      await db.domain.delete({ where: { id: row.id } }).catch(() => {})
+      out.expired++
+    } else {
+      // Rotate to the back of the queue.
+      await db.domain.update({ where: { id: row.id }, data: { updatedAt: now } }).catch(() => {})
+    }
+  }
+  return out
 }

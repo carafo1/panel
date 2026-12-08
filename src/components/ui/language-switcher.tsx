@@ -6,7 +6,7 @@
  */
 import { useLocale, useTranslations } from 'next-intl'
 import { Languages } from 'lucide-react'
-import { LOCALE_COOKIE, type Locale } from '@/i18n/config'
+import { LOCALE_COOKIE, arabicEnabled, type Locale } from '@/i18n/config'
 import { cn } from '@/lib/utils'
 
 export function setLocaleCookie(locale: Locale) {
@@ -27,6 +27,8 @@ export function LanguageSwitcher({
   const locale = useLocale() as Locale
   const t = useTranslations('language')
   const next: Locale = locale === 'ar' ? 'en' : 'ar'
+  // Hidden until Arabic is complete (i18n/config arabicEnabled).
+  if (!arabicEnabled()) return null
   return (
     <button
       type="button"

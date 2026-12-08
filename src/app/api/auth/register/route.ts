@@ -6,6 +6,8 @@ import { logAudit } from '@/lib/audit'
 import { withRateLimit } from '@/lib/rate-limit'
 import { newVerificationToken, verificationUrl as buildVerificationUrl } from '@/lib/email-verification'
 import { attachReferral } from '@/lib/referrals'
+import { cleanName, isValidEmail, normalizeEmail, passwordProblem } from '@/lib/password-policy'
+import { findUserIdByEmail } from '@/lib/account-security'
 
 // Anti-spam: 5 registrations per IP per minute.
 export const POST = withRateLimit(registerHandler, { limit: 5, windowMs: 60_000 })
@@ -19,29 +21,30 @@ async function registerHandler(request: Request) {
         { status: 400 }
       )
     }
-    const { name, email, password } = body
+    const { password } = body as { password?: unknown }
 
-    if (!name || !email || !password) {
+    if (!body.name || !body.email || !password) {
       return NextResponse.json(
         { error: 'Name, email, and password are required' },
         { status: 400 }
       )
     }
 
-    // Password policy: at least 8 chars with letters and numbers.
-    if (typeof password !== 'string' || password.length < 8) {
-      return NextResponse.json(
-        { error: 'Password must be at least 8 characters' },
-        { status: 400 }
-      )
+    const nameCheck = cleanName(body.name)
+    if (!nameCheck.ok) {
+      return NextResponse.json({ error: nameCheck.error }, { status: 400 })
     }
-    if (!/[a-zA-Z]/.test(password) || !/[0-9]/.test(password)) {
-      return NextResponse.json(
-        { error: 'Password must contain both letters and numbers' },
-        { status: 400 }
-      )
+    const name = nameCheck.value
+
+    // Shared policy (lib/password-policy): 8+ chars, letters and numbers, not a common password.
+    const problem = passwordProblem(password)
+    if (problem) {
+      return NextResponse.json({ error: problem }, { status: 400 })
     }
-    if (typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+
+    // Addresses are stored and looked up lower-cased (Foo@x.com == foo@x.com).
+    const email = normalizeEmail(body.email)
+    if (!isValidEmail(email)) {
       return NextResponse.json(
         { error: 'Please enter a valid email address' },
         { status: 400 }
@@ -49,7 +52,7 @@ async function registerHandler(request: Request) {
     }
 
     // Check if user already exists
-    const existingUser = await db.user.findUnique({ where: { email } })
+    const existingUser = await findUserIdByEmail(body.email)
     if (existingUser) {
       return NextResponse.json(
         { error: 'Email already registered' },
@@ -58,7 +61,7 @@ async function registerHandler(request: Request) {
     }
 
     // Hash password
-    const hashedPassword = await hashPassword(password)
+    const hashedPassword = await hashPassword(password as string)
 
     // Verification link: stored only as a hash, expires in 48h (lib/email-verification).
     const verification = newVerificationToken()

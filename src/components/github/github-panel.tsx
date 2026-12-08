@@ -357,10 +357,12 @@ function ConnectRepositoryDialog({
           ...(accessToken.trim() ? { accessToken: accessToken.trim() } : {}),
         }),
       })
-      if (data.oauthConnected) {
-        toast.success('Repository connected via GitHub OAuth!')
-      } else {
-        toast.success('Repository connected successfully!')
+      toast.success(data.oauthConnected ? 'Repository connected via GitHub sign-in' : 'Repository connected')
+      const link = data.deployLink as { linked?: boolean; reason?: string; needsFirstDeploy?: boolean } | undefined
+      if (link && !link.linked && link.reason) {
+        toast.info(link.reason)
+      } else if (link?.needsFirstDeploy) {
+        toast.info('Deploy the website once from its page; after that, new commits deploy automatically when auto-deploy is on.')
       }
       onConnected()
       onClose()
@@ -528,18 +530,17 @@ function ConnectRepositoryDialog({
           {/* Branch Selector */}
           <div className="grid gap-2">
             <Label>Branch</Label>
-            <Select value={branch} onValueChange={setBranch}>
-              <SelectTrigger className="w-full">
-                <SelectValue placeholder="Select branch" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="main">main</SelectItem>
-                <SelectItem value="master">master</SelectItem>
-                <SelectItem value="develop">develop</SelectItem>
-                <SelectItem value="staging">staging</SelectItem>
-                <SelectItem value="production">production</SelectItem>
-              </SelectContent>
-            </Select>
+            <Input
+              id="repo-branch"
+              aria-label="Branch"
+              placeholder="main"
+              value={branch}
+              onChange={(e) => setBranch(e.target.value)}
+              className="font-mono text-sm"
+            />
+            <p className="text-xs text-muted-foreground">
+              The branch to deploy. You can switch to any branch of the repository after connecting.
+            </p>
           </div>
 
           {/* Personal access token — required unless GitHub sign-in is set up */}
@@ -613,6 +614,33 @@ function IntegrationDetailView({
   const [autoDeploy, setAutoDeploy] = useState(integration.autoDeploy)
   const [branch, setBranch] = useState(integration.branch)
   const [savingSettings, setSavingSettings] = useState(false)
+  const [branchesError, setBranchesError] = useState<string | null>(null)
+
+  /** Persist a settings change; roll the control back if the save fails. */
+  const saveSettings = async (patch: { autoDeploy?: boolean; branch?: string }) => {
+    const prev = { autoDeploy, branch }
+    if (patch.autoDeploy !== undefined) setAutoDeploy(patch.autoDeploy)
+    if (patch.branch !== undefined) setBranch(patch.branch)
+    setSavingSettings(true)
+    try {
+      const data = await apiFetch(`/github/${integration.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      })
+      toast.success(
+        data.websiteUpdated
+          ? 'Saved. The website now follows this setting.'
+          : 'Saved.'
+      )
+      onRefresh()
+    } catch (err) {
+      setAutoDeploy(prev.autoDeploy)
+      setBranch(prev.branch)
+      toast.error(err instanceof Error ? err.message : 'Could not save the setting')
+    } finally {
+      setSavingSettings(false)
+    }
+  }
 
   // Disconnect
   const [disconnectDialogOpen, setDisconnectDialogOpen] = useState(false)
@@ -644,11 +672,13 @@ function IntegrationDetailView({
 
   const fetchBranches = useCallback(async () => {
     setBranchesLoading(true)
+    setBranchesError(null)
     try {
       const data = await apiFetch(`/github/${integration.id}/branches`)
       setBranches(data.branches || [])
-    } catch {
-      // Non-fatal — the static branch list will be used as fallback.
+    } catch (err) {
+      setBranches([])
+      setBranchesError(err instanceof Error ? err.message : 'Could not load branches')
     } finally {
       setBranchesLoading(false)
     }
@@ -741,7 +771,7 @@ function IntegrationDetailView({
               <p className="text-xs text-muted-foreground">Branch</p>
               <div className="flex items-center gap-1.5 text-sm font-medium">
                 <GitBranch className="size-3.5 text-indigo-600" />
-                {integration.branch}
+                {branch}
               </div>
             </div>
             <div className="space-y-1">
@@ -751,7 +781,7 @@ function IntegrationDetailView({
             <div className="space-y-1">
               <p className="text-xs text-muted-foreground">Auto-deploy</p>
               <div className="flex items-center gap-1.5 text-sm font-medium">
-                {integration.autoDeploy ? (
+                {autoDeploy ? (
                   <>
                     <Zap className="size-3.5 text-indigo-600" />
                     Enabled
@@ -788,8 +818,9 @@ function IntegrationDetailView({
               </div>
               <Switch
                 checked={autoDeploy}
-                onCheckedChange={setAutoDeploy}
+                onCheckedChange={(v) => void saveSettings({ autoDeploy: v })}
                 disabled={savingSettings}
+                aria-label="Auto-deploy"
               />
             </div>
 
@@ -802,33 +833,34 @@ function IntegrationDetailView({
                 <p className="text-xs text-muted-foreground">
                   Branch to watch for auto-deployments
                 </p>
+                {branchesError && (
+                  <p className="text-xs text-red-600 dark:text-red-400">{branchesError}</p>
+                )}
               </div>
-              <Select value={branch} onValueChange={setBranch}>
-                <SelectTrigger className="w-40">
-                  <SelectValue placeholder={branchesLoading ? 'Loading…' : 'Select branch'} />
+              <Select
+                value={branch}
+                onValueChange={(v) => {
+                  if (v !== branch) void saveSettings({ branch: v })
+                }}
+                disabled={savingSettings || branchesLoading || branches.length === 0}
+              >
+                <SelectTrigger className="w-40" aria-label="Deploy branch">
+                  <SelectValue placeholder={branchesLoading ? 'Loading…' : branch} />
                 </SelectTrigger>
                 <SelectContent>
-                  {/* Real branches from /api/github/[id]/branches (if any) */}
-                  {branches.length > 0
-                    ? branches.map((b) => (
-                        <SelectItem key={b.name} value={b.name}>
-                          <span className="flex items-center gap-1.5">
-                            {b.protected && <Lock className="size-3 text-amber-500" />}
-                            {b.name}
-                          </span>
-                        </SelectItem>
-                      ))
-                    : [
-                        ['main', 'main'],
-                        ['master', 'master'],
-                        ['develop', 'develop'],
-                        ['staging', 'staging'],
-                        ['production', 'production'],
-                      ].map(([v, label]) => (
-                        <SelectItem key={v} value={v}>
-                          {label}
-                        </SelectItem>
-                      ))}
+                  {/* Only the repository's real branches. The saved branch is
+                      kept in the list even if GitHub did not return it. */}
+                  {(branches.some((b) => b.name === branch)
+                    ? branches
+                    : [{ name: branch, protected: false }, ...branches]
+                  ).map((b) => (
+                    <SelectItem key={b.name} value={b.name}>
+                      <span className="flex items-center gap-1.5">
+                        {b.protected && <Lock className="size-3 text-amber-500" />}
+                        {b.name}
+                      </span>
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </div>
@@ -1069,9 +1101,9 @@ function IntegrationDetailView({
               Disconnect GitHub Integration
             </AlertDialogTitle>
             <AlertDialogDescription>
-              Are you sure you want to disconnect <strong>{integration.repoFullName}</strong> from{' '}
-              <strong>{project.name}</strong>? Auto-deployments will stop and webhooks will be removed.
-              This action cannot be undone.
+              Disconnect <strong>{integration.repoFullName}</strong> from{' '}
+              <strong>{project.name}</strong>? Automatic deploys from this repository stop and the stored
+              GitHub token is deleted from this connection. The website keeps its current code.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1470,7 +1502,6 @@ export default function GithubPanel() {
   }
 
   const connectedCount = projects.filter((p) => p.githubIntegration).length
-  const disconnectedCount = projects.filter((p) => !p.githubIntegration).length
 
   // Detail View
   if (selectedIntegration) {
@@ -1523,68 +1554,6 @@ export default function GithubPanel() {
         connecting={oauthConnecting}
         onConnect={handleStartOauth}
       />
-
-      {/* Stats Row */}
-      {!loading && projects.length > 0 && (
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <Card className="rounded-xl">
-            <CardContent className="p-4">
-              <div className="flex items-center gap-2">
-                <div className="flex size-8 items-center justify-center rounded-lg bg-indigo-100 dark:bg-indigo-900/30">
-                  <Github className="size-4 text-indigo-600 dark:text-indigo-400" />
-                </div>
-                <div>
-                  <p className="text-2xl font-bold">{connectedCount}</p>
-                  <p className="text-xs text-muted-foreground">Connected</p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-          <Card className="rounded-xl">
-            <CardContent className="p-4">
-              <div className="flex items-center gap-2">
-                <div className="flex size-8 items-center justify-center rounded-lg bg-gray-100 dark:bg-gray-800/30">
-                  <Unplug className="size-4 text-gray-500" />
-                </div>
-                <div>
-                  <p className="text-2xl font-bold">{disconnectedCount}</p>
-                  <p className="text-xs text-muted-foreground">Disconnected</p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-          <Card className="rounded-xl">
-            <CardContent className="p-4">
-              <div className="flex items-center gap-2">
-                <div className="flex size-8 items-center justify-center rounded-lg bg-amber-100 dark:bg-amber-900/30">
-                  <Zap className="size-4 text-amber-600 dark:text-amber-400" />
-                </div>
-                <div>
-                  <p className="text-2xl font-bold">
-                    {projects.filter((p) => p.githubIntegration?.autoDeploy).length}
-                  </p>
-                  <p className="text-xs text-muted-foreground">Auto-deploy</p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-          <Card className="rounded-xl">
-            <CardContent className="p-4">
-              <div className="flex items-center gap-2">
-                <div className="flex size-8 items-center justify-center rounded-lg bg-indigo-100 dark:bg-indigo-900/30">
-                  <GitBranch className="size-4 text-indigo-600 dark:text-indigo-400" />
-                </div>
-                <div>
-                  <p className="text-2xl font-bold">
-                    {new Set(projects.filter((p) => p.githubIntegration).map((p) => p.githubIntegration?.username)).size}
-                  </p>
-                  <p className="text-xs text-muted-foreground">GitHub Users</p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-      )}
 
       {/* Integration List */}
       {loading ? (

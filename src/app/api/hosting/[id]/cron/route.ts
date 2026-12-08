@@ -3,7 +3,13 @@ import { authenticateRequest } from '@/lib/auth'
 import { requireProjectAccess } from '@/lib/project-access'
 import { enforceLimit } from '@/lib/plan-limits'
 import { logAudit } from '@/lib/audit'
-import { listCronJobs, createCronJob, validateCronExpression } from '@/lib/vps'
+import { listCronJobs, createCronJob } from '@/lib/vps'
+import {
+  CronInputError,
+  validateCronCommand,
+  validateCronDescription,
+  validateCronScheduleInput,
+} from '@/lib/vps/cron'
 
 /**
  * Project Cron Jobs Endpoint (collection)
@@ -55,22 +61,18 @@ export async function POST(
     if (denied) return denied
 
     const body = await request.json().catch(() => ({}))
-    const expression = typeof body?.expression === 'string' ? body.expression.trim() : ''
-    const command = typeof body?.command === 'string' ? body.command.trim() : ''
-    const description =
-      typeof body?.description === 'string' && body.description.trim()
-        ? body.description.trim()
-        : null
-
-    if (!expression) {
-      return NextResponse.json({ error: 'Cron expression is required' }, { status: 400 })
-    }
-    if (!command) {
-      return NextResponse.json({ error: 'Command is required' }, { status: 400 })
-    }
-    const valid = validateCronExpression(expression)
-    if (!valid.ok) {
-      return NextResponse.json({ error: valid.message }, { status: 400 })
+    // Ranges, minimum interval, command size (2 KB) and single-line rules:
+    // see lib/vps/cron. Invalid input is a 400, never a 500.
+    let expression: string
+    let command: string
+    let description: string | null
+    try {
+      expression = validateCronScheduleInput(body?.expression)
+      command = validateCronCommand(body?.command)
+      description = validateCronDescription(body?.description)
+    } catch (err) {
+      if (err instanceof CronInputError) return NextResponse.json({ error: err.message }, { status: 400 })
+      throw err
     }
 
     const job = await createCronJob(projectId, { expression, command, description })
@@ -81,7 +83,7 @@ export async function POST(
       resource: 'project',
       resourceId: projectId,
       req: request,
-      metadata: { jobId: job.id, expression, command },
+      metadata: { jobId: job.id, expression, command: command.slice(0, 200) },
     })
 
     return NextResponse.json({ job }, { status: 201 })

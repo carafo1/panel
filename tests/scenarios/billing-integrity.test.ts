@@ -423,7 +423,10 @@ describe('checkout', () => {
 
     const user = await makeUser('checkout-link')
     await db.user.update({ where: { id: user.id }, data: { emailVerified: true } })
-    const planA = await makePlan()
+    // The existing subscription is for a DIFFERENT product (email): a second
+    // hosting subscription is now refused outright (one live subscription per
+    // product, see subscription-plans.test.ts).
+    const planA = await makePlan({ planType: 'email' })
     const planB = await makePlan({ currency: 'EUR', price: 15 })
     const now = Date.now()
     const subA = await db.subscription.create({

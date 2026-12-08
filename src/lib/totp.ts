@@ -85,6 +85,41 @@ export function verifyToken(token: string, secret: string): boolean {
 }
 
 /**
+ * The 30-second time step a code belongs to, or null when the code is not
+ * valid now (previous, current or next step, like verifyToken).
+ *
+ * Used for replay protection: the caller remembers the last accepted step
+ * and refuses any code whose step is not newer (lib/two-factor).
+ */
+export function matchTotpStep(token: string, secret: string, nowSeconds = Math.floor(Date.now() / 1000)): number | null {
+  const cleaned = String(token ?? '').replace(/\s+/g, '')
+  if (!/^\d{6}$/.test(cleaned)) return null
+  const current = Math.floor(nowSeconds / TOTP_PARAMS.period)
+  // Current step first, so a code valid in two windows maps to "now".
+  for (const offset of [0, -1, 1]) {
+    const step = current + offset
+    try {
+      const r = totp.verifySync({
+        ...TOTP_PARAMS,
+        secret,
+        token: cleaned,
+        epoch: step * TOTP_PARAMS.period,
+        epochTolerance: 0,
+      })
+      if (r.valid === true) return step
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
+/** Generate the code for a given time (tests). */
+export function generateTokenAt(secret: string, epochSeconds: number): string {
+  return totp.generateSync({ ...TOTP_PARAMS, secret, epoch: epochSeconds })
+}
+
+/**
  * Generate a 6-digit TOTP token for the given secret (mostly useful for tests).
  */
 export function generateToken(secret: string): string {

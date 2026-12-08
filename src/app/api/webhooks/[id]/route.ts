@@ -3,6 +3,7 @@ import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
 import { maskSecret } from '@/lib/security'
 import { checkPublicUrlSyntax } from '@/lib/ssrf'
+import { parseWebhookEvents } from '@/lib/webhook-delivery'
 
 export async function GET(
   request: Request,
@@ -171,7 +172,19 @@ export async function PATCH(
       }
     }
 
+    let validEvents: string[] | undefined
+    if (events !== undefined) {
+      const parsed = parseWebhookEvents(events)
+      if (!parsed.ok) {
+        return NextResponse.json({ error: parsed.error }, { status: 400 })
+      }
+      validEvents = parsed.events
+    }
+
     // If projectId is being changed, verify it belongs to the user
+    if (projectId !== undefined && projectId !== null && typeof projectId !== 'string') {
+      return NextResponse.json({ error: 'Invalid project' }, { status: 400 })
+    }
     if (projectId !== undefined && projectId !== null) {
       const project = await db.project.findFirst({
         where: { id: projectId, userId: decoded.userId },
@@ -185,10 +198,10 @@ export async function PATCH(
     }
 
     const updateData: Record<string, unknown> = {}
-    if (typeof name === 'string' && name.trim().length > 0) updateData.name = name.trim()
+    if (typeof name === 'string' && name.trim().length > 0) updateData.name = name.trim().slice(0, 100)
     if (typeof url === 'string') updateData.url = url.trim()
     if (projectId !== undefined) updateData.projectId = projectId || null
-    if (Array.isArray(events) && events.length > 0) updateData.events = JSON.stringify(events)
+    if (validEvents) updateData.events = JSON.stringify(validEvents)
     if (typeof active === 'boolean') updateData.active = active
 
     const updated = await db.webhook.update({

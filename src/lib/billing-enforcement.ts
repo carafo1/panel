@@ -207,6 +207,10 @@ export async function onInvoiceSettled(invoiceId: string): Promise<void> {
     })
     if (invoice?.status === 'paid' && invoice.subscriptionId) {
       await reactivateSubscriptionIfSettled(invoice.subscriptionId)
+      // A paid plan-change invoice is what switches an upgrade on. Lazy
+      // import: plan-change pulls in credit/tax/email-hosting.
+      const { applyPaidPlanChange } = await import('@/lib/plan-change')
+      await applyPaidPlanChange(invoiceId)
     }
   } catch (err) {
     console.error('[billing-enforcement] onInvoiceSettled failed for', invoiceId, err)

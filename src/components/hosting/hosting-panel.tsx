@@ -458,7 +458,7 @@ function ProjectCard({
       >
         <button
           type="button"
-          aria-label={selected ? 'Deselect project' : 'Select project'}
+          aria-label={selected ? `Deselect ${project.name}` : `Select ${project.name}`}
           className={`flex size-6 items-center justify-center rounded-md border transition-all ${
             selected
               ? 'border-indigo-500 bg-indigo-500 text-white'
@@ -580,7 +580,7 @@ function CreateProjectDialog({
       })
       const data = await res.json()
       if (!res.ok) {
-        toast.error(data.error || 'Failed to create project')
+        toast.error(data.error || 'Failed to create the website')
         return
       }
       toast.success('Project created successfully!')
@@ -601,7 +601,7 @@ function CreateProjectDialog({
         <DialogHeader>
           <DialogTitle>Create New Project</DialogTitle>
           <DialogDescription>
-            Set up a new hosting project with your preferred framework and plan.
+            Set up a new website with your preferred framework and plan.
           </DialogDescription>
         </DialogHeader>
 
@@ -766,6 +766,8 @@ export default function HostingPanel() {
   const [bulkAction, setBulkAction] = useState<'deploy' | 'stop' | 'restart' | 'delete' | null>(null)
   const [bulkLoading, setBulkLoading] = useState(false)
   const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = useState(false)
+  /** Bulk delete: the name typed for each selected website, by id. */
+  const [bulkConfirmNames, setBulkConfirmNames] = useState<Record<string, string>>({})
 
   // ── Imports: what each card shows while a site waits on one ──────
   const [importsKey, setImportsKey] = useState(0)
@@ -881,7 +883,7 @@ export default function HostingPanel() {
       }
       const { succeeded, failed } = data.summary
       if (failed === 0) {
-        toast.success(`Successfully ${action}ed ${succeeded} project${succeeded !== 1 ? 's' : ''}`)
+        toast.success(`${action === 'stop' ? 'Stopped' : action === 'restart' ? 'Restarted' : 'Deployed'} ${succeeded} website${succeeded !== 1 ? 's' : ''}`)
       } else {
         toast.warning(`${succeeded} succeeded, ${failed} failed`)
       }
@@ -904,7 +906,7 @@ export default function HostingPanel() {
       const res = await fetch('/api/hosting/bulk', {
         method: 'POST',
         headers: getAuthHeaders(),
-        body: JSON.stringify({ action: 'delete', projectIds: ids }),
+        body: JSON.stringify({ action: 'delete', projectIds: ids, confirmNames: Object.values(bulkConfirmNames) }),
       })
       const data = await res.json()
       if (!res.ok) {
@@ -913,7 +915,10 @@ export default function HostingPanel() {
       }
       const { succeeded, failed } = data.summary
       if (failed === 0) {
-        toast.success(`Deleted ${succeeded} project${succeeded !== 1 ? 's' : ''}`)
+        toast.success(`Deleted ${succeeded} website${succeeded !== 1 ? 's' : ''}`, {
+          description: 'The most recent backup of each website is kept for 7 days. Contact support if you need one restored.',
+          duration: 12000,
+        })
       } else {
         toast.warning(`${succeeded} deleted, ${failed} failed`)
       }
@@ -921,12 +926,13 @@ export default function HostingPanel() {
       const partial = (data.results as Array<{ warning?: string }>).filter((r) => r.warning)
       if (partial.length > 0) {
         toast.warning(
-          `${partial.length} project${partial.length !== 1 ? 's' : ''}: server-side cleanup could not be confirmed`,
+          `${partial.length} website${partial.length !== 1 ? 's' : ''}: some cleanup could not be confirmed`,
           { description: partial.map((r) => r.warning).join(' · ') }
         )
       }
       clearSelection()
       setBulkDeleteConfirmOpen(false)
+      setBulkConfirmNames({})
       fetchProjects()
     } catch {
       toast.error('Network error during delete')
@@ -1143,7 +1149,7 @@ export default function HostingPanel() {
               <div className="flex size-7 items-center justify-center rounded-md bg-indigo-600 text-white text-xs font-semibold">
                 {selectedCount}
               </div>
-              <span>project{selectedCount !== 1 ? 's' : ''} selected</span>
+              <span>website{selectedCount !== 1 ? 's' : ''} selected</span>
             </div>
             <button
               type="button"
@@ -1350,25 +1356,59 @@ export default function HostingPanel() {
       />
 
       {/* Bulk Delete Confirmation */}
-      <AlertDialog open={bulkDeleteConfirmOpen} onOpenChange={setBulkDeleteConfirmOpen}>
+      <AlertDialog
+        open={bulkDeleteConfirmOpen}
+        onOpenChange={(v) => {
+          setBulkDeleteConfirmOpen(v)
+          if (!v) setBulkConfirmNames({})
+        }}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle className="flex items-center gap-2">
               <AlertTriangle className="size-5 text-red-500" />
-              Delete {selectedCount} project{selectedCount !== 1 ? 's' : ''}?
+              Delete {selectedCount} website{selectedCount !== 1 ? 's' : ''}?
             </AlertDialogTitle>
             <AlertDialogDescription>
-              This will permanently delete <strong>{selectedCount}</strong> project
-              {selectedCount !== 1 ? 's' : ''} along with their containers, deployments,
-              environment variables, databases, and backups. Domains you own stay in
-              your account. This action <strong>cannot be undone</strong>.
+              This will permanently delete <strong>{selectedCount}</strong> website
+              {selectedCount !== 1 ? 's' : ''} along with their files, deployments,
+              environment variables, databases and older backups. The most recent backup of
+              each website is kept for 7 days. Domains you own stay in your account. This
+              action <strong>cannot be undone</strong>.
             </AlertDialogDescription>
           </AlertDialogHeader>
+          <div className="max-h-64 space-y-3 overflow-y-auto">
+            {projects
+              .filter((p) => selectedIds.has(p.id))
+              .map((p) => (
+                <div key={p.id} className="space-y-1">
+                  <Label htmlFor={`bulk-confirm-${p.id}`} className="text-xs">
+                    Type <strong className="font-mono">{p.name}</strong> to confirm
+                  </Label>
+                  <Input
+                    id={`bulk-confirm-${p.id}`}
+                    value={bulkConfirmNames[p.id] ?? ''}
+                    onChange={(e) => setBulkConfirmNames((m) => ({ ...m, [p.id]: e.target.value }))}
+                    autoComplete="off"
+                    spellCheck={false}
+                    disabled={bulkLoading}
+                  />
+                </div>
+              ))}
+          </div>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={bulkLoading}>Cancel</AlertDialogCancel>
             <AlertDialogAction
-              onClick={confirmBulkDelete}
-              disabled={bulkLoading}
+              onClick={(e) => {
+                e.preventDefault()
+                void confirmBulkDelete()
+              }}
+              disabled={
+                bulkLoading ||
+                !projects
+                  .filter((p) => selectedIds.has(p.id))
+                  .every((p) => (bulkConfirmNames[p.id] ?? '').trim().toLowerCase() === p.name.trim().toLowerCase())
+              }
               className="bg-red-600 hover:bg-red-700 text-white"
             >
               {bulkLoading ? (
@@ -1379,7 +1419,7 @@ export default function HostingPanel() {
               ) : (
                 <>
                   <Trash2 className="size-4 me-2" />
-                  Delete {selectedCount} project{selectedCount !== 1 ? 's' : ''}
+                  Delete {selectedCount} website{selectedCount !== 1 ? 's' : ''}
                 </>
               )}
             </AlertDialogAction>

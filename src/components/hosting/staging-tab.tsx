@@ -5,6 +5,7 @@
  * push it back, or remove it. See lib/staging.ts for what is copied.
  */
 import { useCallback, useEffect, useState } from 'react'
+import { useAppStore } from '@/store/app-store'
 import { formatDistanceToNow } from 'date-fns'
 import { FlaskConical, Loader2, ExternalLink, RefreshCw, Upload, Trash2, AlertTriangle, GitBranch, Lock, ArrowRight } from 'lucide-react'
 import { toast } from 'sonner'
@@ -45,6 +46,7 @@ interface Info {
 const BUSY = ['creating', 'syncing', 'pushing']
 
 export function StagingTab({ projectId, onOpenProject }: { projectId: string; onOpenProject?: (id: string) => void }) {
+  const setDashboardTab = useAppStore((st) => st.setDashboardTab)
   const [info, setInfo] = useState<Info | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [branch, setBranch] = useState('')
@@ -150,7 +152,7 @@ export function StagingTab({ projectId, onOpenProject }: { projectId: string; on
           <div className="flex items-start gap-3 rounded-md border p-3 text-sm">
             <Lock className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
             <p>
-              Staging is not included in your <strong>{info.planName}</strong> plan. Upgrade from <strong>Billing</strong> to a plan with staging.
+              Staging is not included in your <strong>{info.planName}</strong> plan. Upgrade from <button type="button" className="font-medium underline underline-offset-2 hover:text-foreground" onClick={() => setDashboardTab('billing')}>Billing</button> to a plan with staging.
             </p>
           </div>
         ) : !s ? (

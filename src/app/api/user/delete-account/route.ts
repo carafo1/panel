@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { extractTokenFromHeader, verifyTokenFresh, verifyPassword } from '@/lib/auth'
-import { verifyToken as verifyTotp } from '@/lib/totp'
+import { checkSecondFactor } from '@/lib/account-security'
 import { deletionBlockers, deleteAccount } from '@/lib/account-deletion'
 import { logAudit } from '@/lib/audit'
 import { sendEmail } from '@/lib/email'
@@ -34,24 +34,25 @@ async function postHandler(request: Request) {
   if (auth.impersonatedBy) return NextResponse.json({ error: 'Not available during support access' }, { status: 403 })
   if (requestSource(request) === 'foreign') return NextResponse.json({ error: 'Not allowed' }, { status: 403 })
 
-  const body = (await request.json().catch(() => ({}))) as { password?: string; code?: string; confirm?: string }
+  const body = (await request.json().catch(() => ({}))) as { password?: unknown; code?: unknown; backupCode?: unknown; confirm?: unknown }
   if (body.confirm !== 'DELETE') {
     return NextResponse.json({ error: 'Type DELETE to confirm.' }, { status: 400 })
   }
 
   const user = await db.user.findUnique({
     where: { id: auth.userId },
-    select: { email: true, name: true, password: true, twoFactorEnabled: true, twoFactorSecret: true },
+    select: { id: true, email: true, name: true, password: true, twoFactorEnabled: true, twoFactorSecret: true },
   })
   if (!user) return NextResponse.json({ error: 'Account not found' }, { status: 404 })
 
-  if (!body.password || !(await verifyPassword(body.password, user.password))) {
+  if (typeof body.password !== 'string' || !body.password || !(await verifyPassword(body.password, user.password))) {
     await logAudit({ userId: auth.userId, action: 'user.account_delete_failed', resource: 'user', resourceId: auth.userId, req: request, status: 'failure', metadata: { reason: 'bad_password' } }).catch(() => {})
     return NextResponse.json({ error: 'Your password is incorrect.' }, { status: 400 })
   }
   if (user.twoFactorEnabled && user.twoFactorSecret) {
-    // Same check as the 2FA sign-in step (api/auth/2fa/login-verify).
-    if (!body.code || !verifyTotp(body.code, user.twoFactorSecret)) {
+    // Same check as the 2FA sign-in step: a single-use authenticator code,
+    // or a backup code for a lost phone.
+    if (!(await checkSecondFactor(user, { code: body.code, backupCode: body.backupCode }, { allowBackup: true }))) {
       return NextResponse.json({ error: 'Enter the 6-digit code from your authenticator app.' }, { status: 400 })
     }
   }

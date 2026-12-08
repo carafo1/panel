@@ -58,6 +58,16 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog'
 import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -341,6 +351,8 @@ function AliasesPanel({
   const [aliases, setAliases] = useState<MailAlias[]>([])
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState<number | null>(null)
+  /** Alias awaiting delete confirmation. */
+  const [removeTarget, setRemoveTarget] = useState<MailAlias | null>(null)
   const [open, setOpen] = useState(false)
   const [localPart, setLocalPart] = useState('')
   const [domain, setDomain] = useState('')
@@ -574,7 +586,8 @@ function AliasesPanel({
                           size="sm"
                           className="h-7 text-xs text-red-600 hover:text-red-700"
                           disabled={busy === a.id}
-                          onClick={() => remove(a)}
+                          onClick={() => setRemoveTarget(a)}
+                          aria-label={`Delete ${a.address}`}
                         >
                           <Trash2 className="size-3" />
                         </Button>
@@ -597,6 +610,29 @@ function AliasesPanel({
           }}
         />
       </CardContent>
+      <AlertDialog open={!!removeTarget} onOpenChange={(open) => !open && setRemoveTarget(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete {removeTarget?.address}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Mail sent to this address will no longer be delivered to its destinations. This cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-white hover:bg-destructive/90"
+              onClick={() => {
+                const target = removeTarget
+                setRemoveTarget(null)
+                if (target) void remove(target)
+              }}
+            >
+              Delete alias
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </Card>
   )
 }

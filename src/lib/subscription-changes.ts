@@ -16,6 +16,8 @@ import { createSubscriptionInvoice, cycleDays } from '@/lib/invoices'
 import { createNotification } from '@/lib/notifications'
 import { adjustCredit } from '@/lib/credit'
 import { notifyPlanChanged } from '@/lib/billing-notifications'
+import { planChangeBlocker, productTypeOf, conflictIfActivated } from '@/lib/subscription-rules'
+import { paidSlices, remainingPaidValue } from '@/lib/plan-change'
 
 export interface ProrationResult {
   daysRemaining: number
@@ -105,21 +107,36 @@ export async function changeSubscriptionPlan(opts: {
     include: { plan: true, user: { select: { id: true, email: true, name: true } } },
   })
   if (!sub) return { success: false, error: 'Subscription not found' }
-  if (sub.stripeSubId && !sub.stripeSubId.startsWith('sub_sim_')) {
-    return {
-      success: false,
-      error:
-        'This subscription is billed by Stripe — change the plan in Stripe so the two stay in sync.',
-    }
-  }
+  // Incident: a plan change on a CANCELLED duplicate wrote status 'active'
+  // with a period already in the past, creating a second live subscription the
+  // sweep would have renewed and charged. Only a running subscription can
+  // change plan, and the change never touches its status.
+  const blocked = planChangeBlocker(sub)
+  if (blocked) return { success: false, error: blocked }
 
   const newPlan = await db.plan.findUnique({ where: { id: opts.newPlanId } })
   if (!newPlan) return { success: false, error: 'Target plan not found' }
   if (newPlan.id === sub.planId) {
     return { success: false, error: 'Subscription is already on that plan' }
   }
-  if ((newPlan as { archived?: boolean }).archived) {
-    return { success: false, error: 'Cannot move a customer onto an archived plan' }
+  // Hidden plans are admin-assignable by design; retired or disabled ones are not.
+  if (newPlan.archived || !newPlan.active) {
+    return { success: false, error: 'Cannot move a customer onto an archived or disabled plan' }
+  }
+  if (productTypeOf(newPlan) !== productTypeOf(sub.plan)) {
+    return { success: false, error: 'That plan is for a different product (hosting vs email).' }
+  }
+  if ((newPlan.currency || 'USD').toUpperCase() !== (sub.plan?.currency || 'USD').toUpperCase()) {
+    return { success: false, error: 'That plan is priced in a different currency.' }
+  }
+  // The slot rule: this subscription must not become a second one alongside
+  // another live subscription for the same product.
+  const other = await conflictIfActivated(sub.id)
+  if (other) {
+    return {
+      success: false,
+      error: `This customer already has another ${other.planName} subscription (${other.status}) for this product. Cancel the duplicate first, then change the plan on the one that stays.`,
+    }
   }
 
   const oldPrice = sub.plan?.price ?? 0
@@ -130,10 +147,14 @@ export async function changeSubscriptionPlan(opts: {
   const proration = calculateProration(sub, oldPrice, newPrice)
   const shouldProrate = opts.prorate !== false && proration.prorated
 
-  await db.subscription.update({
-    where: { id: sub.id },
-    data: { planId: newPlan.id, status: 'active' },
+  // Conditional on the plan and a still-changeable status; never sets status.
+  const moved = await db.subscription.updateMany({
+    where: { id: sub.id, planId: sub.planId, status: { in: ['active', 'trialing'] } },
+    data: { planId: newPlan.id },
   })
+  if (moved.count !== 1) {
+    return { success: false, error: 'The subscription changed while this was being applied. Reload and retry.' }
+  }
 
   let invoiceId: string | undefined
   let invoiceNumber: string | undefined
@@ -161,8 +182,14 @@ export async function changeSubscriptionPlan(opts: {
     // Downgrade: the customer has already paid for a more expensive plan they
     // are no longer using. A wallet now exists, so credit them for real rather
     // than only noting it — money owed that is merely "recorded" is money kept.
-    const owed = Math.round(Math.abs(proration.netCharge) * 100) / 100
-    const credited = await adjustCredit({
+    // Credit only what was actually paid for the unused remainder: a free or
+    // unpaid period earns nothing back.
+    const paidRemaining = remainingPaidValue(await paidSlices(sub), new Date())
+    const owed =
+      Math.round(
+        Math.min(Math.abs(proration.netCharge), Math.max(0, paidRemaining - proration.newCost)) * 100
+      ) / 100
+    const credited = owed <= 0 ? null : await adjustCredit({
       userId: sub.userId,
       amount: owed,
       type: 'adjustment',
@@ -172,7 +199,9 @@ export async function changeSubscriptionPlan(opts: {
       notify: false,
     }).catch(() => null)
 
-    creditNote = credited?.success
+    creditNote = owed <= 0
+      ? `No credit issued: nothing was paid for the unused part of this period.`
+      : credited?.success
       ? `${owed.toFixed(2)} credited to the customer's account balance for ${proration.daysRemaining} unused day(s). New balance: ${credited.balance?.toFixed(2)}.`
       : `Customer is owed ${owed.toFixed(2)} for ${proration.daysRemaining} unused day(s), but the credit could not be applied automatically${credited?.error ? ` (${credited.error})` : ''} — apply it manually.`
     if (credited?.success) creditIssued = owed
@@ -218,6 +247,10 @@ export async function changeBillingCycle(opts: {
     where: { id: opts.subscriptionId },
   })
   if (!sub) return { success: false, error: 'Subscription not found' }
+  // Same rule as a plan change: re-basing the period of a cancelled or lapsed
+  // subscription used to revive it as active.
+  const blocked = planChangeBlocker(sub)
+  if (blocked) return { success: false, error: blocked }
 
   const days = cycleDays(opts.billingCycle)
   const now = new Date()
@@ -230,7 +263,6 @@ export async function changeBillingCycle(opts: {
     data: {
       currentPeriodStart: now,
       currentPeriodEnd: newPeriodEnd,
-      status: 'active',
     },
   })
   return { success: true, newPeriodEnd }

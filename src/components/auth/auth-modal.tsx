@@ -16,6 +16,7 @@ import { ApiRequestError, useAuthStore } from '@/store/auth-store'
 import type { AuthMode } from '@/store/app-store'
 import { InputOTP, InputOTPGroup, InputOTPSlot } from '@/components/ui/input-otp'
 import { AuthLayout } from './auth-layout'
+import { passwordProblem } from '@/lib/password-policy'
 import {
   AuthAlert,
   AuthField,
@@ -160,7 +161,7 @@ export function AuthModal({ mode, onModeChange, onClose, initialResetToken, dism
     setError(null)
     setIsLoading(true)
     try {
-      const result = await login(loginEmail, loginPassword)
+      const result = await login(loginEmail.trim(), loginPassword)
       if (result.requiresTwoFactor) {
         // Stash the temp token + email so the second-factor form can use
         // them, and flip the screen into 2FA mode.
@@ -247,15 +248,16 @@ export function AuthModal({ mode, onModeChange, onClose, initialResetToken, dism
       fail(t('mismatch'), ['registerConfirmPassword'])
       return
     }
-    // Same rule as the server (api/auth/register).
-    if (registerPassword.length < 8) {
-      fail(t('tooShort'), ['registerPassword'])
+    // Same rule as the server (lib/password-policy, shared).
+    const registerProblem = passwordProblem(registerPassword)
+    if (registerProblem) {
+      fail(registerPassword.length < 8 ? t('tooShort') : registerProblem, ['registerPassword'])
       return
     }
     setError(null)
     setIsLoading(true)
     try {
-      await register(registerName, registerEmail, registerPassword)
+      await register(registerName.trim(), registerEmail.trim(), registerPassword)
       // Registration requires email verification - do NOT auto-login.
       // Show a 'check your email' success state instead.
       setRegisterSuccess(true)
@@ -315,8 +317,9 @@ export function AuthModal({ mode, onModeChange, onClose, initialResetToken, dism
       fail(t('mismatch'), ['resetConfirmPassword'])
       return
     }
-    if (resetPassword.length < 8) {
-      fail(t('tooShort'), ['resetPassword'])
+    const resetProblem = passwordProblem(resetPassword)
+    if (resetProblem) {
+      fail(resetPassword.length < 8 ? t('tooShort') : resetProblem, ['resetPassword'])
       return
     }
     setError(null)

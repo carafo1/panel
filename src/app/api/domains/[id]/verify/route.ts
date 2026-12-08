@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
-import { verifyTxtRecord } from '@/lib/dns'
+import { rateLimit } from '@/lib/rate-limit'
+import { isRegistrarManaged } from '@/lib/domain-ownership'
+import { proveDomainControl, verificationRecord } from '@/lib/domain-verification'
 import { logAudit } from '@/lib/audit'
 import { getProjectAccess } from '@/lib/project-access'
 import { findConflict } from '@/lib/custom-domains'
@@ -114,21 +116,32 @@ export async function POST(
       )
     }
 
-    if (!domain.verification) {
+    // A domain registered through us needs no proof: we are its registrar.
+    if (isRegistrarManaged(domain)) {
+      return NextResponse.json({ verified: true, message: 'This domain is registered through us; no verification is needed.' })
+    }
+
+    // Each check is a few live DNS lookups.
+    const limited = rateLimit({ key: `domain-verify:${decoded.userId}`, limit: 20, windowMs: 60_000 })
+    if (!limited.success) {
       return NextResponse.json(
-        {
-          verified: false,
-          message:
-            'No verification record exists for this domain. This domain does not require DNS verification.',
-        },
-        { status: 400 }
+        { verified: false, error: 'Too many checks. Wait a minute and try again.', code: 'RATE_LIMITED' },
+        { status: 429, headers: { 'Retry-After': String(Math.max(1, Math.ceil((limited.resetAt - Date.now()) / 1000))) } }
       )
     }
+
+    // Rows connected before claims needed proof have no challenge yet.
+    const record = verificationRecord(decoded.userId, domain.name)
+    const verification =
+      domain.verification ??
+      (await db.domainVerification.create({
+        data: { domainId: domain.id, verificationCode: record.value, verified: false },
+      }))
 
     // Already verified - short-circuit success. Still (idempotently) attempt
     // the project link, so a domain verified before linking moved here is
     // attached on the next click.
-    if (domain.verification.verified) {
+    if (verification.verified && domain.status === 'active') {
       const decision = await planProjectLink(decoded, domain)
       let linked = decision.action === 'already_linked'
       if (decision.action === 'link') {
@@ -146,11 +159,14 @@ export async function POST(
       })
     }
 
-    // Perform real DNS lookup against the apex domain
-    const expectedCode = domain.verification.verificationCode
-    const matched = await verifyTxtRecord(domain.name, expectedCode)
+    // TXT challenge (at _apsamo-verify.<domain>, or the legacy apex code),
+    // the account's own verified website on the name, or delegation to our
+    // nameservers.
+    const proof = await proveDomainControl(decoded.userId, domain.name, {
+      code: verification.verificationCode,
+    })
 
-    if (!matched) {
+    if (!proof.verified) {
       await logAudit({
         userId: decoded.userId,
         action: 'domain.verify',
@@ -164,7 +180,9 @@ export async function POST(
       return NextResponse.json({
         verified: false,
         message:
+          proof.reason ||
           'Verification failed. The TXT record was not found or does not match. DNS changes can take a few minutes to propagate - try again shortly.',
+        record,
       })
     }
 
@@ -188,6 +206,16 @@ export async function POST(
           verifiedAt: new Date(),
         },
       }),
+      db.domainLog.create({
+        data: {
+          domainId: domain.id,
+          userId: decoded.userId,
+          action: 'verify',
+          status: 'success',
+          message: `Ownership of ${domain.name} verified (${proof.method})`,
+          metadata: JSON.stringify({ method: proof.method }),
+        },
+      }),
       ...(decision.action === 'link'
         ? [
             db.project.updateMany({
@@ -199,7 +227,7 @@ export async function POST(
     ])
     const linked =
       decision.action === 'already_linked' ||
-      (decision.action === 'link' && (results[2] as { count: number } | undefined)?.count === 1)
+      (decision.action === 'link' && (results[3] as { count: number } | undefined)?.count === 1)
 
     await logAudit({
       userId: decoded.userId,

@@ -442,6 +442,8 @@ interface EmailMailbox {
   domainName: string | null
   password: string // masked unless just-created
   quota: number // bytes
+  /** 'pending': saved while the mail server failed; it does not work yet. */
+  status?: 'active' | 'disabled' | 'pending'
   active: boolean
   isDefault: boolean
   mailcowId?: string | null
@@ -850,7 +852,7 @@ export function DatabaseTab({ projectId }: { projectId: string }) {
                           <TooltipTrigger asChild>
                             <Button
                               variant="ghost"
-                              size="icon"
+                              size="icon" aria-label="Show password"
                               className="size-7"
                               disabled={!!revealing[db.id]}
                               onClick={() => handleReveal(db)}
@@ -873,7 +875,7 @@ export function DatabaseTab({ projectId }: { projectId: string }) {
                             <TooltipTrigger asChild>
                               <Button
                                 variant="ghost"
-                                size="icon"
+                                size="icon" aria-label="Copy password"
                                 className="size-7"
                                 onClick={() => copyToClipboard(revealed[db.id], 'Password copied')}
                               >
@@ -1653,6 +1655,9 @@ export function BackupsTab({ projectId }: { projectId: string }) {
                   </div>
                 </div>
                 <div className="flex shrink-0 flex-wrap items-center gap-1">
+                  {/* A failed or empty backup has no archive: nothing to download or restore. */}
+                  {b.status !== 'failed' && Number(b.sizeBytes) > 0 && (
+                  <>
                   <Button
                     variant="ghost"
                     size="sm"
@@ -1678,6 +1683,8 @@ export function BackupsTab({ projectId }: { projectId: string }) {
                     <RotateCwRestore className="size-3.5 me-1" />
                     Restore
                   </Button>
+                  </>
+                  )}
                   <Button
                     variant="ghost"
                     size="sm"
@@ -1850,7 +1857,11 @@ interface TerminalLine {
 
 export function TerminalTab({ projectId }: { projectId: string }) {
   const [sessionId, setSessionId] = useState<string | null>(null)
-  const [creating, setCreating] = useState(true)
+  // A session starts only when the customer asks for one (opening the tab
+  // used to start a shell straight away).
+  const [creating, setCreating] = useState(false)
+  const [started, setStarted] = useState(false)
+  const sessionRef = useRef<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [lines, setLines] = useState<TerminalLine[]>([])
   const [input, setInput] = useState('')
@@ -1880,6 +1891,8 @@ export function TerminalTab({ projectId }: { projectId: string }) {
       const data = await res.json()
       if (res.ok && data.sessionId) {
         setSessionId(data.sessionId)
+        sessionRef.current = data.sessionId
+        setStarted(true)
         if (data.cwd) setCwd(data.cwd)
         if (data.containerName) containerNameRef.current = data.containerName
         setLines([])
@@ -1895,13 +1908,13 @@ export function TerminalTab({ projectId }: { projectId: string }) {
   }, [projectId, pushLine])
 
   useEffect(() => {
-    createSession()
     return () => {
-      // Best-effort cleanup on unmount
-      if (sessionId) {
-        fetch(`/api/hosting/${projectId}/terminal?sessionId=${sessionId}`, {
+      // Best-effort cleanup on unmount (the ref holds the live session).
+      const id = sessionRef.current
+      if (id) {
+        fetch(`/api/hosting/${projectId}/terminal?sessionId=${id}`, {
           method: 'DELETE',
-          credentials: 'same-origin',
+          headers: getAuthHeaders(),
         }).catch(() => {})
       }
     }
@@ -1995,11 +2008,12 @@ export function TerminalTab({ projectId }: { projectId: string }) {
       // ignore
     }
     setSessionId(null)
+    sessionRef.current = null
     setLines([])
     pushLine('system', 'Session closed.')
   }
 
-  const getPrompt = () => `root@${containerNameRef.current}:${cwd}$ `
+  const getPrompt = () => `site:${cwd}$ `
 
   if (creating) {
     return (
@@ -2053,13 +2067,15 @@ export function TerminalTab({ projectId }: { projectId: string }) {
         </CardHeader>
         <CardContent className="py-8 text-center">
           <TerminalIcon className="size-10 mx-auto mb-3 opacity-30" />
-          <p className="text-sm font-medium">Session closed</p>
+          <p className="text-sm font-medium">{started ? 'Session closed' : 'Command line'}</p>
           <p className="text-xs text-muted-foreground mt-1">
-            Click to start a new session.
+            {started
+              ? 'Start a new session when you need it.'
+              : "Run commands on your website's files. A session starts only when you ask for one."}
           </p>
           <Button className={`${primaryBtn} mt-4`} size="sm" onClick={createSession}>
-            <Plus className="size-3.5 me-1" />
-            New Session
+            <Plus className="size-3.5 me-1" aria-hidden />
+            {started ? 'New session' : 'Start session'}
           </Button>
         </CardContent>
       </Card>
@@ -2076,7 +2092,7 @@ export function TerminalTab({ projectId }: { projectId: string }) {
               Terminal
             </CardTitle>
             <CardDescription className="mt-1">
-              Interactive shell inside the project container.
+              A command line for your website's files.
             </CardDescription>
           </div>
           <div className="flex items-center gap-2">
@@ -2100,8 +2116,8 @@ export function TerminalTab({ projectId }: { projectId: string }) {
         <div className="rounded-md border border-amber-200 bg-amber-50 dark:border-amber-900/50 dark:bg-amber-950/20 p-3 text-xs text-amber-700 dark:text-amber-400 flex items-start gap-2 mb-3">
           <AlertTriangle className="size-4 shrink-0 mt-0.5" />
           <div>
-            <p className="font-medium">This is a real shell inside your container.</p>
-            <p className="opacity-90 mt-0.5">Commands run as root. Be careful.</p>
+            <p className="font-medium">Commands run for real.</p>
+            <p className="opacity-90 mt-0.5">They can change or delete your website&apos;s files. Be careful.</p>
           </div>
         </div>
 
@@ -2111,7 +2127,7 @@ export function TerminalTab({ projectId }: { projectId: string }) {
             <span className="size-2 rounded-full bg-amber-500/80" />
             <span className="size-2 rounded-full bg-indigo-500/80" />
             <span className="ms-2 text-[10px] text-zinc-500 font-mono truncate">
-              {containerNameRef.current} · session {sessionId.slice(0, 8)}
+              website · session {sessionId.slice(0, 8)}
             </span>
           </div>
           <div
@@ -3561,7 +3577,16 @@ export function EmailTab({ projectId }: { projectId: string }) {
                         {formatQuota(mb.quota)}
                       </TableCell>
                       <TableCell>
-                        {mb.active ? (
+                        {mb.status === 'pending' ? (
+                          <Badge
+                            variant="outline"
+                            className="bg-amber-50 text-amber-700 dark:bg-amber-900/20 dark:text-amber-400 border-amber-200 dark:border-amber-900/50 text-xs"
+                            title="This mailbox was never set up on the mail server and does not work. Delete it and create it again."
+                          >
+                            <span className="size-1.5 rounded-full bg-amber-500 me-1.5" />
+                            Not set up
+                          </Badge>
+                        ) : mb.active ? (
                           <Badge
                             variant="outline"
                             className="bg-indigo-50 text-indigo-700 dark:bg-indigo-900/20 dark:text-indigo-400 border-indigo-200 dark:border-indigo-900/50 text-xs"
@@ -3737,7 +3762,7 @@ export function EmailTab({ projectId }: { projectId: string }) {
                           </code>
                           <Button
                             variant="ghost"
-                            size="icon"
+                            size="icon" aria-label="Copy"
                             className="size-7"
                             onClick={() =>
                               copyToClipboard(
@@ -3851,7 +3876,7 @@ export function EmailTab({ projectId }: { projectId: string }) {
                   <TooltipTrigger asChild>
                     <Button
                       variant="ghost"
-                      size="icon"
+                      size="icon" aria-label="Show or hide password"
                       className="size-9 shrink-0"
                       onClick={() => setCreateShowPw((v) => !v)}
                     >
@@ -4023,7 +4048,7 @@ export function EmailTab({ projectId }: { projectId: string }) {
                 />
                 <Button
                   variant="ghost"
-                  size="icon"
+                  size="icon" aria-label="Show or hide password"
                   className="size-9 shrink-0"
                   onClick={() => setPwShow((v) => !v)}
                 >

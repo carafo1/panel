@@ -12,6 +12,7 @@ import { fetchRegistrarExpiry } from '@/lib/domain-automation'
 import { getPriceForDomain } from '@/lib/pricing'
 import { NS1_HOSTNAME, NS2_HOSTNAME } from '@/lib/brand-config'
 import crypto from 'crypto'
+import { isDisplaceableClaim } from '@/lib/domain-verification'
 
 /**
  * Generate a random verification code used for DNS TXT-record verification.
@@ -89,12 +90,20 @@ export async function POST(request: Request) {
     // Check if domain is already registered in our DB
     const existingDomain = await db.domain.findUnique({
       where: { name: domainLower },
+      include: { verification: { select: { verified: true } } },
     })
     if (existingDomain) {
-      return NextResponse.json(
-        { error: 'Domain is already registered' },
-        { status: 409 }
-      )
+      // Another account's unproven claim never blocks anyone (it is replaced);
+      // an owned row, or the caller's own row, does.
+      const displaceable =
+        existingDomain.userId !== decoded.userId && (await isDisplaceableClaim(existingDomain))
+      if (!displaceable) {
+        return NextResponse.json(
+          { error: 'Domain is already registered' },
+          { status: 409 }
+        )
+      }
+      await db.domain.delete({ where: { id: existingDomain.id } })
     }
 
     // Find a server for DNS records (pick least loaded)

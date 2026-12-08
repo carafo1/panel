@@ -693,6 +693,7 @@ export function ProjectDetailView({
   const [logLoading, setLogLoading] = useState(false)
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [deleteConfirmText, setDeleteConfirmText] = useState('')
 
   // Settings state
   const [settingsAutoDeploy, setSettingsAutoDeploy] = useState(false)
@@ -1064,7 +1065,7 @@ export function ProjectDetailView({
         toast.error(data.error || 'Failed to save settings')
         return
       }
-      toast.success('Settings saved successfully!')
+      toast.success(data.appliedFields?.length ? 'Settings saved' : 'Nothing to change')
       fetchProject()
     } catch {
       toast.error('Failed to save settings')
@@ -1269,13 +1270,15 @@ export function ProjectDetailView({
       const res = await fetch(`/api/hosting/${projectId}`, {
         method: 'DELETE',
         headers: getAuthHeaders(),
+        body: JSON.stringify({ confirmName: deleteConfirmText }),
       })
       const data = await res.json()
       if (!res.ok) {
-        toast.error(data.error || 'Failed to delete project')
+        toast.error(data.error || 'Failed to delete the website')
         return
       }
-      toast.success('Website deleted')
+      // Tells the customer which backup was kept and until when.
+      toast.success('Website deleted', { description: data.notice, duration: 12000 })
       // The row is gone either way, but the container may have outlived it —
       // say so rather than reporting a clean delete.
       if (Array.isArray(data.warnings) && data.warnings.length > 0) {
@@ -1290,6 +1293,7 @@ export function ProjectDetailView({
     } finally {
       setDeleting(false)
       setDeleteDialogOpen(false)
+      setDeleteConfirmText('')
     }
   }
 
@@ -1764,7 +1768,7 @@ export function ProjectDetailView({
                       </p>
                       <p className="text-xs text-muted-foreground mt-1">
                         Enabling SSL will request a free Let&apos;s Encrypt
-                        certificate automatically via Caddy.
+                        certificate automatically.
                       </p>
                       <Button
                         size="sm"
@@ -1841,6 +1845,7 @@ export function ProjectDetailView({
                       <div className="flex items-center justify-between gap-2 flex-wrap pt-2 border-t">
                         <div className="flex items-center gap-2">
                           <Switch
+                            aria-label="HTTPS (SSL)"
                             checked={sslInfo.sslEnabled}
                             onCheckedChange={(v) => handleSslToggle(v)}
                             disabled={sslActionLoading}
@@ -2358,7 +2363,7 @@ export function ProjectDetailView({
                 Container Status
               </CardTitle>
               <CardDescription className="mt-1">
-                Live Docker container running this project
+                The process serving this website right now
               </CardDescription>
             </div>
             <Button
@@ -2679,6 +2684,7 @@ export function ProjectDetailView({
                 </p>
               </div>
               <Switch
+                aria-label="Auto-deploy on push"
                 checked={connectAutoDeploy}
                 onCheckedChange={setConnectAutoDeploy}
               />
@@ -2882,7 +2888,13 @@ export function ProjectDetailView({
       />
 
       {/* Delete Confirmation Dialog */}
-      <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
+      <AlertDialog
+        open={deleteDialogOpen}
+        onOpenChange={(v) => {
+          setDeleteDialogOpen(v)
+          if (!v) setDeleteConfirmText('')
+        }}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle className="flex items-center gap-2">
@@ -2890,14 +2902,30 @@ export function ProjectDetailView({
               Delete website
             </AlertDialogTitle>
             <AlertDialogDescription>
-              Are you sure you want to delete <strong>{project.name}</strong>? This action cannot be undone. The container, deployment history, databases, backups, and environment variables will be permanently removed. Domains you own stay in your account and are simply detached from this site.
+              Are you sure you want to delete <strong>{project.name}</strong>? This cannot be undone. The website&apos;s files, deployment history, databases, older backups and environment variables will be removed. Your most recent backup is kept for 7 days in case you change your mind. Domains you own stay in your account and are simply detached from this site.
             </AlertDialogDescription>
           </AlertDialogHeader>
+          <div className="space-y-2">
+            <Label htmlFor="delete-site-confirm">
+              Type <strong className="font-mono">{project.name}</strong> to confirm
+            </Label>
+            <Input
+              id="delete-site-confirm"
+              value={deleteConfirmText}
+              onChange={(e) => setDeleteConfirmText(e.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+              disabled={deleting}
+            />
+          </div>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
             <AlertDialogAction
-              onClick={handleDeleteProject}
-              disabled={deleting}
+              onClick={(e) => {
+                e.preventDefault()
+                void handleDeleteProject()
+              }}
+              disabled={deleting || deleteConfirmText.trim().toLowerCase() !== project.name.trim().toLowerCase()}
               className="bg-red-600 hover:bg-red-700 text-white"
             >
               {deleting ? (

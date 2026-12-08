@@ -154,12 +154,16 @@ describe('PATCH /api/hosting/[id] repoUrl uses the create-time git URL rule', ()
 })
 
 describe('domain ownership', () => {
-  it('a pending_verification Domain row is not proof of ownership; an active one is', async () => {
+  it('a pending_verification Domain row is not proof of ownership; a verified active one is', async () => {
     const u = await makeUser('own-domain')
     const name = `${uid('claim')}.example.test`
     const d = await db.domain.create({ data: { userId: u.id, name, status: 'pending_verification', provider: 'custom' } })
     expect(await isDomainOwnedInPanel(u.id, name)).toBe(false)
+    // "active" alone is not proof (that was the connect-a-domain bypass) ...
     await db.domain.update({ where: { id: d.id }, data: { status: 'active' } })
+    expect(await isDomainOwnedInPanel(u.id, name)).toBe(false)
+    // ... a verified claim is.
+    await db.domainVerification.create({ data: { domainId: d.id, verificationCode: 'x', verified: true } })
     expect(await isDomainOwnedInPanel(u.id, name)).toBe(true)
   })
 

@@ -33,7 +33,7 @@ const AREAS: Array<{ tab: string; sections: string[]; advanced?: string[] }> = [
   { tab: 'Overview', sections: [] },
   { tab: 'WordPress', sections: ['wordpress'] },
   { tab: 'Files', sections: ['files', 'sftp'] },
-  { tab: 'Domains & SSL', sections: ['domains', 'ssl', 'redirects', 'cdn'] },
+  { tab: 'Domains & SSL', sections: ['domains', 'ssl', 'redirects'] }, // CDN is hidden while it is off
   { tab: 'Email', sections: ['email'] },
   { tab: 'Databases', sections: ['databases'] },
   { tab: 'Backups', sections: ['backups', 'staging', 'import'] },

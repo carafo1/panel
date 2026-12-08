@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
 import { isStripeDemoMode } from '@/lib/stripe'
+import { isStripeManaged } from '@/lib/subscription-rules'
 import Stripe from 'stripe'
 
 /**
@@ -12,7 +13,8 @@ import Stripe from 'stripe'
  *
  * Returns: { url }
  *
- * In demo mode returns a simple message instead of a redirect URL.
+ * When there is no Stripe-billed subscription it returns { url: null,
+ * available: false } and a customer-facing message (never a setup hint).
  */
 export async function POST(request: Request) {
   try {
@@ -34,53 +36,30 @@ export async function POST(request: Request) {
       )
     }
 
-    // Find the user's active subscription with a Stripe customer ID
-    const subscription = await db.subscription.findFirst({
+    // Customer-facing wording only: this message is shown on the Billing page,
+    // so it must never name server configuration.
+    const unavailable = () =>
+      NextResponse.json({
+        url: null,
+        available: false,
+        message:
+          'Your plan is managed here on the Billing page: change plan, turn auto-renew on or off, cancel, and pay invoices without leaving the panel.',
+      })
+
+    if (isStripeDemoMode()) return unavailable()
+
+    // A subscription Stripe actually bills, with its Stripe customer.
+    const subs = await db.subscription.findMany({
       where: {
         userId: decoded.userId,
-        status: { in: ['active', 'pending', 'past_due', 'trialing'] },
+        status: { in: ['active', 'past_due', 'trialing', 'suspended'] },
+        stripeCustomerId: { not: null },
       },
       orderBy: { createdAt: 'desc' },
-      include: { plan: true },
     })
-
-    if (!subscription) {
-      return NextResponse.json(
-        { error: 'No active subscription found' },
-        { status: 404 }
-      )
-    }
-
-    // ── Demo mode ──────────────────────────────────────────────
-    if (isStripeDemoMode()) {
-      return NextResponse.json({
-        url: null,
-        demo: true,
-        message:
-          'Stripe Customer Portal is not available in demo mode. ' +
-          'Set STRIPE_SECRET_KEY to enable self-service subscription management.',
-        subscription: {
-          id: subscription.id,
-          status: subscription.status,
-          planName: subscription.plan.name,
-          currentPeriodEnd: subscription.currentPeriodEnd,
-          cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
-        },
-      })
-    }
-
-    // ── Real Stripe mode ───────────────────────────────────────
-    const customerId = subscription.stripeCustomerId
-    if (!customerId) {
-      return NextResponse.json(
-        {
-          error:
-            'No Stripe customer ID found for your subscription. ' +
-            'Please contact support to manage your subscription.',
-        },
-        { status: 400 }
-      )
-    }
+    const subscription = subs.find((s) => isStripeManaged(s.stripeSubId))
+    const customerId = subscription?.stripeCustomerId
+    if (!customerId) return unavailable()
 
     const appUrl = process.env.NEXT_PUBLIC_APP_URL || ''
     const returnUrl = `${appUrl}/?tab=billing`
