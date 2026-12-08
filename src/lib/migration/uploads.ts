@@ -8,7 +8,7 @@
  * area: where files live, how they are named, and how partial (chunked)
  * uploads are assembled.
  *
- * The deployer reads plain ZIP uploads from `<UPLOAD_ROOT>/<uploadId>.zip`.
+ * The deployer reads plain ZIP uploads from `<uploadRoot()>/<uploadId>.zip`.
  * Anything that is not a ZIP keeps its real extension, because the extractor
  * dispatches on it.
  *
@@ -28,9 +28,14 @@ import { pipeline } from 'stream/promises'
 // Persistent storage, never /tmp: the panel's systemd unit runs with
 // PrivateTmp=true, so anything under /tmp vanishes on every restart or deploy
 // and a half-finished import would lose its archive.
-export const UPLOAD_ROOT =
-  process.env.MIGRATION_UPLOAD_ROOT ||
-  path.join(process.env.STORAGE_ROOT || path.join(process.cwd(), 'storage'), 'migration-uploads')
+// Read on every call (not once at import), so the location follows the
+// environment even when another module loaded this file first.
+export function uploadRoot(): string {
+  return (
+    process.env.MIGRATION_UPLOAD_ROOT ||
+    path.join(process.env.STORAGE_ROOT || path.join(process.cwd(), 'storage'), 'migration-uploads')
+  )
+}
 
 /** Hard ceiling on a single upload. Overridable for customers on big plans. */
 export const MAX_UPLOAD_BYTES = Number(
@@ -120,11 +125,11 @@ function newUploadId(): string {
 }
 
 function metaPath(uploadId: string): string {
-  return path.join(UPLOAD_ROOT, `${uploadId}.meta.json`)
+  return path.join(uploadRoot(), `${uploadId}.meta.json`)
 }
 
 function chunkDir(uploadId: string): string {
-  return path.join(UPLOAD_ROOT, `${uploadId}.parts`)
+  return path.join(uploadRoot(), `${uploadId}.parts`)
 }
 
 /**
@@ -132,11 +137,11 @@ function chunkDir(uploadId: string): string {
  * everything else keeps its own extension so the extractor can dispatch.
  */
 function payloadPath(uploadId: string, extension: string): string {
-  return path.join(UPLOAD_ROOT, `${uploadId}${extension || '.bin'}`)
+  return path.join(uploadRoot(), `${uploadId}${extension || '.bin'}`)
 }
 
 async function ensureRoot(): Promise<void> {
-  await mkdir(UPLOAD_ROOT, { recursive: true })
+  await mkdir(uploadRoot(), { recursive: true })
 }
 
 // ─── Single-shot upload ───────────────────────────────────────────────────
@@ -382,7 +387,7 @@ export async function deleteUpload(uploadId: string): Promise<void> {
 export async function sweepStaleUploads(maxAgeHours = 48): Promise<number> {
   await ensureRoot()
   const cutoff = Date.now() - maxAgeHours * 3600_000
-  const entries = await readdir(UPLOAD_ROOT).catch(() => [] as string[])
+  const entries = await readdir(uploadRoot()).catch(() => [] as string[])
   let removed = 0
   for (const entry of entries) {
     if (!entry.endsWith('.meta.json')) continue
@@ -424,7 +429,7 @@ export const STAGING_DISK_RESERVE_BYTES = Number(
 /** What an account currently has staged and not yet handed to an import. */
 export async function stagedUsage(userId: string): Promise<{ count: number; bytes: number }> {
   await ensureRoot()
-  const entries = await readdir(UPLOAD_ROOT).catch(() => [] as string[])
+  const entries = await readdir(uploadRoot()).catch(() => [] as string[])
   let count = 0
   let bytes = 0
   for (const entry of entries) {
@@ -442,7 +447,7 @@ export async function stagingFreeBytes(): Promise<number | null> {
   try {
     await ensureRoot()
     const { statfs } = await import('fs/promises')
-    const s = await statfs(UPLOAD_ROOT)
+    const s = await statfs(uploadRoot())
     return Number(s.bavail) * Number(s.bsize)
   } catch {
     return null

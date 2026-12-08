@@ -31,7 +31,7 @@ export {
   formatBytes,
   ALLOWED_EXTENSIONS,
   MAX_UPLOAD_BYTES,
-  UPLOAD_ROOT,
+  uploadRoot,
 } from './uploads'
 export type { UploadMetadata } from './uploads'
 export { generateWpConfig, generatePhpIni, generateHtaccess } from './wordpress'
