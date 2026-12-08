@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { withRateLimit } from '@/lib/rate-limit'
 import { db } from '@/lib/db'
 import { issueSession, verifyTwoFactorTempToken, consumeTwoFactorAttempt } from '@/lib/auth'
-import { consumeBackupCode } from '@/lib/totp'
+import { spendBackupCode } from '@/lib/account-security'
 import { logAudit } from '@/lib/audit'
 import { attachSession } from '@/lib/session'
 
@@ -72,7 +72,9 @@ async function postHandler(request: Request) {
       return NextResponse.json({ error: 'Invalid backup code' }, { status: 401 })
     }
 
-    const { valid, remaining } = await consumeBackupCode(backupCode, user.twoFactorBackupCodes)
+    // Verified and removed in one compare-and-set, so two requests racing
+    // with the same code cannot both sign in.
+    const valid = await spendBackupCode(user.id, backupCode)
 
     if (!valid) {
       await logAudit({
@@ -86,12 +88,6 @@ async function postHandler(request: Request) {
       })
       return NextResponse.json({ error: 'Invalid backup code' }, { status: 401 })
     }
-
-    // Burn the used backup code so it can never be reused.
-    await db.user.update({
-      where: { id: user.id },
-      data: { twoFactorBackupCodes: remaining },
-    })
 
     const token = await issueSession({ userId: user.id, email: user.email, role: user.role }, request)
 
@@ -114,6 +110,7 @@ async function postHandler(request: Request) {
           role: user.role,
           avatar: user.avatar,
           emailVerified: user.emailVerified,
+          twoFactorEnabled: true,
           createdAt: user.createdAt,
         },
       }),

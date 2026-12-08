@@ -12,6 +12,9 @@ import { logAudit } from '@/lib/audit'
  * any real application; stops repeated imports or creates filling the table.
  */
 const MAX_ENV_VARS = 500
+/** One value may be at most 32 KB (it goes into docker-compose.yml and the container's environment). */
+const MAX_ENV_VALUE_BYTES = 32 * 1024
+const VALUE_TOO_LARGE = `A value can be at most ${MAX_ENV_VALUE_BYTES / 1024} KB.`
 
 /** Audit metadata lists at most this many key names; the counts are exact. */
 const AUDIT_MAX_KEYS = 100
@@ -186,6 +189,13 @@ export async function POST(
           { status: 400 }
         )
       }
+      const oversized = parsed.entries.filter((e) => Buffer.byteLength(e.value ?? '', 'utf8') > MAX_ENV_VALUE_BYTES)
+      if (oversized.length > 0) {
+        return NextResponse.json(
+          { error: `${VALUE_TOO_LARGE} Too large: ${oversized.slice(0, 10).map((e) => e.key).join(', ')}` },
+          { status: 400 }
+        )
+      }
       if (parsed.entries.length > MAX_ENV_VARS) {
         return NextResponse.json(
           { error: `That is ${parsed.entries.length} variables; the limit is ${MAX_ENV_VARS}.` },
@@ -307,6 +317,9 @@ export async function POST(
         { error: 'Value is required' },
         { status: 400 }
       )
+    }
+    if (Buffer.byteLength(value, 'utf8') > MAX_ENV_VALUE_BYTES) {
+      return NextResponse.json({ error: VALUE_TOO_LARGE }, { status: 400 })
     }
 
     // Check for duplicate key

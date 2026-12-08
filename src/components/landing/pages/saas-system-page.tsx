@@ -11,16 +11,9 @@ import {
   Shield, Users, CreditCard, Lock, Database, Bell, Mail, Webhook,
   KeyRound, FileText, BarChart3, Building2, Rocket, Layers, Cpu,
 } from 'lucide-react'
-import { PageHero, ScrollReveal, StaggerCard, useCountUp } from '../ui-helpers'
+import { PageHero, ScrollReveal, StaggerCard } from '../ui-helpers'
 import { useAppStore } from '@/store/app-store'
 import { useSiteContent, useServiceBySlug } from '../site-data-context'
-
-const STATS = [
-  { value: 6, suffix: 'mo', label: 'Boilerplate saved' },
-  { value: 100, suffix: '%', label: 'Code ownership' },
-  { value: 4, suffix: 'wks', label: 'Avg. time to launch' },
-  { value: 50, suffix: 'k', label: 'Users supported' },
-]
 
 const MODULES = [
   {
@@ -95,8 +88,8 @@ const ARCHITECTURE_LAYERS = [
   {
     icon: Cpu,
     layer: 'Infrastructure',
-    desc: 'Containerized deploys on a global edge network. Observability, error tracking, and log aggregation baked in.',
-    items: ['Docker', 'Edge network', 'Observability', 'Error tracking'],
+    desc: 'Containerized deploys with monitoring, error tracking and log aggregation set up for you.',
+    items: ['Docker', 'Monitoring', 'Observability', 'Error tracking'],
   },
 ]
 
@@ -156,7 +149,7 @@ const FALLBACK_PLANS = [
       'SSO / SAML / SCIM',
       'Custom billing & contracts',
       'Dedicated infrastructure',
-      'SLA + 24/7 support',
+      'Support terms agreed in your contract',
       'Custom compliance (SOC2, HIPAA)',
       'Dedicated success manager',
     ],
@@ -192,12 +185,6 @@ export function SaasSystemPage({ onGetStarted }: SaasSystemPageProps) {
   const service = useServiceBySlug('saas-system')
   const plans = service?.plans?.length ? service.plans : FALLBACK_PLANS
   const faqs = service?.faqs?.length ? service.faqs : FALLBACK_FAQS
-  const stat0 = useCountUp<HTMLParagraphElement>(STATS[0].value, 1800)
-  const stat1 = useCountUp<HTMLParagraphElement>(STATS[1].value, 1800)
-  const stat2 = useCountUp<HTMLParagraphElement>(STATS[2].value, 1800)
-  const stat3 = useCountUp<HTMLParagraphElement>(STATS[3].value, 1800)
-  const statRefs = [stat0, stat1, stat2, stat3]
-
   return (
     <>
       <PageHero
@@ -205,24 +192,6 @@ export function SaasSystemPage({ onGetStarted }: SaasSystemPageProps) {
         title={getContent('svc.saas-system.hero.title')}
         subtitle={getContent('svc.saas-system.hero.subtitle')}
       />
-
-      {/* Stats bar */}
-      <section className="border-b bg-background py-12">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-6">
-            {STATS.map((s, i) => (
-              <ScrollReveal key={s.label} delay={i * 80}>
-                <div className="rounded-2xl glass-light dark:glass p-5 text-center shadow-modern">
-                  <p ref={statRefs[i].ref} className="text-3xl sm:text-4xl font-extrabold text-gradient-brand">
-                    {statRefs[i].value}{s.suffix}
-                  </p>
-                  <p className="text-xs sm:text-sm text-muted-foreground mt-1">{s.label}</p>
-                </div>
-              </ScrollReveal>
-            ))}
-          </div>
-        </div>
-      </section>
 
       {/* Modules grid */}
       <section className="py-24 bg-background">

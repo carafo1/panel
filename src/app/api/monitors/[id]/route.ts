@@ -1,7 +1,13 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
-import { deleteMonitor, setMonitorEnabled } from '@/lib/monitor'
+import {
+  deleteMonitor,
+  setMonitorEnabled,
+  isValidMonitorInterval,
+  MIN_MONITOR_INTERVAL_SEC,
+  MAX_MONITOR_INTERVAL_SEC,
+} from '@/lib/monitor'
 import { requireProjectAccess, type ProjectPermission } from '@/lib/project-access'
 import { isPlatformHostname } from '@/lib/site-address'
 
@@ -161,9 +167,9 @@ export async function PATCH(
     }
 
     if (typeof intervalSec === 'number') {
-      if (intervalSec < 10 || intervalSec > 86400) {
+      if (!isValidMonitorInterval(intervalSec)) {
         return NextResponse.json(
-          { error: 'intervalSec must be between 10 and 86400' },
+          { error: `Check interval must be a whole number of seconds between ${MIN_MONITOR_INTERVAL_SEC} and ${MAX_MONITOR_INTERVAL_SEC}.` },
           { status: 400 }
         )
       }
@@ -196,6 +202,7 @@ export async function PATCH(
       // Reset cached status when the URL changes.
       data.lastStatus = 'unknown'
       data.uptimePct = 100.0
+      data.lastCheckedAt = null
     }
 
     if (Object.keys(data).length === 0) {

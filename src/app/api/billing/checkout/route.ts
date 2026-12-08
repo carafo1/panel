@@ -21,7 +21,12 @@ import { createSubscriptionInvoice, cycleDays } from '@/lib/invoices'
 import {
   processPayment,
   resolveActiveMethod,
+  manualPaymentDetails,
 } from '@/lib/payment-methods'
+import { findSlotHolder, productTypeOf } from '@/lib/subscription-rules'
+import { changePlan } from '@/lib/plan-change'
+import { payInvoice } from '@/lib/invoice-payment'
+import { validateCoupon, normaliseCouponCode } from '@/lib/coupons'
 
 // Helper: generate a slug from a name
 function slugify(text: string): string {
@@ -65,7 +70,9 @@ async function postHandler(request: Request) {
       // site with a domain. There is no free platform address.
       domain: siteDomainInput,
       domainType: siteDomainTypeInput,
+      couponCode: couponInput,
     } = body
+    const couponCode = normaliseCouponCode(couponInput)
 
     if (!planId || !type) {
       return NextResponse.json(
@@ -239,9 +246,9 @@ async function postHandler(request: Request) {
       }
 
       // Buying the SAME plan for a service that already runs it is a no-op the
-      // customer would be charged for. A different plan is a legitimate change
-      // and must still go through — plan upgrades use this very endpoint, so
-      // this deliberately does not refuse "a service already exists".
+      // customer would be charged for. A different plan is a plan CHANGE of
+      // the existing subscription (handled below, after the user is loaded) —
+      // never a second subscription for the same mail domain.
       const existingService = await db.emailService.findFirst({
         where: {
           domain: emailDomain,
@@ -279,6 +286,143 @@ async function postHandler(request: Request) {
     // but never actually checked anywhere.
     const gate = await requireVerifiedEmail(decoded.userId, decoded.role)
     if (!gate.ok) return gate.response!
+
+    // ── One subscription per product ─────────────────────────────────
+    // "Select Plan" used to start a second subscription for a customer who
+    // already had one, and a real customer ended up paying for Starter AND
+    // Professional. A customer with a live subscription for this product
+    // changes plan instead (prorated); they never get a second one.
+    if (type === 'hosting' || type === 'email') {
+      const productType = type === 'email' ? 'email' : productTypeOf(plan)
+      if (productType !== (type === 'email' ? 'email' : 'hosting')) {
+        return NextResponse.json({ error: 'That plan is not a hosting plan' }, { status: 400 })
+      }
+      const holder = await findSlotHolder({
+        userId: decoded.userId,
+        type: productType,
+        mailDomain: type === 'email' ? emailDomain : null,
+      })
+      if (holder) {
+        const stuck = holder.status === 'past_due' || holder.status === 'suspended'
+        // Email services change plan from their own page through this
+        // endpoint, so for email the change is carried out here: the existing
+        // subscription is moved, and an upgrade's invoice is paid with the
+        // chosen method. Hosting customers use Billing → Change plan.
+        if (type === 'email' && !stuck && holder.planId !== plan.id) {
+          const change = await changePlan(decoded.userId, plan.id, { subscriptionId: holder.id })
+          if (!change.ok) {
+            return NextResponse.json({ error: change.error, code: change.code || 'PLAN_CHANGE_REFUSED' }, { status: 409 })
+          }
+          if (change.state === 'applied') {
+            return NextResponse.json(
+              {
+                success: true,
+                planChange: true,
+                status: 'completed',
+                method: requestedMethod,
+                subscriptionId: holder.id,
+                creditIssued: change.creditIssued ?? 0,
+                message: change.creditIssued
+                  ? `Plan changed to ${plan.name}. ${(change.currency || 'USD')} ${change.creditIssued.toFixed(2)} credit added to your account.`
+                  : `Plan changed to ${plan.name}.`,
+              },
+              { status: 200 }
+            )
+          }
+          const pay = await payInvoice({
+            userId: decoded.userId,
+            email: user.email,
+            invoiceId: change.invoiceId!,
+            method: requestedMethod,
+          })
+          if (!pay.ok) {
+            return NextResponse.json(
+              {
+                error: `Invoice ${change.invoiceNumber} was raised for the upgrade, but the payment could not be started: ${pay.error} You can pay it from Billing → Invoices.`,
+                code: pay.code,
+                invoiceId: change.invoiceId,
+              },
+              { status: pay.status }
+            )
+          }
+          return NextResponse.json(
+            {
+              success: true,
+              planChange: true,
+              method: requestedMethod,
+              status: pay.state === 'redirect_required' ? 'redirect_required' : 'pending',
+              url: pay.redirectUrl ?? null,
+              redirectUrl: pay.redirectUrl ?? null,
+              paymentId: pay.paymentId,
+              transactionId: pay.reference,
+              invoiceId: change.invoiceId,
+              invoiceNumber: change.invoiceNumber,
+              amount: pay.amount,
+              currency: pay.currency,
+              paymentDetails: pay.paymentDetails,
+              demo: false,
+              message: `Upgrade to ${plan.name}: your plan switches as soon as invoice ${change.invoiceNumber} is paid.`,
+            },
+            { status: 201 }
+          )
+        }
+        return NextResponse.json(
+          {
+            error: stuck
+              ? `Your ${holder.planName} plan has an overdue invoice. Pay it from Billing → Invoices; buying another plan would bill you twice.`
+              : holder.planId === plan.id
+                ? `You are already on ${plan.name}.`
+                : `You already have the ${holder.planName} plan. Use Change plan on the Billing page to move to ${plan.name}: you only pay the difference for the rest of this period.`,
+            code: stuck ? 'SUBSCRIPTION_PAST_DUE' : holder.planId === plan.id ? 'ALREADY_ON_PLAN' : 'PLAN_CHANGE_REQUIRED',
+            subscriptionId: holder.id,
+            currentPlan: holder.planName,
+          },
+          { status: 409 }
+        )
+      }
+
+      // An unpaid order for a DIFFERENT plan of the same product: paying both
+      // would again leave two live subscriptions. The customer pays or
+      // withdraws that order first (Billing shows both actions).
+      const openOrders = await db.subscription.findMany({
+        where: { userId: decoded.userId, status: 'pending', planId: { not: plan.id } },
+        include: { plan: { select: { name: true, slug: true, planType: true } } },
+      })
+      const clash = openOrders.find((o) => productTypeOf(o.plan) === productType)
+      if (clash && type === 'hosting') {
+        return NextResponse.json(
+          {
+            error: `You already have an unpaid order for ${clash.plan.name}. Pay it or withdraw it on the Billing page before choosing another plan.`,
+            code: 'PENDING_ORDER',
+            subscriptionId: clash.id,
+          },
+          { status: 409 }
+        )
+      }
+    }
+
+    // ── Coupon (validated here, never trusted from the client) ────────
+    if (couponCode) {
+      const check = await validateCoupon({
+        code: couponCode,
+        userId: decoded.userId,
+        subtotal: plan.price,
+        planId: plan.id,
+        currency: plan.currency || 'USD',
+      })
+      if (!check.valid) {
+        return NextResponse.json({ error: check.reason || 'That code is not valid', code: 'COUPON_INVALID' }, { status: 400 })
+      }
+      if ((check.discount ?? 0) >= plan.price - 0.005) {
+        return NextResponse.json(
+          {
+            error: 'This code covers the whole order. Contact billing support to have it activated.',
+            code: 'COUPON_FULL_DISCOUNT',
+          },
+          { status: 400 }
+        )
+      }
+    }
 
     // ── Website domain (hosting) ─────────────────────────────────────
     // Validated exactly like /api/hosting/create. Supplied → paid
@@ -443,7 +587,11 @@ async function postHandler(request: Request) {
           where: { subscriptionId: pendingSame.id, status: 'unpaid', type: 'standard' },
           orderBy: { createdAt: 'desc' },
         })
-        if (open && Math.abs(open.subtotal - amount) < 0.005) {
+        if (
+          open &&
+          Math.abs(open.subtotal - amount) < 0.005 &&
+          (open.couponCode || null) === (couponCode || null)
+        ) {
           subscription = pendingSame
           checkoutInvoice = open
         }
@@ -466,7 +614,9 @@ async function postHandler(request: Request) {
           status: 'pending',
           currentPeriodStart: now,
           currentPeriodEnd: periodEnd,
-          stripeSubId: `sub_sim_${Date.now()}`,
+          // No stripeSubId: checkout takes a one-off payment, so the panel
+          // bills this subscription. (It used to stamp a fake `sub_sim_` id,
+          // which made the auto-renew toggle think Stripe owned it.)
         },
       })
 
@@ -482,10 +632,19 @@ async function postHandler(request: Request) {
         currency: (plan as { currency?: string }).currency || 'USD',
         periodStart: now,
         periodEnd,
+        couponCode: couponCode || null,
       }).catch((err) => {
         console.error('[checkout] invoice creation failed:', err)
         return null
       })
+
+      // A recurring coupon keeps applying on renewals (renewals.ts reads it).
+      if (checkoutInvoice && couponCode && (checkoutInvoice as { couponCode?: string | null }).couponCode) {
+        const c = await db.coupon.findUnique({ where: { code: couponCode }, select: { recurring: true } })
+        if (c?.recurring) {
+          await db.subscription.update({ where: { id: subscription.id }, data: { couponCode } })
+        }
+      }
     }
 
     // Charge what the invoice says is due (it includes any tax), so the
@@ -499,7 +658,18 @@ async function postHandler(request: Request) {
             (checkoutInvoice.amountPaid || 0)) *
             100
         ) / 100
-      if (due > 0) amount = due
+      if (due <= 0) {
+        // A 100% code: there is nothing for a gateway to charge, and charging
+        // the list price instead would ignore the discount.
+        return NextResponse.json(
+          {
+            error: 'This code covers the whole order. Contact billing support to have it activated.',
+            code: 'COUPON_FULL_DISCOUNT',
+          },
+          { status: 400 }
+        )
+      }
+      amount = due
     }
     // Explicit link from the payment to the bill it pays (read by activation).
     // The website domain rides along so paid provisioning creates the site on it.
@@ -688,7 +858,7 @@ async function postHandler(request: Request) {
         stripePaymentId: result.transactionId || null,
         extraMetadata: project ? { projectId: project.id } : {},
         notifyTitle: 'Payment Successful',
-        notifyMessage: `Your ${plan.name} plan purchase has been completed (demo mode).`,
+        notifyMessage: `Your ${plan.name} plan purchase has been completed.`,
       })
       if (!activation.success) {
         console.error('[checkout/demo] activation failed:', activation.error)
@@ -697,6 +867,16 @@ async function postHandler(request: Request) {
       const payment = (await db.payment.findUnique({
         where: { id: result.paymentId },
       }))!
+      // Success is reported only for money that is actually confirmed.
+      if (payment.status !== 'completed') {
+        return NextResponse.json(
+          { error: 'The payment was not confirmed. Nothing has been charged; please try again.', code: 'PAYMENT_NOT_CONFIRMED' },
+          { status: 502 }
+        )
+      }
+      const activeSub = subscription
+        ? await db.subscription.findUnique({ where: { id: subscription.id }, select: { status: true } })
+        : null
 
       // Build the response — preserve existing shape so the UI keeps working
       const response: Record<string, unknown> = {
@@ -704,17 +884,18 @@ async function postHandler(request: Request) {
         url: result.redirectUrl,
         demo: true,
         method: 'stripe',
+        status: 'completed',
         payment: {
           id: payment.id,
           amount: payment.amount,
           currency: payment.currency,
-          status: 'completed',
+          status: payment.status,
           type: payment.type,
         },
         subscription: subscription
           ? {
               id: subscription.id,
-              status: 'active',
+              status: activeSub?.status ?? subscription.status,
               planName: plan.name,
               planId: plan.id,
             }
@@ -825,59 +1006,7 @@ async function postHandler(request: Request) {
         // customer is actually told where to pay and what reference to quote.
         paymentDetails:
           requestedMethod === 'manual'
-            ? (() => {
-                const c = (activeMethod.config || {}) as Record<string, unknown>
-                const str = (k: string) =>
-                  typeof c[k] === 'string' && (c[k] as string).trim()
-                    ? (c[k] as string)
-                    : null
-
-                // Admin can configure several accounts (banks, mobile money,
-                // cash). Fall back to the legacy single-account shape so an
-                // un-migrated config still shows something.
-                const rawAccounts = Array.isArray(c.accounts) ? c.accounts : []
-                let accounts = rawAccounts
-                  .filter((a) => a && typeof a === 'object')
-                  .map((a) => {
-                    const o = a as Record<string, unknown>
-                    const f = (k: string) =>
-                      typeof o[k] === 'string' && (o[k] as string).trim()
-                        ? (o[k] as string)
-                        : null
-                    return {
-                      label: f('label'),
-                      type: f('type') || 'bank',
-                      accountName: f('accountName'),
-                      accountNumber: f('accountNumber'),
-                      iban: f('iban'),
-                      swift: f('swift'),
-                      phone: f('phone'),
-                      note: f('note'),
-                    }
-                  })
-                  .filter((a) => a.label)
-
-                if (!accounts.length && (str('bankName') || str('accountNumber'))) {
-                  accounts = [
-                    {
-                      label: str('bankName') || 'Bank transfer',
-                      type: 'bank',
-                      accountName: str('accountName'),
-                      accountNumber: str('accountNumber'),
-                      iban: str('iban'),
-                      swift: str('swift'),
-                      phone: str('mobileMoney'),
-                      note: null,
-                    },
-                  ]
-                }
-
-                return {
-                  reference: result.transactionId || null,
-                  instructions: str('instructions'),
-                  accounts,
-                }
-              })()
+            ? manualPaymentDetails(activeMethod.config, result.transactionId || null)
             : undefined,
         message:
           result.status === 'redirect_required'

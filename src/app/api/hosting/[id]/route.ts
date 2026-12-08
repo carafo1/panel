@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server'
+import { githubTokenKind, openGithubToken } from '@/lib/github-token'
 import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
 import { logAudit } from '@/lib/audit'
-import { purgeProject } from '@/lib/project-teardown'
+import { canDeleteWebsite, deleteConfirmationMatches, deleteWebsite, DELETE_CONFIRM_REQUIRED } from '@/lib/vps/site-delete'
 import { isAdmin } from '@/lib/security'
 import { requireProjectAccess } from '@/lib/project-access'
 import { emitWebhookEvent } from '@/lib/webhook-delivery'
@@ -235,10 +236,8 @@ export async function GET(
           webhookId: project.githubIntegration.webhookId,
           // True when the integration was created via real GitHub OAuth
           // (i.e. the stored token is not a demo/simulated value).
-          oauthConnected:
-            !!project.githubIntegration.accessToken &&
-            !project.githubIntegration.accessToken.startsWith('ghp_demo_') &&
-            !project.githubIntegration.accessToken.startsWith('ghp_sim_'),
+          // Tokens are stored sealed (enc:v1:); classify the opened value.
+          oauthConnected: githubTokenKind(openGithubToken(project.githubIntegration.accessToken)) === 'real',
           createdAt: project.githubIntegration.createdAt.toISOString(),
         } : null,
         createdAt: project.createdAt.toISOString(),
@@ -383,15 +382,35 @@ export async function PATCH(
       },
     })
 
+    // Report exactly what changed: fields that were not recognised, or whose
+    // value was unchanged/invalid, are listed as ignored instead of being
+    // covered by a blanket "updated".
+    const appliedFields = Object.keys(updateData)
+    if (sslChange && sslResult?.ok) appliedFields.push('sslEnabled')
+    const known = ['autoDeploy', 'sslEnabled', 'repoUrl']
+    const ignoredFields = Object.keys(body as Record<string, unknown>).filter(
+      (k) => !appliedFields.includes(k) && !(k === 'sslEnabled' && sslChange)
+    )
+    const unknownFields = ignoredFields.filter((k) => !known.includes(k))
+
     if (sslResult && !sslResult.ok) {
       return NextResponse.json({
         message: 'Settings saved, but the web server could not be updated yet. Try again in a minute.',
         applied: false,
+        appliedFields,
+        failedFields: ['sslEnabled'],
+        ignoredFields,
       })
     }
     return NextResponse.json({
-      message: 'Settings updated successfully',
-      applied: true,
+      message:
+        appliedFields.length === 0
+          ? 'Nothing was changed.'
+          : `Updated: ${appliedFields.join(', ')}.`,
+      applied: appliedFields.length > 0,
+      appliedFields,
+      ignoredFields,
+      ...(unknownFields.length > 0 ? { unknownFields } : {}),
     })
   } catch (error) {
     console.error('Update project error:', error)
@@ -431,9 +450,9 @@ export async function DELETE(
     // and not platform admins through this route.
     const access = await requireProjectAccess(decoded, id, 'view')
     if (!access.ok) return access.response
-    if (access.role !== 'owner') {
+    if (!canDeleteWebsite(access.role)) {
       return NextResponse.json(
-        { error: 'Only the project owner can delete this project.' },
+        { error: 'Only the website owner can delete this website.' },
         { status: access.role === 'platform_admin' ? 404 : 403 }
       )
     }
@@ -445,12 +464,20 @@ export async function DELETE(
       )
     }
 
+    // The customer types the website's name to confirm (body or ?confirm=).
+    const body = (await request.json().catch(() => null)) as { confirmName?: unknown } | null
+    const typed = body?.confirmName ?? new URL(request.url).searchParams.get('confirm')
+    if (!deleteConfirmationMatches(project.name, typed)) {
+      return NextResponse.json({ error: DELETE_CONFIRM_REQUIRED, code: 'CONFIRMATION_REQUIRED' }, { status: 400 })
+    }
+
     // ── Permanently delete the project ───────────────────────────────
     // Tears down the VPS deployment (container, proxy entry, deploy path,
     // databases, backups), then removes the Project row and its children.
     // Server-side cleanup is best-effort and never blocks the row deletion —
     // anything that could not be removed comes back in `warnings`.
-    const { warnings } = await purgeProject(id)
+    // The latest backup is moved aside and kept for a few days first.
+    const { warnings, kept, notice } = await deleteWebsite(id)
     void emitWebhookEvent(decoded.userId, 'project.deleted', {
       project: { id, name: project.name, domain: siteHostname(project) },
     })
@@ -469,6 +496,7 @@ export async function DELETE(
         // The customer reads their own audit log: the real domain, never the
         // internal site key.
         domain: siteHostname(project),
+        ...(kept ? { keptBackup: kept.filename, keptUntil: kept.expiresAt } : {}),
         ...(warnings.length > 0 ? { warnings } : {}),
       },
     })
@@ -477,8 +505,10 @@ export async function DELETE(
       success: true,
       message:
         warnings.length > 0
-          ? 'Project deleted — some server-side cleanup could not be confirmed'
-          : 'Project deleted — container removed from VPS',
+          ? `Website deleted, but some cleanup could not be confirmed. ${notice}`
+          : `Website deleted. ${notice}`,
+      notice,
+      keptBackupUntil: kept?.expiresAt ?? null,
       warnings,
       project: {
         id: project.id,

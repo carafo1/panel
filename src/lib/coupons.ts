@@ -24,6 +24,17 @@ function round2(n: number) {
 }
 
 /**
+ * A customer-typed code in canonical form, or null. Bounded and restricted to
+ * the characters codes are made of, so arbitrary input never reaches a query.
+ */
+export function normaliseCouponCode(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const code = raw.trim().toUpperCase()
+  if (!code || code.length > 64 || !/^[A-Z0-9_-]+$/.test(code)) return null
+  return code
+}
+
+/**
  * Check a coupon for a given customer/subtotal without consuming it.
  * Returns the discount it *would* give.
  */
@@ -32,6 +43,8 @@ export async function validateCoupon(opts: {
   userId: string
   subtotal: number
   planId?: string | null
+  /** Currency of the order. A fixed-amount coupon only applies in its own. */
+  currency?: string | null
 }): Promise<CouponCheckResult> {
   const code = (opts.code || '').trim().toUpperCase()
   if (!code) return { valid: false, reason: 'No coupon code supplied' }
@@ -54,6 +67,15 @@ export async function validateCoupon(opts: {
   }
   if (coupon.planId && opts.planId && coupon.planId !== opts.planId) {
     return { valid: false, reason: 'This coupon does not apply to the selected plan' }
+  }
+
+  // 5.00 off in USD is not 5.00 off in another currency.
+  if (
+    coupon.type === 'fixed' &&
+    opts.currency &&
+    (coupon.currency || 'USD').toUpperCase() !== opts.currency.toUpperCase()
+  ) {
+    return { valid: false, reason: 'This coupon does not apply to orders in this currency' }
   }
 
   // Spend threshold

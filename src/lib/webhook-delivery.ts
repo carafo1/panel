@@ -29,6 +29,58 @@ function isPermanentStatus(status: number | null): boolean {
   return status !== null && status >= 400 && status < 500 && status !== 408 && status !== 429
 }
 
+// ── Signing ──────────────────────────────────────────────────────────────
+
+/**
+ * HMAC-SHA256 over `<unix seconds>.<raw body>`, hex encoded. Receivers
+ * recompute it with their signing secret, compare in constant time and reject
+ * a timestamp older than a few minutes.
+ */
+export function signWebhookPayload(secret: string, timestamp: number, body: string): string {
+  return crypto.createHmac('sha256', secret).update(`${timestamp}.${body}`).digest('hex')
+}
+
+/** Reference verifier (also what the docs describe). */
+export function verifyWebhookSignature(opts: {
+  secret: string
+  timestamp: string | number
+  body: string
+  signatureHeader: string
+  toleranceSec?: number
+  now?: number
+}): boolean {
+  const ts = Number(opts.timestamp)
+  if (!Number.isInteger(ts)) return false
+  const now = Math.floor((opts.now ?? Date.now()) / 1000)
+  if (Math.abs(now - ts) > (opts.toleranceSec ?? 300)) return false
+  const given = opts.signatureHeader.replace(/^sha256=/, '')
+  const expected = signWebhookPayload(opts.secret, ts, opts.body)
+  const a = Buffer.from(given, 'hex')
+  const b = Buffer.from(expected, 'hex')
+  return a.length === b.length && crypto.timingSafeEqual(a, b)
+}
+
+export function buildWebhookHeaders(opts: {
+  event: string
+  deliveryId: string
+  timestamp: number
+  signature: string
+}): Record<string, string> {
+  return {
+    'Content-Type': 'application/json',
+    'User-Agent': 'Apsamo-Webhooks/1.0',
+    'X-Apsamo-Event': opts.event,
+    'X-Apsamo-Delivery': opts.deliveryId,
+    'X-Apsamo-Timestamp': String(opts.timestamp),
+    'X-Apsamo-Signature': `sha256=${opts.signature}`,
+  }
+}
+
+/** A new signing secret. Shown to the customer once, on create or rotate. */
+export function generateWebhookSecret(): string {
+  return `whsec_${crypto.randomBytes(32).toString('hex')}`
+}
+
 /**
  * Deliver a webhook event to the webhook's URL via HTTP POST.
  *
@@ -104,13 +156,12 @@ export async function deliverWebhook(
     }
   }
 
-  // 4. Generate HMAC signature
+  // 4. Sign "<timestamp>.<body>" so a captured delivery cannot be replayed
+  // later with a fresh-looking timestamp.
   const payloadStr = JSON.stringify(payload)
   const deliveryId = crypto.randomUUID()
-  const signature = crypto
-    .createHmac('sha256', webhook.secret)
-    .update(payloadStr)
-    .digest('hex')
+  const timestamp = Math.floor(Date.now() / 1000)
+  const signature = signWebhookPayload(webhook.secret, timestamp, payloadStr)
 
   // 5. Make the HTTP POST request
   const startTime = Date.now()
@@ -136,21 +187,9 @@ export async function deliverWebhook(
     // to 127.0.0.1 or the cloud metadata service.
     const response = await fetchPublicTarget(target, webhook.url, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        // Legacy DeployHub headers — kept for backward compatibility with
-        // existing customer webhook receivers. Do NOT remove: doing so would
-        // break signature verification on integrations customers already
-        // deployed against the old header names. Both header sets carry the
-        // same value, so receivers can migrate at their own pace.
-        'X-DeployHub-Event': event,
-        'X-DeployHub-Delivery': deliveryId,
-        'X-DeployHub-Signature': `sha256=${signature}`,
-        // New APSAMO headers — recommended for new integrations.
-        'X-APSAMO-Event': event,
-        'X-APSAMO-Delivery': deliveryId,
-        'X-APSAMO-Signature': `sha256=${signature}`,
-      },
+      // The legacy X-DeployHub-* headers were removed: they carried a
+      // body-only signature, which a replayed request also passes.
+      headers: buildWebhookHeaders({ event, deliveryId, timestamp, signature }),
       body: payloadStr,
       signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
     })
@@ -249,20 +288,95 @@ export async function triggerWebhookEvent(
 
 // ── Event emission with retries ──────────────────────────────────────────
 
-/** Events the platform emits. Customers subscribe to these in Webhooks. */
-export type PlatformEvent =
-  | 'deployment.started'
-  | 'deployment.success'
-  | 'deployment.failed'
-  | 'project.created'
-  | 'project.deleted'
-  | 'domain.registered'
-  | 'domain.expiring'
-  | 'ssl.renewed'
-  | 'payment.success'
-  | 'payment.failed'
-  | 'monitor.down'
-  | 'monitor.up'
+/**
+ * Events the platform emits. Customers subscribe to these in Webhooks; the
+ * create/update endpoints refuse any other name. Keep in step with the
+ * emitters (grep emitWebhookEvent) and the list in webhooks-panel.tsx.
+ */
+export const PLATFORM_EVENTS = [
+  'deployment.started',
+  'deployment.success',
+  'deployment.failed',
+  'project.created',
+  'project.deleted',
+  'domain.registered',
+  'domain.expiring',
+  'ssl.renewed',
+  'payment.success',
+  'payment.failed',
+  'monitor.down',
+  'monitor.up',
+] as const
+
+export type PlatformEvent = (typeof PLATFORM_EVENTS)[number]
+
+export function isPlatformEvent(name: unknown): name is PlatformEvent {
+  return typeof name === 'string' && (PLATFORM_EVENTS as readonly string[]).includes(name)
+}
+
+/**
+ * Validate a subscription list from a request body: a non-empty array of
+ * known event names (or "*"), de-duplicated, at most one entry per event.
+ */
+export function parseWebhookEvents(
+  input: unknown
+): { ok: true; events: string[] } | { ok: false; error: string } {
+  if (!Array.isArray(input) || input.length === 0) {
+    return { ok: false, error: 'At least one event type is required' }
+  }
+  if (input.length > PLATFORM_EVENTS.length + 1) {
+    return { ok: false, error: 'Too many event types' }
+  }
+  const unknown = input.filter((e) => e !== '*' && !isPlatformEvent(e))
+  if (unknown.length > 0) {
+    return {
+      ok: false,
+      error: `Unknown event type: ${unknown.map((e) => String(e).slice(0, 60)).join(', ')}`,
+    }
+  }
+  return { ok: true, events: [...new Set(input as string[])] }
+}
+
+/**
+ * Emit 'ssl.renewed' when a certificate probe shows a newer certificate than
+ * the one recorded. Caddy renews certificates on its own, so the panel only
+ * learns of a renewal when it next reads the served certificate; call this
+ * from that code path with the expiry stored BEFORE the update.
+ *
+ * Fires only when there was a previous expiry and the new one is at least a
+ * day later (a first issuance is not a renewal). Never throws.
+ */
+export async function emitSslRenewedIfChanged(opts: {
+  projectId: string
+  hostname: string
+  previousExpiry: Date | null | undefined
+  newExpiry: Date | null | undefined
+}): Promise<boolean> {
+  try {
+    const { previousExpiry, newExpiry } = opts
+    if (!previousExpiry || !newExpiry) return false
+    if (newExpiry.getTime() - previousExpiry.getTime() < 24 * 60 * 60 * 1000) return false
+    const project = await db.project.findUnique({
+      where: { id: opts.projectId },
+      select: { userId: true, name: true },
+    })
+    if (!project) return false
+    await emitWebhookEvent(
+      project.userId,
+      'ssl.renewed',
+      {
+        project: { id: opts.projectId, name: project.name },
+        hostname: opts.hostname,
+        previousExpiresAt: previousExpiry.toISOString(),
+        expiresAt: newExpiry.toISOString(),
+      },
+      { projectId: opts.projectId }
+    )
+    return true
+  } catch {
+    return false
+  }
+}
 
 /** Total delivery attempts: one immediate, then retries from the job queue. */
 export const WEBHOOK_RETRY_ATTEMPTS = 5

@@ -13,6 +13,10 @@ export interface User {
   supportSession?: { adminEmail: string | null } | null
   /** An admin whose powers are paused until they turn on 2FA. */
   adminTwoFactorRequired?: boolean
+  /** First-run wizard still to show (server-side, per user). */
+  onboardingPending?: boolean
+  /** New address waiting for confirmation from its inbox. */
+  pendingEmail?: string | null
 }
 
 /** Result returned by `login`. Either a fully-authed user or a 2FA challenge. */
@@ -39,6 +43,8 @@ interface AuthState {
   setAuth: (user: User) => void
   verifyEmail: (token: string) => Promise<void>
   markEmailVerified: () => void
+  /** Merge fields into the signed-in user (e.g. after turning 2FA on/off). */
+  updateUser: (patch: Partial<User>) => void
 }
 
 const API_BASE = '/api'
@@ -239,7 +245,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   verifyEmail: async (verificationToken: string) => {
     const data = await apiFetch<{ success?: boolean }>(
-      `/auth/verify-email?token=${verificationToken}`
+      `/auth/verify-email?token=${encodeURIComponent(verificationToken)}`
     )
     if (data.success) {
       set((state) => ({
@@ -252,5 +258,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     set((state) => ({
       user: state.user ? { ...state.user, emailVerified: true } : state.user,
     }))
+  },
+
+  updateUser: (patch) => {
+    set((state) => ({ user: state.user ? { ...state.user, ...patch } : state.user }))
   },
 }))

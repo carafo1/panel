@@ -64,8 +64,7 @@ import {
   Send,
   Loader2,
   Copy,
-  Eye,
-  EyeOff,
+  RefreshCw,
   Globe,
   Zap,
   Key,
@@ -121,7 +120,7 @@ const WEBHOOK_EVENTS = [
   { id: 'domain.expiring', label: 'Domain Expiring', description: 'When a domain is about to expire' },
   { id: 'project.created', label: 'Project Created', description: 'When a new project is created' },
   { id: 'project.deleted', label: 'Project Deleted', description: 'When a project is deleted' },
-  { id: 'ssl.renewed', label: 'SSL Renewed', description: 'When an SSL certificate is renewed' },
+  { id: 'ssl.renewed', label: 'SSL Renewed', description: 'When a renewed certificate is detected on the next certificate check' },
   { id: 'payment.success', label: 'Payment Success', description: 'When a payment succeeds' },
   { id: 'payment.failed', label: 'Payment Failed', description: 'When a payment fails' },
   { id: 'monitor.down', label: 'Site Down', description: 'When an uptime monitor detects an outage' },
@@ -171,6 +170,63 @@ function getEventLabel(eventId: string): string {
   return found ? found.label : eventId
 }
 
+// ── Signing secret, shown once ───────────────────────────────────────────
+
+function SecretOnceDialog({
+  revealed,
+  onClose,
+}: {
+  revealed: { name: string; secret: string; rotated: boolean } | null
+  onClose: () => void
+}) {
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    if (revealed) setCopied(false)
+  }, [revealed])
+  const copy = () => {
+    if (!revealed) return
+    navigator.clipboard.writeText(revealed.secret).then(
+      () => {
+        setCopied(true)
+        toast.success('Secret copied to clipboard')
+      },
+      () => toast.error('Could not copy. Select the text and copy it manually.')
+    )
+  }
+  return (
+    <Dialog open={!!revealed} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Key className="h-4 w-4" />
+            {revealed?.rotated ? 'New signing secret' : 'Webhook signing secret'}
+          </DialogTitle>
+          <DialogDescription>
+            Copy the secret for <strong>{revealed?.name}</strong> now. It will not be shown again; if you
+            lose it, rotate the secret to get a new one.
+            {revealed?.rotated ? ' The previous secret has stopped working.' : ''}
+          </DialogDescription>
+        </DialogHeader>
+        <code className="block rounded-md bg-muted px-3 py-2 text-xs font-mono break-all select-all">
+          {revealed?.secret}
+        </code>
+        <p className="text-xs text-muted-foreground">
+          Each delivery carries <code className="rounded bg-muted px-1">X-Apsamo-Timestamp</code> and{' '}
+          <code className="rounded bg-muted px-1">X-Apsamo-Signature: sha256=…</code>, an HMAC-SHA256 of{' '}
+          <code className="rounded bg-muted px-1">{'<timestamp>.<raw body>'}</code> with this secret.
+        </p>
+        <DialogFooter>
+          <Button variant="outline" onClick={copy}>
+            {copied ? <CheckCircle2 className="me-2 h-4 w-4" /> : <Copy className="me-2 h-4 w-4" />}
+            {copied ? 'Copied' : 'Copy secret'}
+          </Button>
+          <Button onClick={onClose}>I have saved it</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 // ── Component ────────────────────────────────────────────────────────────
 
 export default function WebhooksPanel() {
@@ -198,7 +254,9 @@ export default function WebhooksPanel() {
   // Detail view
   const [deliveries, setDeliveries] = useState<WebhookDelivery[]>([])
   const [deliveriesLoading, setDeliveriesLoading] = useState(false)
-  const [secretVisible, setSecretVisible] = useState(false)
+  const [revealedSecret, setRevealedSecret] = useState<{ name: string; secret: string; rotated: boolean } | null>(null)
+  const [rotateTarget, setRotateTarget] = useState<WebhookItem | null>(null)
+  const [rotating, setRotating] = useState(false)
   const [testingWebhookId, setTestingWebhookId] = useState<string | null>(null)
   const [togglingId, setTogglingId] = useState<string | null>(null)
 
@@ -266,7 +324,7 @@ export default function WebhooksPanel() {
 
     try {
       setCreating(true)
-      await apiFetch('/webhooks', {
+      const created = await apiFetch('/webhooks', {
         method: 'POST',
         body: JSON.stringify({
           name: createForm.name.trim(),
@@ -280,6 +338,9 @@ export default function WebhooksPanel() {
         description: `${createForm.name} is now active.`,
       })
       setCreateOpen(false)
+      if (created?.webhook?.secret) {
+        setRevealedSecret({ name: created.webhook.name, secret: created.webhook.secret, rotated: false })
+      }
       setCreateForm({ name: '', url: '', projectId: '', events: [] })
       fetchWebhooks()
     } catch (err) {
@@ -374,7 +435,6 @@ export default function WebhooksPanel() {
   // ── Open detail view ───────────────────────────────────────────────────
   const openDetail = (webhook: WebhookItem) => {
     setView('detail')
-    setSecretVisible(false)
     // Set initial data from list item
     setSelectedWebhook({
       ...webhook,
@@ -417,13 +477,54 @@ export default function WebhooksPanel() {
     }
   }
 
-  // ── Copy secret ────────────────────────────────────────────────────────
-  const copySecret = (secret: string) => {
-    navigator.clipboard.writeText(secret).then(
-      () => toast.success('Secret copied to clipboard'),
-      () => toast.error('Failed to copy secret')
-    )
+  // ── Rotate secret ──────────────────────────────────────────────────────
+  const handleRotate = async () => {
+    if (!rotateTarget) return
+    try {
+      setRotating(true)
+      const data = await apiFetch(`/webhooks/${rotateTarget.id}/rotate-secret`, { method: 'POST' })
+      setRevealedSecret({ name: rotateTarget.name, secret: data.secret, rotated: true })
+      setRotateTarget(null)
+      fetchWebhookDetail(rotateTarget.id)
+      fetchWebhooks()
+    } catch (err) {
+      toast.error('Could not rotate the secret', {
+        description: err instanceof Error ? err.message : 'Unknown error',
+      })
+    } finally {
+      setRotating(false)
+    }
   }
+
+  const secretDialogs = (
+    <>
+      <SecretOnceDialog revealed={revealedSecret} onClose={() => setRevealedSecret(null)} />
+      <AlertDialog open={!!rotateTarget} onOpenChange={(open) => !open && !rotating && setRotateTarget(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Rotate signing secret?</AlertDialogTitle>
+            <AlertDialogDescription>
+              A new secret is created for <strong>{rotateTarget?.name}</strong> and the current one stops
+              working immediately. Update your receiver with the new secret right away.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={rotating}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(e) => {
+                e.preventDefault()
+                void handleRotate()
+              }}
+              disabled={rotating}
+            >
+              {rotating ? <Loader2 className="me-2 h-4 w-4 animate-spin" /> : null}
+              Rotate secret
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  )
 
   // ── Event toggle in create form ────────────────────────────────────────
   const toggleEvent = (eventId: string) => {
@@ -603,37 +704,25 @@ export default function WebhooksPanel() {
               </p>
               <div className="flex items-center gap-2">
                 <code className="flex-1 rounded-md bg-muted px-3 py-2 text-xs font-mono break-all">
-                  {secretVisible
-                    ? selectedWebhook.secret
-                    : '•••••••••••••••••••••••••••••••••••••••••••'}
+                  {selectedWebhook.secret || '••••••••'}
                 </code>
                 <Button
-                  variant="ghost"
-                  size="icon"
+                  variant="outline"
+                  size="sm"
                   className="shrink-0"
-                  onClick={() => setSecretVisible(!secretVisible)}
+                  onClick={() => setRotateTarget(selectedWebhook)}
                 >
-                  {secretVisible ? (
-                    <EyeOff className="h-4 w-4" />
-                  ) : (
-                    <Eye className="h-4 w-4" />
-                  )}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="shrink-0"
-                  onClick={() => copySecret(selectedWebhook.secret)}
-                >
-                  <Copy className="h-4 w-4" />
+                  <RefreshCw className="me-1.5 h-3.5 w-3.5" />
+                  Rotate secret
                 </Button>
               </div>
               <p className="text-xs text-muted-foreground">
-                Use this secret to verify webhook signatures. The signature is sent in the{' '}
-                <code className="rounded bg-muted px-1 py-0.5">X-APSAMO-Signature</code> header
-                (recommended for new integrations). For backward compatibility, the same signature
-                is also sent in the legacy{' '}
-                <code className="rounded bg-muted px-1 py-0.5">X-DeployHub-Signature</code> header.
+                The full secret is shown only when the webhook is created or the secret is rotated. Verify
+                each delivery by computing HMAC-SHA256 over{' '}
+                <code className="rounded bg-muted px-1 py-0.5">{'<X-Apsamo-Timestamp>.<raw body>'}</code> and
+                comparing it with{' '}
+                <code className="rounded bg-muted px-1 py-0.5">X-Apsamo-Signature</code>. Reject timestamps
+                older than five minutes.
               </p>
             </div>
           </CardContent>
@@ -718,6 +807,8 @@ export default function WebhooksPanel() {
             )}
           </CardContent>
         </Card>
+
+        {secretDialogs}
 
         {/* Delete confirmation dialog (detail view) */}
         <AlertDialog open={!!deleteTarget} onOpenChange={(open) => !open && setDeleteTarget(null)}>
@@ -1021,6 +1112,8 @@ export default function WebhooksPanel() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {secretDialogs}
 
       {/* ── Delete Confirmation (list view) ─────────────────────────────── */}
       <AlertDialog open={!!deleteTarget} onOpenChange={(open) => !open && setDeleteTarget(null)}>

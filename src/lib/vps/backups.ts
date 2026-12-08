@@ -46,6 +46,60 @@ import {
 } from './ssh'
 import { ensureDir } from './local-exec'
 import { getServerCredentials } from './provisioner'
+import {
+  buildBackupTarCommand,
+  interpretTarExit,
+  backupTimeoutMs,
+  BackupStepError,
+  BACKUP_FAILED_CUSTOMER,
+  BACKUP_TIMEOUT_CUSTOMER,
+  isUnusableBackup,
+} from './backup-tar'
+
+/**
+ * Archive `sourceDir` into `archivePath` over an open connection.
+ * tar's exit 1 ("file changed as we read it") is success with a warning;
+ * anything worse throws a BackupStepError whose message is customer-safe and
+ * whose detail (raw tar output) goes only to the server log.
+ */
+async function runArchiveStep(
+  client: Parameters<typeof exec>[0],
+  archivePath: string,
+  sourceDir: string,
+  estimateBytes: number | null | undefined,
+  log: (m: string) => void
+): Promise<void> {
+  let r: Awaited<ReturnType<typeof exec>>
+  try {
+    r = await exec(client, buildBackupTarCommand(archivePath, sourceDir), {
+      timeoutMs: backupTimeoutMs(estimateBytes),
+    })
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err)
+    await exec(client, `rm -f ${shellQuote(archivePath)}`, { timeoutMs: 10000 }).catch(() => {})
+    throw new BackupStepError(/timeout/i.test(detail) ? BACKUP_TIMEOUT_CUSTOMER : BACKUP_FAILED_CUSTOMER, detail)
+  }
+  const outcome = interpretTarExit(r.exitCode, `${r.stdout || ''}
+${r.stderr || ''}`)
+  if (!outcome.ok) {
+    await exec(client, `rm -f ${shellQuote(archivePath)}`, { timeoutMs: 10000 }).catch(() => {})
+    throw new BackupStepError(BACKUP_FAILED_CUSTOMER, `tar failed: ${outcome.detail}`)
+  }
+  if (outcome.warning) {
+    log('Some files changed while the backup was running; the backup is complete and usable.')
+  }
+}
+
+/** Customer-safe message for a failed backup; the raw detail goes to the server log. */
+function failureMessage(err: unknown, projectId: string): string {
+  if (err instanceof BackupStepError) {
+    console.error(`[backups] archive step failed for project ${projectId}: ${err.detail}`)
+    return err.message
+  }
+  const msg = err instanceof Error ? err.message : String(err)
+  console.error(`[backups] backup failed for project ${projectId}: ${msg}`)
+  return scrubInternals(msg)
+}
 
 // ─── Per-project storage root (LOCAL mode) ──────────────────────────────
 
@@ -136,6 +190,8 @@ export interface CreateBackupOptions {
   lockWaitMs?: number
   /** Disk measurement; defaults to measureDiskSpace (tests inject one). */
   spaceProbe?: (projectId: string) => Promise<DiskSpace | 'not_applicable' | null>
+  /** Set internally from the disk check; scales the archive step's timeout. */
+  estimateBytes?: number
 }
 
 // ─── One backup per site at a time ──────────────────────────────────────
@@ -237,6 +293,7 @@ async function checkDiskSpace(projectId: string, opts: CreateBackupOptions): Pro
     space = null
   }
   if (space === 'not_applicable') return null
+  if (space) opts.estimateBytes = space.estimateBytes
 
   let reason: string | null = null
   if (space === null) {
@@ -392,12 +449,8 @@ async function runBackup(projectId: string, opts: CreateBackupOptions): Promise<
       await exec(client, `mkdir -p ${shellQuote(backupDir)}`, { timeoutMs: 10000 })
 
       // Step 1: tar+gzip the deployPath.
-      log(`Archiving ${project.deployPath}…`)
-      const tarCmd = `tar -czf ${shellQuote(remotePath)} -C ${shellQuote(project.deployPath!)} . 2>&1`
-      const tar = await exec(client, tarCmd, { timeoutMs: 300000 })
-      if (tar.exitCode !== 0) {
-        throw new Error(`tar failed: ${(tar.stderr || tar.stdout).slice(0, 500)}`)
-      }
+      log('Archiving the website files…')
+      await runArchiveStep(client, remotePath, project.deployPath!, opts.estimateBytes, log)
 
       // Step 2: append database dumps (for each WebsiteDatabase row).
       for (const dbRow of project.websiteDatabases) {
@@ -483,8 +536,8 @@ async function runBackup(projectId: string, opts: CreateBackupOptions): Promise<
           : 'Backup created.',
     }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
-    log(`Backup FAILED: ${msg}`)
+    const msg = failureMessage(err, projectId)
+    log(`Backup failed: ${msg}`)
     const row = await db.websiteBackup.create({
       data: {
         projectId,
@@ -492,11 +545,11 @@ async function runBackup(projectId: string, opts: CreateBackupOptions): Promise<
         sizeBytes: 0,
         status: 'failed',
         type: backupType,
-        note: opts.note || null,
+        note: (opts.note ? `${opts.note} — ${msg}` : msg).slice(0, 500),
       },
     })
-    // Shown to the customer: host paths and container names stripped.
-    return { id: row.id, filename, sizeBytes: 0, status: 'failed', message: scrubInternals(msg) }
+    // Shown to the customer: no raw tar output, host paths or container names.
+    return { id: row.id, filename, sizeBytes: 0, status: 'failed', message: msg }
   }
 }
 
@@ -524,7 +577,7 @@ async function createLocalBackup(
   },
   filename: string,
   backupType: string,
-  opts: { note?: string; onLog?: (m: string) => void }
+  opts: { note?: string; onLog?: (m: string) => void; estimateBytes?: number }
 ): Promise<BackupResult> {
   const log = (m: string) => opts.onLog?.(m)
   const projectId = project.id
@@ -561,12 +614,8 @@ async function createLocalBackup(
         )
       }
 
-      log(`Archiving ${sourceDir}…`)
-      const tarCmd = `tar -czf ${shellQuote(backupPath)} -C ${shellQuote(sourceDir)} . 2>&1`
-      const tar = await exec(client, tarCmd, { timeoutMs: 300000 })
-      if (tar.exitCode !== 0) {
-        throw new Error(`tar failed: ${(tar.stderr || tar.stdout).slice(0, 500)}`)
-      }
+      log('Archiving the website files…')
+      await runArchiveStep(client, backupPath, sourceDir, opts.estimateBytes, log)
     })
 
     const dbFailures: string[] = []
@@ -702,8 +751,8 @@ async function createLocalBackup(
           : 'Backup created.',
     }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
-    log(`Backup FAILED: ${msg}`)
+    const msg = failureMessage(err, projectId)
+    log(`Backup failed: ${msg}`)
     const row = await db.websiteBackup.create({
       data: {
         projectId,
@@ -711,11 +760,11 @@ async function createLocalBackup(
         sizeBytes: 0,
         status: 'failed',
         type: backupType,
-        note: opts.note || null,
+        note: (opts.note ? `${opts.note} — ${msg}` : msg).slice(0, 500),
       },
     })
-    // Shown to the customer: host paths and container names stripped.
-    return { id: row.id, filename, sizeBytes: 0, status: 'failed', message: scrubInternals(msg) }
+    // Shown to the customer: no raw tar output, host paths or container names.
+    return { id: row.id, filename, sizeBytes: 0, status: 'failed', message: msg }
   }
 }
 
@@ -974,8 +1023,8 @@ export async function restoreBackup(
     where: { id: backupId, projectId },
   })
   if (!row) return { ok: false, message: 'Backup not found' }
-  if (row.status !== 'completed' && row.status !== 'partial') {
-    return { ok: false, message: 'Cannot restore a failed backup' }
+  if ((row.status !== 'completed' && row.status !== 'partial') || isUnusableBackup(row)) {
+    return { ok: false, message: 'This backup failed, so it cannot be restored.' }
   }
 
   const project = await db.project.findUnique({
@@ -1496,6 +1545,10 @@ export async function pruneAllBackups(): Promise<{ projects: number; deleted: nu
     const res = await pruneBackups(g.projectId).catch(() => ({ deleted: 0 }))
     deleted += res.deleted
   }
+  // Backups kept from deleted websites expire on the same hourly sweep.
+  await pruneRetainedBackups().catch((err) => {
+    console.error('[backups] retained-backup sweep failed:', err)
+  })
   return { projects: grouped.length, deleted }
 }
 
@@ -1575,4 +1628,121 @@ async function removeFromDestinations(projectId: string, filename: string): Prom
       }
     }
   }
+}
+
+// ─── Backups kept after a website is deleted ────────────────────────────
+
+/**
+ * How many days the most recent backup of a deleted website is kept.
+ * Env: DELETED_SITE_BACKUP_RETENTION_DAYS (default 7, 0 disables keeping).
+ */
+export function deletedSiteRetentionDays(): number {
+  const raw = Number(process.env.DELETED_SITE_BACKUP_RETENTION_DAYS)
+  if (Number.isFinite(raw) && raw >= 0 && raw <= 90) return Math.floor(raw)
+  return 7
+}
+
+const RETAINED_SUBDIR = '_deleted'
+
+function retainedDir(localMode: boolean): string {
+  return localMode
+    ? path.join(storageRoot(), 'backups', RETAINED_SUBDIR)
+    : `/opt/deployhub/backups/${RETAINED_SUBDIR}`
+}
+
+export interface RetainedBackup {
+  /** Archive name in the retained folder (support uses it to restore). */
+  filename: string
+  createdAt: string
+  expiresAt: string
+  /** The WebsiteBackup row whose files were moved; teardown must skip it. */
+  backupId: string
+}
+
+/**
+ * Before a website is deleted, move its most recent usable backup (archive
+ * plus database dumps) out of the site's backup folder into a retained folder
+ * on the same server, where it is kept for deletedSiteRetentionDays() and
+ * then removed by pruneRetainedBackups(). Returns null when there is nothing
+ * usable to keep or keeping is disabled. Never throws: a failure here must
+ * not block the delete the customer asked for, it only means nothing is kept.
+ */
+export async function retainLatestBackupForDeletion(projectId: string): Promise<RetainedBackup | null> {
+  const days = deletedSiteRetentionDays()
+  if (days === 0) return null
+  try {
+    const row = await db.websiteBackup.findFirst({
+      where: { projectId, status: { in: ['completed', 'partial'] }, sizeBytes: { gt: 0 } },
+      orderBy: { createdAt: 'desc' },
+    })
+    if (!row || !isSafeBackupFilename(row.filename)) return null
+    const project = await db.project.findUnique({ where: { id: projectId }, include: { server: true } })
+    if (!project?.serverId) return null
+    const localMode = isLocalHost(project.server?.sshHost)
+    if (!localMode && (project.server ? isServerInDemoMode(project.server) : true)) return null
+
+    const src = localMode
+      ? path.join(BACKUP_DIR(projectId), row.filename)
+      : `/opt/deployhub/backups/${projectSlug(project.name, project.slug)}/${row.filename}`
+    const dir = retainedDir(localMode)
+    const keptName = `${projectId}-${row.filename}`
+    const dest = localMode ? path.join(dir, keptName) : `${dir}/${keptName}`
+    if (localMode) await ensureDir(dir)
+
+    const creds = await getServerCredentials(project.serverId)
+    const moved = await withConnection(creds, async (client) => {
+      // Move the archive and any sibling dumps; touch them so the retention
+      // clock starts at deletion, not at the backup's own date.
+      const r = await exec(
+        client,
+        `mkdir -p ${shellQuote(dir)} && test -s ${shellQuote(src)} && mv ${shellQuote(src)} ${shellQuote(dest)} && ` +
+          // row.filename passed isSafeBackupFilename, so it is a plain word.
+          `for f in ${shellQuote(src)}.*; do [ -e "$f" ] || continue; b="\${f##*/}"; mv "$f" ${shellQuote(dest)}"\${b#${row.filename}}"; done; ` +
+          `touch ${shellQuote(dest)} ${shellQuote(dest)}.* 2>/dev/null; test -s ${shellQuote(dest)}`,
+        { timeoutMs: 60000 }
+      )
+      return r.exitCode === 0
+    })
+    if (!moved) return null
+    const expires = new Date(Date.now() + days * 86_400_000)
+    return {
+      filename: keptName,
+      createdAt: row.createdAt.toISOString(),
+      expiresAt: expires.toISOString(),
+      backupId: row.id,
+    }
+  } catch (err) {
+    console.error(`[backups] could not keep the last backup of project ${projectId}:`, err)
+    return null
+  }
+}
+
+/**
+ * Remove retained backups of deleted websites older than the retention
+ * window, on every active server. Best-effort; returns how many servers were
+ * swept.
+ */
+export async function pruneRetainedBackups(): Promise<{ servers: number }> {
+  const days = deletedSiteRetentionDays()
+  const servers = await db.server.findMany({ where: { status: 'active' } })
+  let swept = 0
+  for (const server of servers) {
+    const localMode = isLocalHost(server.sshHost)
+    if (!localMode && isServerInDemoMode(server)) continue
+    const dir = retainedDir(localMode)
+    try {
+      const creds = await getServerCredentials(server.id)
+      await withConnection(creds, async (client) => {
+        await exec(
+          client,
+          `[ -d ${shellQuote(dir)} ] && find ${shellQuote(dir)} -maxdepth 1 -type f -mmin +${days * 24 * 60} -delete; true`,
+          { timeoutMs: 60000 }
+        )
+      })
+      swept++
+    } catch (err) {
+      console.error(`[backups] retained-backup sweep failed on server ${server.id}:`, err)
+    }
+  }
+  return { servers: swept }
 }

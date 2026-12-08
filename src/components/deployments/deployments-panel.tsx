@@ -52,6 +52,16 @@ import {
   X,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 
 // ── Types ──────────────────────────────────────────────────────────────
 interface Deployment {
@@ -181,6 +191,8 @@ export function DeploymentsPanel() {
   const [loading, setLoading] = useState(true)
   const [detailLoading, setDetailLoading] = useState(false)
   const [rollbackLoading, setRollbackLoading] = useState(false)
+  /** Deployment the customer asked to roll back to; confirmed in a dialog first. */
+  const [rollbackTarget, setRollbackTarget] = useState<DeploymentDetail | null>(null)
   const [deleteLoading, setDeleteLoading] = useState(false)
   const [activeFilter, setActiveFilter] = useState('all')
   const [searchInput, setSearchInput] = useState('')
@@ -394,6 +406,7 @@ export function DeploymentsPanel() {
 
   const handleRollback = async (id: string) => {
     setRollbackLoading(true)
+    setRollbackTarget(null)
     try {
       await apiFetch(`/deployments/${id}/rollback`, { method: 'POST' })
       toast.success('Deployment rolled back successfully')
@@ -470,8 +483,48 @@ export function DeploymentsPanel() {
     const useLiveLogs = isAnimating && liveLogs.length > 0
     const displayLog = useLiveLogs ? liveLogs.join('\n') : (logs || emptyLogMessage(currentStatus))
 
+    const targetCommit = rollbackTarget?.commit ? rollbackTarget.commit.slice(0, 7) : null
     return (
       <div className="space-y-4">
+        <AlertDialog
+          open={!!rollbackTarget}
+          onOpenChange={(open) => !open && !rollbackLoading && setRollbackTarget(null)}
+        >
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                Roll back {rollbackTarget?.project.name ?? 'this website'}?
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                {targetCommit ? (
+                  <>
+                    The website would be rebuilt from commit{' '}
+                    <code className="font-mono font-semibold">{targetCommit}</code> on branch{' '}
+                    <strong>{rollbackTarget?.branch}</strong>, deployed{' '}
+                    {rollbackTarget ? new Date(rollbackTarget.createdAt).toLocaleString() : ''}. What is live now
+                    will be replaced.
+                  </>
+                ) : (
+                  <>
+                    This deployment has no recorded commit, so there is no specific version to return to.
+                  </>
+                )}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={rollbackLoading}>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                disabled={rollbackLoading || !targetCommit}
+                onClick={(e) => {
+                  e.preventDefault()
+                  if (rollbackTarget) void handleRollback(rollbackTarget.id)
+                }}
+              >
+                {targetCommit ? `Roll back to ${targetCommit}` : 'Roll back'}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
         <Button
           variant="ghost"
           size="sm"
@@ -542,7 +595,7 @@ export function DeploymentsPanel() {
                     variant={isLive ? 'destructive' : 'outline'}
                     size="sm"
                     disabled={rollbackLoading}
-                    onClick={() => handleRollback(detail.id)}
+                    onClick={() => setRollbackTarget(detail)}
                   >
                     {rollbackLoading ? (
                       <Loader2 className="size-4 animate-spin me-1" />

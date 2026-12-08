@@ -84,6 +84,10 @@ interface AdminSubscription {
   expired: boolean
   user: { id: string; name: string | null; email: string } | null
   plan: { id: string; name: string; price: number } | null
+  /** Why plan change is not offered (null = it is). */
+  planChangeBlockedReason?: string | null
+  /** Another live subscription for the same product exists. */
+  duplicate?: boolean
 }
 
 function statusVariant(status: string): 'default' | 'secondary' | 'destructive' | 'outline' {
@@ -968,6 +972,15 @@ export function BillingAdminPanel() {
                       <td className="p-2">{s.plan?.name || '—'}</td>
                       <td className="p-2">
                         <Badge variant={statusVariant(s.status)}>{s.status}</Badge>
+                        {s.duplicate && (
+                          <Badge
+                            variant="destructive"
+                            className="ms-1"
+                            title="This customer has more than one live subscription for the same product"
+                          >
+                            duplicate
+                          </Badge>
+                        )}
                         {s.managedByStripe && (
                           <div className="text-xs text-muted-foreground mt-0.5">
                             via Stripe
@@ -1084,16 +1097,21 @@ export function BillingAdminPanel() {
                             >
                               {s.autoRenew ? 'Auto: on' : 'Auto: off'}
                             </Button>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => {
-                                setPlanTarget(s)
-                                setPlanOpen(true)
-                              }}
-                            >
-                              Change plan
-                            </Button>
+                            {/* Only a running subscription can change plan:
+                                doing it on a cancelled one revived it as a
+                                second active subscription. */}
+                            {!s.planChangeBlockedReason && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => {
+                                  setPlanTarget(s)
+                                  setPlanOpen(true)
+                                }}
+                              >
+                                Change plan
+                              </Button>
+                            )}
                             {s.status !== 'cancelled' && (
                               <Button
                                 size="sm"

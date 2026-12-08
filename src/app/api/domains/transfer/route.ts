@@ -16,6 +16,7 @@ import { ok, apiError } from '@/lib/api-response'
 import { runTransferPipeline } from '@/lib/domain-automation'
 import { createDomainOrder } from '@/lib/domain-checkout'
 import { withRateLimit } from '@/lib/rate-limit'
+import { requireVerifiedEmail } from '@/lib/require-verified'
 
 async function postHandler(request: Request) {
   const user = await authenticateRequest(request)
@@ -67,6 +68,10 @@ async function postHandler(request: Request) {
     }
 
     // ─── Customer path: pay first ────────────────────────────────────
+    // Spending money needs a confirmed email, exactly like checkout.
+    const gate = await requireVerifiedEmail(user.userId, user.role)
+    if (!gate.ok) return gate.response!
+
     const userRecord = await db.user.findUnique({ where: { id: user.userId } })
     if (!userRecord) return apiError.notFound('User not found')
 

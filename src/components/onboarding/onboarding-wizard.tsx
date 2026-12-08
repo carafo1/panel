@@ -197,46 +197,51 @@ export default function OnboardingWizard({ onComplete, onSkip }: OnboardingWizar
   const [deployUrl, setDeployUrl] = useState('')
   const [searchingDomain, setSearchingDomain] = useState(false)
   const [loadingPlans, setLoadingPlans] = useState(false)
+  const [plansError, setPlansError] = useState<string | null>(null)
+  const [plansAttempt, setPlansAttempt] = useState(0)
   const { isAuthenticated } = useAuthStore()
   const { setDashboardTab } = useAppStore()
 
-  // Fetch plans on mount
+  // Fetch the real plans. There is no hard-coded fallback: made-up plans and
+  // prices could be "chosen" but never bought, so a failure shows an error
+  // with Retry instead.
   useEffect(() => {
+    let cancelled = false
     async function fetchPlans() {
       setLoadingPlans(true)
+      setPlansError(null)
       try {
         const res = await fetch('/api/billing/plans')
-        const data = await res.json()
-        if (data.plans) {
-          const mapped = data.plans.map((p: Record<string, unknown>) => ({
-            id: p.id as string,
-            name: p.name as string,
-            price: p.price as number,
-            description: p.name === 'Starter'
-              ? 'Perfect for side projects'
-              : p.name === 'Pro'
-                ? 'For growing teams and businesses'
-                : 'For large-scale operations',
-            features: Array.isArray(p.features) ? p.features as string[] : [],
-            popular: p.name === 'Pro',
-          }))
-          setPlans(mapped)
-          setSelectedPlan(mapped.find((p: PlanOption) => p.name === 'Starter')?.id || mapped[0]?.id || null)
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok || !Array.isArray(data.plans)) throw new Error('bad response')
+        const mapped: PlanOption[] = data.plans.map((p: Record<string, unknown>) => ({
+          id: p.id as string,
+          name: p.name as string,
+          price: p.price as number,
+          description: (typeof p.tagline === 'string' && p.tagline) || (typeof p.description === 'string' ? p.description : ''),
+          features: Array.isArray(p.features) ? (p.features as string[]) : [],
+          popular: p.popular === true,
+        }))
+        if (cancelled) return
+        if (mapped.length === 0) {
+          setPlansError('No plans are available to choose right now. You can skip this step and pick a plan later in Billing.')
         }
+        setPlans(mapped)
+        setSelectedPlan(mapped.find((p) => p.popular)?.id || mapped[0]?.id || null)
       } catch {
-        // fallback plans
-        const fallback = [
-          { id: 'starter', name: 'Starter', price: 9, description: 'Perfect for side projects', features: ['1GB RAM', '1 vCPU', '10GB Storage', '1 Project', 'Free SSL'], popular: false },
-          { id: 'pro', name: 'Pro', price: 29, description: 'For growing teams', features: ['4GB RAM', '2 vCPU', '50GB Storage', '5 Projects', 'Free SSL', 'Custom Domains'], popular: true },
-          { id: 'business', name: 'Business', price: 79, description: 'For large-scale operations', features: ['16GB RAM', '4 vCPU', '200GB Storage', 'Unlimited Projects', 'Free SSL', 'Custom Domains', 'Priority Support'], popular: false },
-        ]
-        setPlans(fallback)
-        setSelectedPlan('starter')
+        if (cancelled) return
+        setPlans([])
+        setSelectedPlan(null)
+        setPlansError('We could not load the plans. Check your connection and try again, or skip and choose a plan later in Billing.')
+      } finally {
+        if (!cancelled) setLoadingPlans(false)
       }
-      setLoadingPlans(false)
     }
     fetchPlans()
-  }, [])
+    return () => {
+      cancelled = true
+    }
+  }, [plansAttempt])
 
   // Search domains
   const handleDomainSearch = useCallback(async () => {
@@ -686,8 +691,15 @@ export default function OnboardingWizard({ onComplete, onSkip }: OnboardingWizar
                 </div>
 
                 {loadingPlans ? (
-                  <div className="flex-1 flex items-center justify-center">
+                  <div className="flex-1 flex items-center justify-center" role="status" aria-label="Loading plans">
                     <Loader2 className="size-8 animate-spin text-indigo-500" />
+                  </div>
+                ) : plansError ? (
+                  <div className="mb-6 rounded-xl border border-red-300 bg-red-50 p-4 text-sm dark:border-red-900/60 dark:bg-red-950/30" role="alert">
+                    <p className="text-red-800 dark:text-red-300">{plansError}</p>
+                    <Button variant="outline" size="sm" className="mt-3" onClick={() => setPlansAttempt((n) => n + 1)}>
+                      Try again
+                    </Button>
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-6">

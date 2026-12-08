@@ -24,6 +24,7 @@ const DOT: Record<ComponentStatus, string> = {
   maintenance: 'bg-sky-500',
   unknown: 'bg-zinc-400',
 }
+const NO_KNOWN_ISSUES = { key: 'noKnownIssues' as const, cls: 'border-zinc-400/40 bg-zinc-500/5 text-foreground' }
 const BANNER: Record<ComponentStatus, { key: 'allOk' | 'maintenance' | 'degraded' | 'partial' | 'major'; cls: string }> = {
   operational: { key: 'allOk', cls: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200' },
   unknown: { key: 'allOk', cls: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200' },
@@ -105,10 +106,21 @@ export default async function StatusPage() {
           <p className="mt-6 rounded-xl border border-red-500/30 bg-red-500/10 p-5 text-sm">{t('unavailable', { email: SUPPORT_EMAIL })}</p>
         ) : (
           <>
-            <div className={`mt-6 flex items-center gap-3 rounded-xl border p-5 ${BANNER[data.overall].cls}`} role="status">
-              <span className={`size-3 rounded-full ${DOT[data.overall]}`} aria-hidden />
-              <p className="font-medium">{t(BANNER[data.overall].key)}</p>
-            </div>
+            {(() => {
+              // Never "All systems operational" while some components have no
+              // live check (lib/status `verified`).
+              const calm = data.overall === 'operational' || data.overall === 'unknown'
+              const banner = calm && !data.verified ? NO_KNOWN_ISSUES : BANNER[data.overall]
+              return (
+                <div className={`mt-6 flex items-start gap-3 rounded-xl border p-5 ${banner.cls}`} role="status">
+                  <span className={`mt-1.5 size-3 shrink-0 rounded-full ${calm && !data.verified ? 'bg-zinc-400' : DOT[data.overall]}`} aria-hidden />
+                  <div>
+                    <p className="font-medium">{t(banner.key)}</p>
+                    {calm && !data.verified && <p className="mt-1 text-sm text-muted-foreground">{t('noKnownIssuesHint')}</p>}
+                  </div>
+                </div>
+              )
+            })()}
 
             {data.active.length > 0 && (
               <section className="mt-8 space-y-3" aria-labelledby="active">
@@ -147,8 +159,9 @@ export default async function StatusPage() {
                       <p className="text-xs text-muted-foreground">{c.auto ? t('auto') : t('manual')}</p>
                     </div>
                     <span className="flex shrink-0 items-center gap-2 text-sm">
-                      <span className={`size-2.5 rounded-full ${DOT[c.status]}`} aria-hidden />
-                      {t(`levels.${c.status}` as never)}
+                      {/* Without a live check, "operational" only means no incident is open. */}
+                      <span className={`size-2.5 rounded-full ${!c.auto && c.status === 'operational' ? 'bg-zinc-400' : DOT[c.status]}`} aria-hidden />
+                      {!c.auto && c.status === 'operational' ? t('levels.noReports') : t(`levels.${c.status}` as never)}
                     </span>
                   </li>
                 ))}

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { isProduction } from '@/lib/demo-mode'
 import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
+import { readIntegrationToken } from '@/lib/github-token'
 import { listRepositories, isGithubDemoMode } from '@/lib/github'
 
 /**
@@ -51,14 +52,15 @@ export async function GET(
     // Decide by the TOKEN, not by whether OAuth is configured: a pasted
     // personal access token is real even when the OAuth app is not set up.
     // Only a demo token, outside production, gets simulated data.
-    const ghToken = integration.accessToken || ''
+    // Stored encrypted; legacy plaintext rows are sealed on this read.
+    const ghToken = await readIntegrationToken(integration)
     const simulated = ghToken.startsWith('ghp_demo_') && isGithubDemoMode() && !isProduction()
     const hasRealToken = !!ghToken && !ghToken.startsWith('ghp_sim_') && !simulated
 
     // ── Real mode ───────────────────────────────────────────────
     if (hasRealToken) {
       try {
-        const ghRepos = await listRepositories(integration.accessToken)
+        const ghRepos = await listRepositories(ghToken)
         const repos = ghRepos.map((r) => ({
           id: r.id,
           name: r.name,
@@ -99,7 +101,7 @@ export async function GET(
     // token starts with `ghp_demo_`). This keeps the shape consistent
     // with the real API response.
     const demoRepos = await listRepositories(
-      integration.accessToken || 'ghp_demo_'
+      ghToken || 'ghp_demo_'
     )
 
     const repos = demoRepos.map((r) => ({

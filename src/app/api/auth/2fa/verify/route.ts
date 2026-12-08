@@ -3,10 +3,12 @@ import { withRateLimit } from '@/lib/rate-limit'
 import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader, invalidateUserAuthCache } from '@/lib/auth'
 import {
-  verifyToken as verifyTotpToken,
+  matchTotpStep,
   generateBackupCodes,
   hashBackupCodes,
 } from '@/lib/totp'
+import { logAudit } from '@/lib/audit'
+import { createNotification } from '@/lib/notifications'
 
 /**
  * POST /api/auth/2fa/verify
@@ -53,9 +55,10 @@ async function postHandler(request: Request) {
         { status: 400 }
       )
     }
-    const { secret, token: totpToken } = body as { secret?: string; token?: string }
+    const { secret, token: totpToken } = body as { secret?: unknown; token?: unknown }
 
-    if (!secret || !totpToken) {
+    // A base32 TOTP secret; bounded so junk cannot be stored.
+    if (typeof secret !== 'string' || typeof totpToken !== 'string' || !/^[A-Z2-7]{16,128}=*$/.test(secret)) {
       return NextResponse.json(
         { error: 'Secret and token are required' },
         { status: 400 }
@@ -83,8 +86,8 @@ async function postHandler(request: Request) {
 
     // Confirm the user can actually generate a valid token for this
     // secret before we persist anything.
-    const isValid = verifyTotpToken(totpToken, secret)
-    if (!isValid) {
+    const step = matchTotpStep(totpToken, secret)
+    if (step === null) {
       return NextResponse.json(
         { error: 'Invalid verification code. Make sure your device time is correct and try again.' },
         { status: 400 }
@@ -102,13 +105,25 @@ async function postHandler(request: Request) {
         twoFactorSecret: secret,
         twoFactorEnabled: true,
         twoFactorBackupCodes: hashedBackupCodes,
+        // The code used to enrol cannot be replayed to sign in.
+        twoFactorLastStep: step,
       },
     })
+    await logAudit({ userId: user.id, action: 'user.2fa_enabled', resource: 'user', resourceId: user.id, req: request })
+    await createNotification({
+      userId: user.id,
+      title: 'Two-factor authentication turned on',
+      message: 'Your account now asks for a code from your authenticator app when you sign in.',
+      type: 'success',
+      link: '/?tab=settings',
+      category: 'security',
+    }).catch(() => {})
     // Admin powers wait for 2FA (lib/auth effectiveRole) — grant them now.
     invalidateUserAuthCache(user.id)
 
     return NextResponse.json({
       success: true,
+      twoFactorEnabled: true,
       backupCodes,
     })
   } catch (error) {

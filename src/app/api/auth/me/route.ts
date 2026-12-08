@@ -19,6 +19,9 @@ export async function GET(request: Request) {
           include: { plan: true },
           orderBy: { createdAt: 'desc' },
         },
+        preference: { select: { onboardingCompletedAt: true } },
+        emailChangeRequest: { select: { newEmail: true, expiresAt: true } },
+        _count: { select: { projects: true } },
       },
     })
 
@@ -74,6 +77,19 @@ export async function GET(request: Request) {
         avatar: user.avatar,
         emailVerified: user.emailVerified,
         twoFactorEnabled: user.twoFactorEnabled,
+        // First-run wizard: only for customers who never finished/skipped it
+        // AND have no website yet (never for staff or support access).
+        onboardingPending:
+          !decoded.impersonatedBy &&
+          user.role !== 'admin' &&
+          user.role !== 'super_admin' &&
+          !user.preference?.onboardingCompletedAt &&
+          user._count.projects === 0,
+        // An email change waiting for confirmation from the new address.
+        pendingEmail:
+          user.emailChangeRequest && user.emailChangeRequest.expiresAt > new Date()
+            ? user.emailChangeRequest.newEmail
+            : null,
         createdAt: user.createdAt,
         subscriptions: user.subscriptions.map((sub) => ({
           id: sub.id,

@@ -3,7 +3,7 @@ import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
 import { logAudit } from '@/lib/audit'
 import { getProjectAccess, type ProjectPermission } from '@/lib/project-access'
-import { purgeProject } from '@/lib/project-teardown'
+import { canDeleteWebsite, deleteConfirmationMatches, deleteWebsite, DELETE_CONFIRM_REQUIRED } from '@/lib/vps/site-delete'
 import { siteHostname } from '@/lib/site-address'
 import { deployProject, stopProject, restartProject } from '@/lib/vps'
 import { claimDeploySlot } from '@/lib/deploy-guard'
@@ -13,6 +13,11 @@ type BulkAction = 'deploy' | 'stop' | 'restart' | 'delete'
 interface BulkRequestBody {
   action?: BulkAction
   projectIds?: string[]
+  /**
+   * delete only: the name of every website being deleted, typed by the
+   * customer. A website whose name is missing here is not deleted.
+   */
+  confirmNames?: string[]
 }
 
 interface BulkResultItem {
@@ -21,6 +26,8 @@ interface BulkResultItem {
   error?: string
   /** Set on a successful delete whose server-side cleanup was incomplete. */
   warning?: string
+  /** Set on a delete: what happened to the website's last backup. */
+  notice?: string
 }
 
 export async function POST(request: Request) {
@@ -91,13 +98,13 @@ export async function POST(request: Request) {
           success: false,
           error: 'Project not found or access denied',
         })
-      } else if (!access.can(required)) {
+      } else if (action === 'delete' ? !canDeleteWebsite(access.role) : !access.can(required)) {
         results.push({
           id,
           success: false,
           error:
             required === 'owner'
-              ? 'Only the project owner can delete this project'
+              ? 'Only the website owner can delete this website'
               : 'Your team role does not allow deploying, stopping or restarting this project',
         })
       } else {
@@ -264,7 +271,12 @@ export async function POST(request: Request) {
           // DELETE /api/hosting/[id] runs. This block used to drop the row
           // without touching the VPS, which left the container running and
           // holding its host port with no row left to clean it up from.
-          const { warnings } = await purgeProject(project.id)
+          const typed = Array.isArray(body.confirmNames) ? body.confirmNames : []
+          if (!typed.some((t) => deleteConfirmationMatches(project.name, t))) {
+            results.push({ id: project.id, success: false, error: DELETE_CONFIRM_REQUIRED })
+            continue
+          }
+          const { warnings, kept, notice } = await deleteWebsite(project.id)
 
           await logAudit({
             userId: decoded.userId,
@@ -277,6 +289,7 @@ export async function POST(request: Request) {
               framework: project.framework,
               domain: siteHostname({ customDomain: project.customDomain }),
               bulk: true,
+              ...(kept ? { keptBackup: kept.filename, keptUntil: kept.expiresAt } : {}),
               ...(warnings.length > 0 ? { warnings } : {}),
             },
           })
@@ -286,12 +299,13 @@ export async function POST(request: Request) {
           results.push({
             id: project.id,
             success: true,
+            notice,
             ...(warnings.length > 0 ? { warning: warnings.join('; ') } : {}),
           })
         }
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Unknown error'
-        results.push({ id: project.id, success: false, error: message })
+        console.error(`[bulk] ${action} failed for project ${project.id}:`, err)
+        results.push({ id: project.id, success: false, error: 'This action could not be completed. Please try again.' })
       }
     }
 

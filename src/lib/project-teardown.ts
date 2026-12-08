@@ -21,7 +21,18 @@ import { scrubInternals } from '@/lib/customer-text'
  * This performs NO authorization check — it deletes whatever id it is handed.
  * Callers must confirm the project belongs to the requesting user first.
  */
-export async function purgeProject(projectId: string): Promise<{ warnings: string[] }> {
+export async function purgeProject(
+  projectId: string,
+  opts: {
+    /**
+     * Backups whose files were moved aside to be kept after the delete (see
+     * retainLatestBackupForDeletion). Their rows go with the project, but
+     * their files and offsite copies are left alone.
+     */
+    keepBackupIds?: string[]
+  } = {}
+): Promise<{ warnings: string[] }> {
+  const keep = new Set(opts.keepBackupIds ?? [])
   const warnings: string[] = []
   // Warnings reach the customer (delete response, their audit log), so the
   // site's container, folder and slug are rewritten before they are returned.
@@ -103,6 +114,7 @@ export async function purgeProject(projectId: string): Promise<{ warnings: strin
       select: { id: true, filename: true },
     })
     for (const b of backups) {
+      if (keep.has(b.id)) continue
       try {
         const result = await deleteBackup(projectId, b.id)
         if (!result.ok) warnings.push(`Backup ${b.filename}: ${result.message}`)

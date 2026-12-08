@@ -46,7 +46,7 @@ const FEATURES = [
 ]
 
 const LIFECYCLE = [
-  { icon: Search, title: 'Search', desc: 'Check real-time availability across 100+ TLDs with live wholesale pricing.' },
+  { icon: Search, title: 'Search', desc: 'Check live availability and pricing for popular TLDs.' },
   { icon: ShoppingBag, title: 'Register', desc: 'Checkout in seconds. WHOIS privacy, DNS, and forwarding included free.' },
   { icon: Server, title: 'Connect', desc: 'Link your domain to an Apsamo Technology-hosted site — DNS & SSL configure automatically.' },
   { icon: RefreshCw, title: 'Renew', desc: 'Auto-renewal keeps your domain yours. Get alerts before every renewal.' },

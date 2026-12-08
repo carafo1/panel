@@ -19,6 +19,7 @@
  * an admin can reconcile manually.
  */
 import { db } from './db'
+import { isDisplaceableClaim } from './domain-verification'
 import { dynadotService } from './dynadot-service'
 import { isRegistrarUnknownOutcome, parseRegistrarDate } from './dynadot'
 import {
@@ -344,7 +345,17 @@ export async function runRegistrationPipeline(
 
   try {
     // ── Step 0: Ownership + price, before anything is spent ────────────────
-    const existing = await db.domain.findUnique({ where: { name: domainLower } })
+    let existing = await db.domain.findUnique({
+      where: { name: domainLower },
+      include: { verification: { select: { verified: true } } },
+    })
+    // Another account's unproven "connect a domain you own" claim never
+    // blocks a buyer: the name is available at the registry, so the claim
+    // was never true. It is removed (nothing carrying mail ever is).
+    if (existing && existing.status !== 'deleted' && existing.userId !== input.userId && (await isDisplaceableClaim(existing))) {
+      await db.domain.delete({ where: { id: existing.id } })
+      existing = null
+    }
     if (existing && existing.status !== 'deleted' && existing.userId !== input.userId) {
       await logDomainEvent(null, input.userId, 'register', 'failed', 'Domain already belongs to another account', {
         domain: domainLower,

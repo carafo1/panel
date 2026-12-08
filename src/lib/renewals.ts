@@ -26,8 +26,8 @@ import {
 /**
  * Prisma filter for "we own the billing for this subscription".
  *
- * IMPORTANT: checkout stamps a `sub_sim_<ts>` sentinel on every locally
- * created subscription, so filtering on `stripeSubId: null` alone matches
+ * IMPORTANT: checkout used to stamp a `sub_sim_<ts>` sentinel on every locally
+ * created subscription (it no longer does; older rows keep it), so filtering on `stripeSubId: null` alone matches
  * NOTHING — which silently made the whole billing sweep a no-op. Only a
  * stripeSubId that is absent, or the simulated sentinel, is ours to bill.
  */
@@ -37,6 +37,7 @@ export const NOT_STRIPE_MANAGED: {
   OR: [
     { stripeSubId: null },
     { stripeSubId: { startsWith: 'sub_sim_' } },
+    { stripeSubId: { startsWith: 'sub_demo' } },
   ],
 }
 
@@ -98,9 +99,19 @@ export async function renewSubscription(opts: {
   // reset the subscription to 'active' every period, so a customer who never
   // paid was never suspended. The overdue invoice is the billing sweep's job
   // now (see billing-enforcement); an admin can still force a renewal.
+  // An unpaid plan-change quote priced the remainder of THIS period; once the
+  // period rolls over it is meaningless, so it is withdrawn rather than left to
+  // block the renewal (it is not debt: the old plan was paid for).
+  const { voidStalePlanChanges } = await import('@/lib/plan-change')
+  await voidStalePlanChanges(sub.id).catch(() => 0)
+
   if (!opts.force) {
     const unpaid = await db.invoice.findFirst({
-      where: { subscriptionId: sub.id, status: { in: ['unpaid', 'partially_paid'] } },
+      where: {
+        subscriptionId: sub.id,
+        status: { in: ['unpaid', 'partially_paid'] },
+        type: { not: 'plan_change' },
+      },
       select: { number: true },
     })
     if (unpaid) {

@@ -57,7 +57,6 @@ import {
   importSqlDump,
   rewriteSiteUrls,
   generateWpConfig,
-  generatePhpIni,
   disableCaching,
   flushWordPressCaches,
   fixPermissions,
@@ -68,6 +67,8 @@ import {
   type WpImportContext,
 } from './wordpress'
 import { getUpload, markConsumed, formatBytes } from './uploads'
+import { isTopLevelLeftover, isHostMuPlugin, HOST_SCANNER_FILES, importReferenceDir } from './leftovers'
+import { apacheTuningConf, sitePhpIni, effectiveSiteRamMB } from '@/lib/vps/php-sizing'
 import { intendedSiteHost } from '@/lib/site-domain'
 import {
   MIGRATION_STAGES,
@@ -1045,15 +1046,10 @@ const stageImportFiles: StageFn = async (ctx) => {
     // here. It is replaced in the `configure` stage, but move it aside now so
     // a failure between here and there cannot leave the wrong credentials in
     // place.
-    const oldConfig = `${ctx.sitePath}/wp-config.php`
-    if (await remoteExists(client, oldConfig)) {
-      await exec(
-        client,
-        `mv -f ${shellQuote(oldConfig)} ${shellQuote(oldConfig + '.imported')}`,
-        { timeoutMs: 30000 }
-      )
-      ctx.log('Kept the original wp-config.php as wp-config.php.imported for reference.')
-    }
+    //
+    // The reference copy goes OUTSIDE the web root (it used to be kept as
+    // wp-config.php.imported next to the site, one URL away from anyone).
+    await moveImportLeftovers(client, ctx)
 
     const count = await exec(
       client,
@@ -1062,6 +1058,74 @@ const stageImportFiles: StageFn = async (ctx) => {
     )
     ctx.log(`${count.stdout.trim()} file(s) in place.`)
   })
+}
+
+/**
+ * Move what must not stay in the web root out of it, into a reference folder
+ * outside every site (see leftovers.ts):
+ *   - the old host's wp-config.php and any wp-config.php.* copies,
+ *   - backup archives and SQL dumps in the top folder (deleted: they are the
+ *     old host's backups, often the largest files in the import),
+ *   - must-use plugins of the previous host (moved aside and reported),
+ *   - host scanner files such as monarx-analyzer.php (deleted).
+ */
+async function moveImportLeftovers(client: AnyClient, ctx: StageContext): Promise<void> {
+  const refDir = importReferenceDir(MIGRATION_ROOT, ctx.migrationId)
+  const ensureRef = async () => {
+    await exec(client, `mkdir -p ${shellQuote(refDir)} && chmod 700 ${shellQuote(refDir)}`, { timeoutMs: 30000 })
+  }
+
+  const oldConfig = `${ctx.sitePath}/wp-config.php`
+  if (await remoteExists(client, oldConfig)) {
+    await ensureRef()
+    await exec(client, `mv -f ${shellQuote(oldConfig)} ${shellQuote(`${refDir}/wp-config.php.original`)}`, {
+      timeoutMs: 30000,
+    })
+    ctx.log('Moved the original wp-config.php out of the website folder (kept privately for reference).')
+  }
+
+  const topFiles = await listFileNames(client, ctx.sitePath)
+  const leftovers = topFiles.filter(isTopLevelLeftover)
+  for (const name of leftovers) {
+    const p = `${ctx.sitePath}/${name}`
+    if (/^wp-config\.php\./i.test(name)) {
+      await ensureRef()
+      await exec(client, `mv -f ${shellQuote(p)} ${shellQuote(`${refDir}/${name}`)}`, { timeoutMs: 30000 })
+    } else {
+      await exec(client, `rm -f ${shellQuote(p)}`, { timeoutMs: 60000 })
+    }
+  }
+  if (leftovers.length > 0) {
+    ctx.log(`Removed ${leftovers.length} old backup/config file(s) from the website folder: ${leftovers.join(', ')}`)
+  }
+
+  const muDir = `${ctx.sitePath}/wp-content/mu-plugins`
+  if (await remoteIsDir(client, muDir)) {
+    const names = [...(await listFileNames(client, muDir)), ...(await listDirs(client, muDir))]
+    const hostPlugins = names.filter(isHostMuPlugin)
+    if (hostPlugins.length > 0) {
+      await ensureRef()
+      await exec(client, `mkdir -p ${shellQuote(`${refDir}/mu-plugins`)}`, { timeoutMs: 30000 })
+      for (const name of hostPlugins) {
+        await exec(
+          client,
+          `mv -f ${shellQuote(`${muDir}/${name}`)} ${shellQuote(`${refDir}/mu-plugins/${name}`)}`,
+          { timeoutMs: 30000 }
+        )
+      }
+      ctx.warnings.push(
+        `Removed must-use plugins from your previous host that do not work here: ${hostPlugins.join(', ')}.`
+      )
+    }
+  }
+
+  for (const scanner of HOST_SCANNER_FILES) {
+    await exec(
+      client,
+      `find ${shellQuote(ctx.sitePath)} -maxdepth 4 -type f -name ${shellQuote(scanner)} -delete 2>/dev/null; true`,
+      { timeoutMs: 120000 }
+    )
+  }
 }
 
 // ─── import_sql ───────────────────────────────────────────────────────────
@@ -1150,10 +1214,16 @@ const stageConfigure: StageFn = async (ctx) => {
 
     // PHP tuning, mounted read-only into the container.
     if (detection.stack === 'wordpress' || detection.stack === 'php') {
-      await writeRemoteText(client, `${ctx.deployPath}/php.ini`, generatePhpIni(), {
+      // Sized to the site's memory (see vps/php-sizing): the old fixed 512 MB
+      // per request, with Apache's default 150 workers, let busy sites OOM.
+      const ram = effectiveSiteRamMB(project.resourceRamMB)
+      await writeRemoteText(client, `${ctx.deployPath}/php.ini`, sitePhpIni(ram), {
         mode: 0o644,
       })
-      ctx.log('Wrote PHP configuration (256 MB uploads, 512 MB memory, 300 s timeout).')
+      await writeRemoteText(client, `${ctx.deployPath}/apache-tuning.conf`, apacheTuningConf(ram), {
+        mode: 0o644,
+      })
+      ctx.log(`Wrote PHP and Apache configuration sized for ${ram} MB (256 MB uploads, 300 s timeout).`)
     }
 
     if (detection.stack === 'static') {

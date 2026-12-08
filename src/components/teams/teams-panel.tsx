@@ -102,6 +102,22 @@ interface TeamProject {
   createdAt: string
 }
 
+interface MyInvitation {
+  id: string
+  role: string
+  team: { id: string; name: string }
+  invitedBy: string | null
+  expiresAt: string
+}
+
+interface TeamInvitationRow {
+  id: string
+  email: string
+  role: string
+  expiresAt: string
+  createdAt: string
+}
+
 interface TeamDetail {
   id: string
   name: string
@@ -184,6 +200,11 @@ export default function TeamsPanel() {
   const [removeMemberDialogOpen, setRemoveMemberDialogOpen] = useState(false)
   const [removingMemberId, setRemovingMemberId] = useState<string | null>(null)
 
+  // Invitations: mine (to accept/decline) and the open team's pending ones.
+  const [myInvites, setMyInvites] = useState<MyInvitation[]>([])
+  const [respondingId, setRespondingId] = useState<string | null>(null)
+  const [teamInvites, setTeamInvites] = useState<TeamInvitationRow[]>([])
+
   // Edit name
   const [editingName, setEditingName] = useState(false)
   const [editedName, setEditedName] = useState('')
@@ -201,9 +222,54 @@ export default function TeamsPanel() {
     }
   }, [])
 
+  const fetchMyInvites = useCallback(async () => {
+    try {
+      const data = await apiFetch<{ invitations: MyInvitation[] }>('/teams/invitations')
+      setMyInvites(data.invitations || [])
+    } catch {
+      setMyInvites([])
+    }
+  }, [])
+
   useEffect(() => {
     fetchTeams()
-  }, [fetchTeams])
+    fetchMyInvites()
+  }, [fetchTeams, fetchMyInvites])
+
+  const respondToInvite = async (inv: MyInvitation, action: 'accept' | 'decline') => {
+    setRespondingId(inv.id)
+    try {
+      await apiFetch(`/teams/invitations/${inv.id}`, { method: 'POST', body: JSON.stringify({ action }) })
+      toast.success(action === 'accept' ? `You joined ${inv.team.name}` : 'Invitation declined')
+      setMyInvites((prev) => prev.filter((i) => i.id !== inv.id))
+      if (action === 'accept') fetchTeams()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not respond to the invitation')
+      fetchMyInvites()
+    } finally {
+      setRespondingId(null)
+    }
+  }
+
+  const fetchTeamInvites = useCallback(async (teamId: string) => {
+    try {
+      const data = await apiFetch<{ invitations: TeamInvitationRow[] }>(`/teams/${teamId}/invitations`)
+      setTeamInvites(data.invitations || [])
+    } catch {
+      setTeamInvites([])
+    }
+  }, [])
+
+  const revokeInvite = async (inv: TeamInvitationRow) => {
+    if (!selectedTeam) return
+    try {
+      await apiFetch(`/teams/${selectedTeam.id}/invitations?id=${encodeURIComponent(inv.id)}`, { method: 'DELETE' })
+      toast.success('Invitation cancelled')
+      setTeamInvites((prev) => prev.filter((i) => i.id !== inv.id))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not cancel the invitation')
+    }
+  }
 
   // ── Fetch team detail ────────────────────────────────────────────────
   const fetchTeamDetail = useCallback(async (teamId: string) => {
@@ -211,12 +277,14 @@ export default function TeamsPanel() {
     try {
       const data = await apiFetch(`/teams/${teamId}`)
       setSelectedTeam(data.team)
+      if (data.team?.yourRole === 'owner' || data.team?.yourRole === 'admin') fetchTeamInvites(teamId)
+      else setTeamInvites([])
     } catch {
       toast.error('Failed to load team details')
     } finally {
       setTeamLoading(false)
     }
-  }, [])
+  }, [fetchTeamInvites])
 
   // ── Create team ──────────────────────────────────────────────────────
   const handleCreateTeam = async () => {
@@ -280,7 +348,8 @@ export default function TeamsPanel() {
         method: 'POST',
         body: JSON.stringify({ email: inviteEmail.trim(), role: inviteRole }),
       })
-      toast.success('Member invited!')
+      // They are a member only once they accept.
+      toast.success('Invitation sent', { description: 'They join the team once they accept it.' })
       setInviteDialogOpen(false)
       setInviteEmail('')
       setInviteRole('developer')
@@ -452,6 +521,8 @@ export default function TeamsPanel() {
               <div className="flex items-center gap-2">
                 <Input
                   value={editedName}
+                  maxLength={100}
+                  aria-label="Team name"
                   onChange={(e) => setEditedName(e.target.value)}
                   className="text-xl font-bold w-64"
                   onKeyDown={(e) => e.key === 'Enter' && handleUpdateName()}
@@ -622,6 +693,43 @@ export default function TeamsPanel() {
           </CardContent>
         </Card>
 
+        {/* Pending invitations (owner/admin) */}
+        {canManage && teamInvites.length > 0 && (
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <UserPlus className="size-5" />
+                Pending invitations
+              </CardTitle>
+              <CardDescription>Sent, not yet accepted. Invitations expire after 7 days.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <ul className="divide-y rounded-md border">
+                {teamInvites.map((inv) => (
+                  <li key={inv.id} className="flex flex-col gap-2 p-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium truncate">{inv.email}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {inv.role} · expires {new Date(inv.expiresAt).toLocaleDateString()}
+                      </p>
+                    </div>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="self-start text-red-600 hover:text-red-700 hover:bg-red-50 sm:self-auto"
+                      onClick={() => revokeInvite(inv)}
+                      aria-label={`Cancel invitation for ${inv.email}`}
+                    >
+                      <X className="size-4 me-1" aria-hidden />
+                      Cancel
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            </CardContent>
+          </Card>
+        )}
+
         {/* Projects Section */}
         <Card>
           <CardHeader>
@@ -742,7 +850,7 @@ export default function TeamsPanel() {
             <DialogHeader>
               <DialogTitle>Invite Member</DialogTitle>
               <DialogDescription>
-                Invite a user to join &quot;{selectedTeam.name}&quot; by their email address
+                We email an invitation to join &quot;{selectedTeam.name}&quot;. The person becomes a member after accepting it.
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-4">
@@ -752,6 +860,7 @@ export default function TeamsPanel() {
                   id="invite-email"
                   type="email"
                   placeholder="user@example.com"
+                  maxLength={254}
                   value={inviteEmail}
                   onChange={(e) => setInviteEmail(e.target.value)}
                 />
@@ -764,7 +873,7 @@ export default function TeamsPanel() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="developer">Developer</SelectItem>
-                    <SelectItem value="admin">Admin</SelectItem>
+                    {isOwner && <SelectItem value="admin">Admin</SelectItem>}
                     <SelectItem value="viewer">Viewer (read-only)</SelectItem>
                   </SelectContent>
                 </Select>
@@ -843,6 +952,43 @@ export default function TeamsPanel() {
         </Button>
       </div>
 
+      {/* Invitations waiting for me */}
+      {myInvites.length > 0 && (
+        <Card className="border-indigo-300">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <UserPlus className="size-5 text-indigo-600" />
+              Invitations for you
+            </CardTitle>
+            <CardDescription>Accept to join the team, or decline.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <ul className="divide-y rounded-md border">
+              {myInvites.map((inv) => (
+                <li key={inv.id} className="flex flex-col gap-3 p-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0">
+                    <p className="font-medium truncate">{inv.team.name}</p>
+                    <p className="text-xs text-muted-foreground">
+                      As {inv.role}
+                      {inv.invitedBy ? ` · invited by ${inv.invitedBy}` : ''} · expires {new Date(inv.expiresAt).toLocaleDateString()}
+                    </p>
+                  </div>
+                  <div className="flex gap-2">
+                    <Button size="sm" onClick={() => respondToInvite(inv, 'accept')} disabled={respondingId === inv.id}>
+                      {respondingId === inv.id ? <Loader2 className="size-4 animate-spin me-1" /> : null}
+                      Accept
+                    </Button>
+                    <Button size="sm" variant="outline" onClick={() => respondToInvite(inv, 'decline')} disabled={respondingId === inv.id}>
+                      Decline
+                    </Button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </CardContent>
+        </Card>
+      )}
+
       {/* Team list or empty state */}
       {teams.length === 0 ? (
         <Card>
@@ -916,6 +1062,7 @@ export default function TeamsPanel() {
             <Label htmlFor="team-name">Team Name</Label>
             <Input
               id="team-name"
+              maxLength={100}
               placeholder="e.g. Engineering Team"
               value={newTeamName}
               onChange={(e) => setNewTeamName(e.target.value)}

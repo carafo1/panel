@@ -1321,7 +1321,50 @@ export async function updateDnsRecordVia(
   return { success: isSetDnsSuccess(json), written: records.length }
 }
 
+/**
+ * Apply a set of removals and additions to the live zone in ONE full write:
+ * read the zone, drop the removed records (only those; records the panel
+ * never created stay), append the new ones, write the result. Used by the
+ * DNS editor's replace-set save so an edit (remove old + add new) is one
+ * consistent change rather than two writes that can half-apply.
+ */
+export async function applyDnsChangesVia(
+  call: DynadotCall,
+  domain: string,
+  changes: { remove: DnsRecordInput[]; add: DnsRecordInput[] }
+): Promise<DnsWriteResult> {
+  assertDnsWriteAllowed(domain)
+  const adds = dedupeDnsRecords(changes.add.map((r) => toDynadotRecord(r, domain)))
+  const zone = await fetchDnsZoneVia(call, domain)
+  let records = zone.records
+  let removed = 0
+  for (const r of changes.remove) {
+    const res = removeRecordFromZone(records, toDynadotRecord(r, domain, { strict: false }))
+    records = res.records
+    removed += res.removed
+  }
+  const missing = recordsMissingFromZone(records, adds)
+  if (removed === 0 && missing.length === 0) return { success: true, written: 0, skipped: adds.length }
+  records = [...records, ...missing]
+  if (records.length === 0) {
+    throw new DnsWriteRefusedError(
+      'empty_zone',
+      'This would remove every DNS record on the domain. Keep at least one record, or change the nameservers instead.'
+    )
+  }
+  const json = await call(buildSetDns2Params(domain, records, { append: false, ttl: zone.ttl }))
+  return { success: isSetDnsSuccess(json), written: records.length, skipped: adds.length - missing.length }
+}
+
 const dynadotCall: DynadotCall = (params) => callDynadot(params)
+
+/** Remove and add records in one write to the live zone. */
+export async function applyDnsChanges(
+  domain: string,
+  changes: { remove: DnsRecordInput[]; add: DnsRecordInput[] }
+): Promise<DnsWriteResult> {
+  return applyDnsChangesVia(dynadotCall, domain, changes)
+}
 
 /** Read the live Dynadot zone for a domain. */
 export async function getDnsZone(domain: string): Promise<DynadotDnsZone> {

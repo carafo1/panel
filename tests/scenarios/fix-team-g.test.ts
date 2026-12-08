@@ -10,6 +10,7 @@ import { describe, it, expect, beforeAll } from 'bun:test'
 import { db } from '@/lib/db'
 import * as member from '@/app/api/teams/[teamId]/members/[memberId]/route'
 import * as members from '@/app/api/teams/[teamId]/members/route'
+import * as invitationAction from '@/app/api/teams/invitations/[id]/route'
 import * as jobs from '@/app/api/automation/jobs/route'
 import * as terminal from '@/app/api/hosting/[id]/terminal/route'
 import * as cronJob from '@/app/api/hosting/[id]/cron/[jobId]/route'
@@ -86,7 +87,16 @@ describe('team invitations do not reveal registered emails', () => {
     expect(await known.json()).toEqual(await unknown.json())
   })
 
-  it('still adds an existing account', async () => {
+  it('invites an existing account; membership only after they accept', async () => {
+    // Inviting no longer adds anyone: the invitation is pending first.
+    expect(await db.teamMember.findFirst({ where: { teamId: teamA, userId: victim.id } })).toBeNull()
+    const inv = await db.teamInvitation.findFirst({ where: { teamId: teamA, email: victim.email.toLowerCase(), status: 'pending' } })
+    expect(inv?.role).toBe('viewer')
+    const res = await invitationAction.POST(
+      authed(victim.token, `/api/teams/invitations/${inv!.id}`, { method: 'POST', body: JSON.stringify({ action: 'accept' }) }),
+      params({ id: inv!.id })
+    )
+    expect(res.status).toBe(200)
     const m = await db.teamMember.findFirst({ where: { teamId: teamA, userId: victim.id } })
     expect(m?.role).toBe('viewer')
   })

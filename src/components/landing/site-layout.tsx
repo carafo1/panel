@@ -336,9 +336,9 @@ export function SiteLayout({ children, onGetStarted }: SiteLayoutProps) {
               {
                 titleKey: 'footer.col.resources',
                 links: [
-                  { label: 'Documentation', href: '#/about' },
-                  { label: 'Blog', href: '#/about' },
-                  { label: 'Status', href: '#/home' },
+                  // Real pages outside the marketing router: the help centre and status page.
+                  { label: 'Documentation', href: '/help' },
+                  { label: 'Status', href: '/status' },
                   { label: 'Support', href: '#/contact' },
                 ],
               },
@@ -366,7 +366,6 @@ export function SiteLayout({ children, onGetStarted }: SiteLayoutProps) {
             <div className="flex items-center gap-4 text-xs text-zinc-500">
               <button onClick={() => setPublicPage({ page: 'privacy' })} className="hover:text-indigo-300 transition-colors">Privacy</button>
               <button onClick={() => setPublicPage({ page: 'terms' })} className="hover:text-indigo-300 transition-colors">Terms</button>
-              <button onClick={() => setPublicPage({ page: 'contact' })} className="hover:text-indigo-300 transition-colors">Security</button>
             </div>
           </div>
         </div>

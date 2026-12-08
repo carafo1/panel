@@ -51,7 +51,19 @@ export async function GET(
       getDomain(service.domain).catch(() => null),
     ])
 
-    const mailboxes = boxes.success ? boxes.mailboxes || [] : []
+    // A failed mailbox read used to export "0 mailboxes" as if the domain
+    // were empty. Report the mail-server error instead of a wrong snapshot.
+    if (!boxes.success) {
+      return NextResponse.json(
+        {
+          error:
+            'The mail server did not return the mailbox list, so the export was not created. Try again in a few minutes.',
+          code: 'MAIL_SERVER_UNAVAILABLE',
+        },
+        { status: 502 }
+      )
+    }
+    const mailboxes = boxes.mailboxes || []
 
     // Auto-replies are per mailbox and each is a separate Mailcow read, so
     // fetch them together rather than serially.

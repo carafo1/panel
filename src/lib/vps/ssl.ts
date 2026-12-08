@@ -20,6 +20,7 @@
  *   - 'none' when SSL is off, 'failed' when the proxy update itself fails
  */
 import { db } from '@/lib/db'
+import { emitSslRenewedIfChanged } from '@/lib/webhook-delivery'
 import {
   withConnection,
   exec,
@@ -88,6 +89,18 @@ export async function recordCertificateStatus(
   opts: { attempts?: number } = {}
 ): Promise<CertProbe> {
   const cert = await probeCertificate(client, hostname, opts)
+  // 'ssl.renewed' webhook: compare with the expiry on record before it is replaced.
+  if (cert.ok) {
+    const before = await db.project
+      .findUnique({ where: { id: projectId }, select: { sslCertExpiry: true } })
+      .catch(() => null)
+    await emitSslRenewedIfChanged({
+      projectId,
+      hostname,
+      previousExpiry: before?.sslCertExpiry ?? null,
+      newExpiry: cert.notAfter,
+    }).catch(() => false)
+  }
   await db.project
     .update({
       where: { id: projectId },

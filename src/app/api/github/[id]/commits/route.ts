@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { isProduction } from '@/lib/demo-mode'
 import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
+import { readIntegrationToken } from '@/lib/github-token'
 import { listCommits, isGithubDemoMode } from '@/lib/github'
 
 /**
@@ -55,7 +56,8 @@ export async function GET(
     // Decide by the TOKEN, not by whether OAuth is configured: a pasted
     // personal access token is real even without an OAuth app. Only a demo
     // token, outside production, gets simulated data.
-    const ghToken = integration.accessToken || ''
+    // Stored encrypted; legacy plaintext rows are sealed on this read.
+    const ghToken = await readIntegrationToken(integration)
     const simulated = ghToken.startsWith('ghp_demo_') && isGithubDemoMode() && !isProduction()
     const hasRealToken = !!ghToken && !ghToken.startsWith('ghp_sim_') && !simulated
     const repoFullName = integration.repoFullName || ''
@@ -69,7 +71,7 @@ export async function GET(
     if (hasRealToken && repoFullName) {
       try {
         const ghCommits = await listCommits(
-          integration.accessToken,
+          ghToken,
           owner,
           repo,
           branch
@@ -109,7 +111,7 @@ export async function GET(
     // Use the github.ts demo helper so the response shape matches the
     // real API contract (including avatar URLs).
     const demoCommits = await listCommits(
-      integration.accessToken || 'ghp_demo_',
+      ghToken || 'ghp_demo_',
       owner,
       repo,
       branch

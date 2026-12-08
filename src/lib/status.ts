@@ -163,9 +163,15 @@ export async function getStatusPage() {
     return { key: c.key, label: c.label, auto: c.auto, status }
   })
   const overall = components.reduce<ComponentStatus>((acc, c) => worst(acc, c.status), 'operational')
+  // "All systems operational" is only claimed when EVERY component has a live
+  // check that currently passes. Otherwise the page says "No known issues":
+  // components without a check (email, domains, billing) only change when
+  // staff post an incident, so green there means "nothing reported".
+  const verified = components.every((c) => c.auto && c.status === 'operational')
 
   return {
     overall,
+    verified,
     components,
     active: active.map(toPublic),
     upcoming: upcoming.map(toPublic),

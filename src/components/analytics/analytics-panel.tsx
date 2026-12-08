@@ -34,13 +34,22 @@ import {
 
 // Types
 interface AnalyticsData {
+  hasData: boolean
+  sampled: boolean
   totalRequests: number
-  avgResponseTime: number
-  errorRate: number
-  bandwidth: number
+  avgResponseTime: number | null
+  errorRate: number | null
   uniqueVisitors: number
+  /** vs the previous period of equal length; null when there is nothing to compare. */
+  changes: {
+    requests: number | null
+    avgResponseTime: number | null
+    errorRate: number | null
+    uniqueVisitors: number | null
+  }
+  lastEventAt: string | null
   requestsByDay: Array<{ date: string; count: number; errors: number }>
-  topPaths: Array<{ path: string; count: number; avgTime: number }>
+  topPaths: Array<{ path: string; count: number; avgTime: number | null }>
   responseTimeByDay: Array<{ date: string; avg: number; p95: number }>
   geoDistribution: Array<{ country: string; count: number }>
 }
@@ -64,9 +73,50 @@ function formatDate(dateStr: string): string {
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 }
 
+/** Change vs the previous period. Shown only when there is a real comparison. */
+function Delta({
+  value,
+  unit = '%',
+  lowerIsBetter = false,
+}: {
+  value: number | null
+  unit?: string
+  lowerIsBetter?: boolean
+}) {
+  if (value == null) {
+    return <span className="text-xs text-muted-foreground">No earlier data to compare</span>
+  }
+  if (value === 0) {
+    return <span className="text-xs text-muted-foreground">No change vs previous period</span>
+  }
+  const up = value > 0
+  const good = lowerIsBetter ? !up : up
+  const Icon = up ? TrendingUp : TrendingDown
+  const color = good ? 'text-indigo-600 dark:text-indigo-400' : 'text-red-600 dark:text-red-400'
+  return (
+    <span className="flex items-center gap-1">
+      <Icon className={`size-3 ${color}`} aria-hidden="true" />
+      <span className={`text-xs font-medium ${color}`}>
+        {up ? '+' : ''}
+        {value}
+        {unit}
+      </span>
+      <span className="text-xs text-muted-foreground">vs previous period</span>
+    </span>
+  )
+}
+
+/** Up to three distinct integer ticks from max down to 0. */
+function axisTicks(max: number): number[] {
+  if (max <= 0) return [0]
+  const ticks = [max, Math.round(max / 2), 0]
+  return [...new Set(ticks)]
+}
+
 // ── Requests Over Time Chart ────────────────────────────────────────
 function RequestsChart({ data }: { data: Array<{ date: string; count: number; errors: number }> }) {
-  const maxCount = Math.max(...data.map(d => d.count), 1)
+  const peak = Math.max(0, ...data.map(d => d.count))
+  const maxCount = Math.max(peak, 1)
   return (
     <Card>
       <CardHeader className="pb-2">
@@ -81,11 +131,9 @@ function RequestsChart({ data }: { data: Array<{ date: string; count: number; er
           {/* Y-axis labels */}
           <div className="flex items-end gap-1 h-48">
             <div className="flex flex-col justify-between h-48 text-[10px] text-muted-foreground font-mono w-8 text-end pe-1">
-              <span>{formatNumber(maxCount)}</span>
-              <span>{formatNumber(Math.round(maxCount * 0.75))}</span>
-              <span>{formatNumber(Math.round(maxCount * 0.5))}</span>
-              <span>{formatNumber(Math.round(maxCount * 0.25))}</span>
-              <span>0</span>
+              {axisTicks(peak).map((t) => (
+                <span key={t}>{formatNumber(t)}</span>
+              ))}
             </div>
             <div className="flex-1 flex items-end gap-1 h-48">
               {data.map((day) => {
@@ -97,7 +145,7 @@ function RequestsChart({ data }: { data: Array<{ date: string; count: number; er
                       <div className="flex-1 flex flex-col justify-end">
                         <div
                           className="bg-gradient-to-t from-indigo-600 to-indigo-400 rounded-t-sm transition-all duration-500 min-h-[2px] w-full"
-                          style={{ height: `${Math.max(barHeight, 1)}%` }}
+                          style={{ height: day.count > 0 ? `${Math.max(barHeight, 1)}%` : '0%' }}
                         />
                       </div>
                       {day.errors > 0 && (
@@ -141,6 +189,7 @@ function RequestsChart({ data }: { data: Array<{ date: string; count: number; er
 function ResponseTimeChart({ data }: { data: Array<{ date: string; avg: number; p95: number }> }) {
   if (data.length === 0) return null
   const maxTime = Math.max(...data.map(d => d.p95), 1)
+  // (only rendered when at least one timed request exists)
   const chartHeight = 160
 
   return (
@@ -237,7 +286,7 @@ function ResponseTimeChart({ data }: { data: Array<{ date: string; avg: number; 
 }
 
 // ── Top Paths Chart ─────────────────────────────────────────────────
-function TopPathsChart({ data }: { data: Array<{ path: string; count: number; avgTime: number }> }) {
+function TopPathsChart({ data }: { data: Array<{ path: string; count: number; avgTime: number | null }> }) {
   const maxCount = Math.max(...data.map(d => d.count), 1)
   return (
     <Card>
@@ -258,7 +307,7 @@ function TopPathsChart({ data }: { data: Array<{ path: string; count: number; av
                   <code className="text-xs font-mono truncate max-w-[60%]">{item.path}</code>
                   <div className="flex items-center gap-2 text-xs text-muted-foreground">
                     <span className="font-mono">{formatNumber(item.count)}</span>
-                    <span className="text-[10px]">{item.avgTime}ms</span>
+                    {item.avgTime != null && <span className="text-[10px]">{item.avgTime}ms</span>}
                   </div>
                 </div>
                 <div className="h-2 bg-muted/50 rounded-full overflow-hidden">
@@ -330,11 +379,13 @@ export default function AnalyticsPanel() {
         const data = await apiFetch('/hosting')
         const projs = data.projects || []
         setProjects(projs)
-        if (projs.length > 0 && !selectedProjectId) {
-          setSelectedProjectId(projs[0].id)
+        if (projs.length > 0) {
+          setSelectedProjectId((cur) => cur ?? projs[0].id)
+        } else {
+          setLoading(false)
         }
       } catch {
-        // Silently handle
+        setLoading(false)
       }
     }
     fetchProjects()
@@ -419,6 +470,7 @@ export default function AnalyticsPanel() {
               <button
                 key={p}
                 onClick={() => setPeriod(p)}
+                aria-pressed={period === p}
                 className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
                   period === p
                     ? 'bg-indigo-600 text-white shadow-sm'
@@ -430,14 +482,10 @@ export default function AnalyticsPanel() {
             ))}
           </div>
 
-          {/* Live indicator */}
-          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <span className="relative flex size-2">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-indigo-400 opacity-75" />
-              <span className="relative inline-flex rounded-full size-2 bg-indigo-500" />
-            </span>
-            Live
-          </div>
+          <Button variant="outline" size="sm" onClick={fetchAnalytics} className="h-8 text-xs" disabled={loading}>
+            {loading && <Loader2 className="size-3.5 me-1 animate-spin" />}
+            Refresh
+          </Button>
         </div>
       </div>
 
@@ -472,87 +520,80 @@ export default function AnalyticsPanel() {
             <Card><CardContent className="p-5"><Skeleton className="h-64 w-full" /></CardContent></Card>
           </div>
         </>
+      ) : analytics && !analytics.hasData ? (
+        <Card className="border-dashed">
+          <CardContent className="flex flex-col items-center justify-center py-16 text-center">
+            <BarChart3 className="size-12 text-muted-foreground/40 mb-4" aria-hidden="true" />
+            <h3 className="text-lg font-semibold mb-1">No traffic data is collected yet</h3>
+            <p className="text-sm text-muted-foreground max-w-md">
+              Request counts, status codes and popular pages appear here once this website&apos;s traffic is
+              recorded. Websites do not record access logs yet, so there is nothing to show for the last{' '}
+              {period}. For availability and response time, add an uptime monitor under Monitoring.
+            </p>
+          </CardContent>
+        </Card>
       ) : analytics ? (
         <>
+          {analytics.sampled && (
+            <p className="text-xs text-muted-foreground">
+              Totals are exact; charts and top paths use the most recent 5,000 requests.
+            </p>
+          )}
           {/* Stats Row */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {/* Total Requests */}
-            <Card className="hover:shadow-md transition-shadow">
+            <Card>
               <CardContent className="p-5">
                 <div className="flex items-center justify-between">
                   <p className="text-sm text-muted-foreground">Total Requests</p>
-                  <div className="size-8 rounded-lg bg-indigo-100 dark:bg-indigo-900/30 flex items-center justify-center">
-                    <Activity className="size-4 text-indigo-600" />
-                  </div>
+                  <Activity className="size-4 text-indigo-600" aria-hidden="true" />
                 </div>
                 <p className="text-2xl font-bold font-mono mt-2">{formatNumber(analytics.totalRequests)}</p>
-                <div className="flex items-center gap-1 mt-1">
-                  <TrendingUp className="size-3 text-indigo-500" />
-                  <span className="text-xs text-indigo-600 font-medium">+12.5%</span>
-                  <span className="text-xs text-muted-foreground">vs last period</span>
-                </div>
+                <div className="mt-1"><Delta value={analytics.changes.requests} /></div>
               </CardContent>
             </Card>
 
-            {/* Avg Response Time */}
-            <Card className="hover:shadow-md transition-shadow">
+            <Card>
               <CardContent className="p-5">
                 <div className="flex items-center justify-between">
                   <p className="text-sm text-muted-foreground">Avg Response Time</p>
-                  <div className="size-8 rounded-lg bg-indigo-100 dark:bg-indigo-900/30 flex items-center justify-center">
-                    <Clock className="size-4 text-indigo-600" />
-                  </div>
+                  <Clock className="size-4 text-indigo-600" aria-hidden="true" />
                 </div>
-                <p className="text-2xl font-bold font-mono mt-2">{analytics.avgResponseTime}<span className="text-sm font-normal text-muted-foreground ms-1">ms</span></p>
-                <div className="flex items-center gap-1 mt-1">
-                  <TrendingDown className="size-3 text-indigo-500" />
-                  <span className="text-xs text-indigo-600 font-medium">-8.3%</span>
-                  <span className="text-xs text-muted-foreground">faster</span>
-                </div>
+                <p className="text-2xl font-bold font-mono mt-2">
+                  {analytics.avgResponseTime == null ? '—' : analytics.avgResponseTime}
+                  {analytics.avgResponseTime != null && (
+                    <span className="text-sm font-normal text-muted-foreground ms-1">ms</span>
+                  )}
+                </p>
+                <div className="mt-1"><Delta value={analytics.changes.avgResponseTime} lowerIsBetter /></div>
               </CardContent>
             </Card>
 
-            {/* Error Rate */}
-            <Card className="hover:shadow-md transition-shadow">
+            <Card>
               <CardContent className="p-5">
                 <div className="flex items-center justify-between">
                   <p className="text-sm text-muted-foreground">Error Rate</p>
-                  <div className="size-8 rounded-lg bg-red-100 dark:bg-red-900/30 flex items-center justify-center">
-                    <AlertTriangle className="size-4 text-red-600" />
-                  </div>
+                  <AlertTriangle className="size-4 text-red-600" aria-hidden="true" />
                 </div>
-                <p className="text-2xl font-bold font-mono mt-2">{analytics.errorRate}<span className="text-sm font-normal text-muted-foreground ms-1">%</span></p>
-                <div className="flex items-center gap-1 mt-1">
-                  {analytics.errorRate < 2 ? (
-                    <>
-                      <TrendingDown className="size-3 text-indigo-500" />
-                      <span className="text-xs text-indigo-600 font-medium">Healthy</span>
-                    </>
-                  ) : (
-                    <>
-                      <TrendingUp className="size-3 text-red-500" />
-                      <span className="text-xs text-red-600 font-medium">Above threshold</span>
-                    </>
+                <p className="text-2xl font-bold font-mono mt-2">
+                  {analytics.errorRate == null ? '—' : analytics.errorRate}
+                  {analytics.errorRate != null && (
+                    <span className="text-sm font-normal text-muted-foreground ms-1">%</span>
                   )}
+                </p>
+                <div className="mt-1">
+                  <Delta value={analytics.changes.errorRate} unit=" pts" lowerIsBetter />
                 </div>
               </CardContent>
             </Card>
 
-            {/* Unique Visitors */}
-            <Card className="hover:shadow-md transition-shadow">
+            <Card>
               <CardContent className="p-5">
                 <div className="flex items-center justify-between">
                   <p className="text-sm text-muted-foreground">Unique Visitors</p>
-                  <div className="size-8 rounded-lg bg-indigo-100 dark:bg-indigo-900/30 flex items-center justify-center">
-                    <Users className="size-4 text-indigo-600" />
-                  </div>
+                  <Users className="size-4 text-indigo-600" aria-hidden="true" />
                 </div>
                 <p className="text-2xl font-bold font-mono mt-2">{formatNumber(analytics.uniqueVisitors)}</p>
-                <div className="flex items-center gap-1 mt-1">
-                  <TrendingUp className="size-3 text-indigo-500" />
-                  <span className="text-xs text-indigo-600 font-medium">+5.2%</span>
-                  <span className="text-xs text-muted-foreground">vs last period</span>
-                </div>
+                <div className="mt-1"><Delta value={analytics.changes.uniqueVisitors} /></div>
               </CardContent>
             </Card>
           </div>
@@ -564,43 +605,23 @@ export default function AnalyticsPanel() {
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <TopPathsChart data={analytics.topPaths} />
-            <GeoDistribution data={analytics.geoDistribution} />
+            {analytics.topPaths.length > 0 && <TopPathsChart data={analytics.topPaths} />}
+            {analytics.geoDistribution.length > 0 && <GeoDistribution data={analytics.geoDistribution} />}
           </div>
 
-          {/* Bandwidth info */}
-          <Card>
-            <CardContent className="p-5">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-3">
-                  <div className="size-8 rounded-lg bg-amber-100 dark:bg-amber-900/30 flex items-center justify-center">
-                    <Zap className="size-4 text-amber-600" />
-                  </div>
-                  <div>
-                    <p className="text-sm text-muted-foreground">Bandwidth Used</p>
-                    <p className="text-lg font-bold font-mono">{analytics.bandwidth} <span className="text-sm font-normal text-muted-foreground">MB</span></p>
-                  </div>
-                </div>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={fetchAnalytics}
-                  className="h-8 text-xs"
-                >
-                  <Loader2 className="size-3.5 me-1 animate-spin hidden" />
-                  Refresh
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
+          {analytics.lastEventAt && (
+            <p className="text-xs text-muted-foreground">
+              Last request recorded {new Date(analytics.lastEventAt).toLocaleString()}
+            </p>
+          )}
         </>
       ) : (
         <Card className="border-dashed">
           <CardContent className="flex flex-col items-center justify-center py-16">
             <BarChart3 className="size-12 text-muted-foreground/40 mb-4" />
-            <h3 className="text-lg font-semibold mb-1">No analytics data</h3>
+            <h3 className="text-lg font-semibold mb-1">Analytics could not be loaded</h3>
             <p className="text-sm text-muted-foreground">
-              Select a project to view its analytics
+              Select a website, or try Refresh.
             </p>
           </CardContent>
         </Card>

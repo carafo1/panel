@@ -49,6 +49,10 @@ model User {
   twoFactorSecret         String?
   twoFactorEnabled        Boolean  @default(false)
   twoFactorBackupCodes    String? // JSON string of hashed backup codes
+  /// Time step (30 s) of the last TOTP code accepted. A code is refused when
+  /// its step is not newer than this, so an observed code cannot be replayed
+  /// inside its validity window (lib/totp verifyTotpOnce).
+  twoFactorLastStep       Int?
   // "Sign out everywhere": any login token issued before this instant is
   // rejected, including tokens from before per-device sessions existed.
   // Set on password change/reset and by the user or an admin on demand.
@@ -98,7 +102,78 @@ model User {
   emailServices      EmailService[]
   backupDestinations BackupDestination[]
 
+  // ── Account settings (src/lib/account-settings.ts) ─────────────────
+  preference          UserPreference?
+  emailChangeRequest  EmailChangeRequest?
+  teamInvitationsSent TeamInvitation[] @relation("TeamInvitationInviter")
+
   @@index([passwordResetTokenHash])
+}
+
+/// Per-user settings kept on the server: which notifications they want and
+/// whether the first-run onboarding was finished or dismissed. A missing row
+/// means "all defaults" (every category on, onboarding not yet dismissed).
+model UserPreference {
+  id                    String    @id @default(cuid())
+  userId                String    @unique
+  // In-app notifications and emails per category. Security alerts are
+  // mandatory and have no switch (lib/notifications).
+  deploymentInApp       Boolean   @default(true)
+  deploymentEmail       Boolean   @default(true)
+  domainInApp           Boolean   @default(true)
+  billingInApp          Boolean   @default(true)
+  monitoringInApp       Boolean   @default(true)
+  monitoringEmail       Boolean   @default(true)
+  teamInApp             Boolean   @default(true)
+  /// Set when the customer finished or skipped the onboarding wizard.
+  onboardingCompletedAt DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+/// A requested email address change, applied only when the link sent to the
+/// NEW address is opened. One open request per user; only a SHA-256 of the
+/// emailed token is stored.
+model EmailChangeRequest {
+  id        String   @id @default(cuid())
+  userId    String   @unique
+  newEmail  String
+  tokenHash String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([tokenHash])
+  @@index([newEmail])
+}
+
+/// An invitation to join a team. Membership is created only when the invitee
+/// accepts (in the panel, or through the emailed link). The token is stored
+/// only as a SHA-256 hash and works once.
+model TeamInvitation {
+  id          String    @id @default(cuid())
+  teamId      String
+  /// Lower-cased address the invitation was sent to.
+  email       String
+  /// admin | developer | viewer
+  role        String    @default("developer")
+  tokenHash   String
+  /// pending | accepted | declined | revoked | expired
+  status      String    @default("pending")
+  invitedById String?
+  expiresAt   DateTime
+  respondedAt DateTime?
+  createdAt   DateTime  @default(now())
+
+  team      Team  @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  invitedBy User? @relation("TeamInvitationInviter", fields: [invitedById], references: [id], onDelete: SetNull)
+
+  @@index([email, status])
+  @@index([teamId, status])
+  @@index([tokenHash])
 }
 
 model Plan {
@@ -1024,9 +1099,10 @@ model Team {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  owner    User          @relation(fields: [ownerId], references: [id])
-  members  TeamMember[]
-  projects Project[]
+  owner       User             @relation(fields: [ownerId], references: [id])
+  members     TeamMember[]
+  projects    Project[]
+  invitations TeamInvitation[]
 }
 
 model TeamMember {
@@ -1367,7 +1443,7 @@ model EmailMailbox {
   address       String   @unique // full email address e.g. "admin@example.com"
   localPart     String   // "admin", "info", "support"
   password      String   // encrypted (AES-256-GCM)
-  quota         Int      @default(1073741824) // 1GB in bytes
+  quota         BigInt   @default(1073741824) // bytes; BigInt so mailboxes of 2 GB and more do not overflow
   active        Boolean  @default(true)
   isDefault     Boolean  @default(false) // true for admin mailbox
 

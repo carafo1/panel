@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { isProduction } from '@/lib/demo-mode'
 import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
+import { readIntegrationToken } from '@/lib/github-token'
 import { getBranches, isGithubDemoMode } from '@/lib/github'
 
 /**
@@ -46,7 +47,8 @@ export async function GET(
     // Decide by the TOKEN, not by whether OAuth is configured: a pasted
     // personal access token is real even without an OAuth app. Only a demo
     // token, outside production, gets simulated data.
-    const ghToken = integration.accessToken || ''
+    // Stored encrypted; legacy plaintext rows are sealed on this read.
+    const ghToken = await readIntegrationToken(integration)
     const simulated = ghToken.startsWith('ghp_demo_') && isGithubDemoMode() && !isProduction()
     const hasRealToken = !!ghToken && !ghToken.startsWith('ghp_sim_') && !simulated
     const repoFullName = integration.repoFullName || ''
@@ -64,7 +66,7 @@ export async function GET(
         ? repoFullName.split('/')
         : [integration.username || 'demo-user', 'demo-repo']
       const demoBranches = await getBranches(
-        integration.accessToken || 'ghp_demo_',
+        ghToken || 'ghp_demo_',
         owner,
         repo
       )
@@ -85,7 +87,7 @@ export async function GET(
       )
     }
 
-    const branches = await getBranches(integration.accessToken, owner, repo)
+    const branches = await getBranches(ghToken, owner, repo)
     return NextResponse.json({
       branches: branches.map((b) => ({ name: b.name, protected: b.protected })),
       demoMode: false,

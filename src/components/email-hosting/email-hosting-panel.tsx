@@ -34,6 +34,7 @@ import {
   ShieldCheck,
   Sparkles,
   Settings2,
+  Inbox,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -67,6 +68,19 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+
+/** Generic webmail login, used when single sign-on is not possible. */
+const WEBMAIL_FALLBACK_URL = 'https://mail.apsamo.com/'
 
 // ─── Types (mirror the API) ────────────────────────────────────────────────
 
@@ -532,7 +546,12 @@ function PlanLineup({ onPurchased }: { onPurchased: () => void }) {
                   <span className="text-3xl font-bold">
                     ${p.price.toFixed(2)}
                   </span>
-                  <span className="text-muted-foreground text-sm"> /mailbox /month</span>
+                  <span className="text-muted-foreground text-sm"> /month</span>
+                  {p.emailMailboxes ? (
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Plan price, covers up to {p.emailMailboxes} mailbox{p.emailMailboxes === 1 ? '' : 'es'}
+                    </p>
+                  ) : null}
                 </div>
               </CardHeader>
               <CardContent className="flex-1 flex flex-col gap-3">
@@ -775,6 +794,13 @@ function ServiceDetailView({
 }) {
   const [detail, setDetail] = useState<ServiceDetail | null>(null)
   const [mailboxes, setMailboxes] = useState<MailboxRow[] | null>(null)
+  /** Pending destructive action awaiting confirmation. */
+  const [confirmAction, setConfirmAction] = useState<{
+    title: string
+    description: string
+    label: string
+    run: () => Promise<void>
+  } | null>(null)
   const [busy, setBusy] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
 
@@ -916,7 +942,15 @@ function ServiceDetailView({
     }
   }
 
-  const removeAlias = async (a: MailAliasRow) => {
+  const removeAlias = (a: MailAliasRow) =>
+    setConfirmAction({
+      title: `Delete ${a.address}?`,
+      description: `Mail sent to ${a.address} will no longer be forwarded. This cannot be undone.`,
+      label: 'Delete alias',
+      run: () => doRemoveAlias(a),
+    })
+
+  const doRemoveAlias = async (a: MailAliasRow) => {
     setBusy(true)
     try {
       await api(`/api/email-hosting/${serviceId}/aliases`, {
@@ -944,7 +978,10 @@ function ServiceDetailView({
         headers: authHeaders(),
         cache: 'no-store',
       })
-      if (!res.ok) throw new Error('Export failed')
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as { error?: string } | null
+        throw new Error(body?.error || `Export failed (HTTP ${res.status})`)
+      }
       const blob = await res.blob()
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
@@ -1062,7 +1099,15 @@ function ServiceDetailView({
     }
   }
 
-  const removeRule = async (id: number) => {
+  const removeRule = (id: number) =>
+    setConfirmAction({
+      title: 'Delete this rule?',
+      description: `The filter rule stops applying to ${settingsFor ?? 'this mailbox'} immediately. This cannot be undone.`,
+      label: 'Delete rule',
+      run: () => doRemoveRule(id),
+    })
+
+  const doRemoveRule = async (id: number) => {
     if (!settingsFor) return
     setBusy(true)
     try {
@@ -1191,7 +1236,16 @@ function ServiceDetailView({
     }
   }
 
-  const revokeAppPassword = async (id: number) => {
+  const revokeAppPassword = (id: number) =>
+    setConfirmAction({
+      title: 'Revoke this app password?',
+      description:
+        'Any mail app or device signed in with it stops syncing and has to be set up again with a new app password.',
+      label: 'Revoke',
+      run: () => doRevokeAppPassword(id),
+    })
+
+  const doRevokeAppPassword = async (id: number) => {
     if (!settingsFor) return
     setBusy(true)
     try {
@@ -1241,6 +1295,36 @@ function ServiceDetailView({
 
   const usage = detail?.usage
   const atLimit = usage?.atMailboxLimit ?? false
+
+  /**
+   * Open one mailbox's inbox with single sign-on: the webmail-ticket route
+   * proves ownership and returns a one-time URL. The tab is opened before the
+   * request (popup blockers allow only direct clicks) and pointed at the
+   * URL, or at the normal webmail login when sign-on is not possible.
+   */
+  const openInbox = async (address: string) => {
+    const win = window.open('about:blank', '_blank')
+    if (win) win.opener = null
+    const go = (url: string) => {
+      if (win) win.location.href = url
+      else window.open(url, '_blank', 'noopener,noreferrer')
+    }
+    try {
+      const res = await api<{ available: boolean; url?: string; webmail?: string; reason?: string }>(
+        `/api/email-hosting/${serviceId}/mailboxes/${encodeURIComponent(address)}/webmail-ticket`,
+        { method: 'POST' }
+      )
+      if (res.available && res.url) {
+        go(res.url)
+      } else {
+        if (res.reason) toast.info(res.reason)
+        go(res.webmail || WEBMAIL_FALLBACK_URL)
+      }
+    } catch {
+      toast.info('Automatic sign-in is unavailable right now. Sign in with the mailbox address and its password.')
+      go(WEBMAIL_FALLBACK_URL)
+    }
+  }
 
   /**
    * Webmail is entered through the mail host's own front page, not /SOGo/
@@ -1634,6 +1718,17 @@ function ServiceDetailView({
                               variant="ghost"
                               size="sm"
                               className="h-8 gap-1"
+                              disabled={!b.active || detail.service.status !== 'active'}
+                              onClick={() => void openInbox(b.address)}
+                              aria-label={`Open inbox of ${b.address}`}
+                            >
+                              <Inbox className="h-3.5 w-3.5" />
+                              Open inbox
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-8 gap-1"
                               onClick={() => {
                                 setSettingsTab('autoreply')
                                 setSettingsFor(b.address)
@@ -1845,37 +1940,12 @@ function ServiceDetailView({
             </Button>
           </div>
 
-          {/*
-            No iframe here on purpose.
-
-            The mail host accepts the sign-in and then redirects to /SOGo/so/,
-            which currently answers 403 — so embedding it showed customers a
-            bare "Unauthorized" inside the panel, and the old copy claimed
-            "everything works there", which was not true. Until webmail is
-            fixed on the mail server, this tab points at the route that IS
-            verified working (a mail app) and is honest about the rest.
-          */}
-          <Card className="border-amber-500/40 bg-amber-500/5">
-            <CardContent className="flex items-start gap-3 py-4">
-              <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
-              <div className="text-sm space-y-1">
-                <p className="font-medium">Webmail is still being set up</p>
-                <p className="text-muted-foreground">
-                  Signing in at the mail server currently ends on an
-                  &ldquo;Unauthorized&rdquo; page. Your mail is safe and is being delivered
-                  normally — it is only the browser-based reader that is unavailable.
-                  Use a mail app in the meantime; the settings are below and on the{' '}
-                  <strong>Connect a device</strong> tab.
-                </p>
-              </div>
-            </CardContent>
-          </Card>
 
           <Card>
             <CardHeader className="pb-3">
               <CardTitle className="text-base">Read your mail in an app</CardTitle>
               <CardDescription>
-                Works today on iPhone, Android, Outlook and Apple Mail. Sign in with the
+                Works on iPhone, Android, Outlook and Apple Mail. Sign in with the
                 full mailbox address and its own password.
               </CardDescription>
             </CardHeader>
@@ -1969,8 +2039,8 @@ function ServiceDetailView({
 
               <p className="text-xs text-muted-foreground">
                 IMAP keeps mail on the server and in sync across devices — use it unless you
-                specifically want POP3. Browser-based webmail is still being set up on the
-                mail server; a mail app is the way in for now.
+                specifically want POP3. To read mail in the browser, use Open inbox next to a
+                mailbox on the Mailboxes tab.
               </p>
             </CardContent>
           </Card>
@@ -3035,6 +3105,31 @@ function ServiceDetailView({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <AlertDialog open={!!confirmAction} onOpenChange={(open) => !open && !busy && setConfirmAction(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{confirmAction?.title}</AlertDialogTitle>
+            <AlertDialogDescription>{confirmAction?.description}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={busy}
+              className="bg-destructive text-white hover:bg-destructive/90"
+              onClick={(e) => {
+                e.preventDefault()
+                const action = confirmAction
+                if (!action) return
+                void action.run().finally(() => setConfirmAction(null))
+              }}
+            >
+              {busy && <Loader2 className="h-4 w-4 animate-spin me-1" />}
+              {confirmAction?.label}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   )
 }

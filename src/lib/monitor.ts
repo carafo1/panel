@@ -18,12 +18,59 @@
  */
 import { db } from '@/lib/db'
 import { assertPublicUrl, fetchPublicTarget } from '@/lib/ssrf'
-import { createNotification } from '@/lib/notifications'
+import { createNotification, wantsEmail } from '@/lib/notifications'
 import { sendEmail } from '@/lib/email'
 import { emitWebhookEvent } from '@/lib/webhook-delivery'
 import { publicUrlOrNull } from '@/lib/site-address'
 
-const DEFAULT_TIMEOUT_MS = 10_000
+/**
+ * 10s produced a stream of short "down" alerts for a real customer site that
+ * was merely slow to answer under load (WordPress / PHP cold paths). 20s
+ * still catches a hung site well inside one check interval.
+ */
+const DEFAULT_TIMEOUT_MS = 20_000
+
+/** Shortest interval the runner honours; the API refuses anything lower. */
+export const MIN_MONITOR_INTERVAL_SEC = 30
+export const MAX_MONITOR_INTERVAL_SEC = 86_400
+/** Per-account cap on monitors (across all of the account's websites). */
+export const MAX_MONITORS_PER_ACCOUNT = 25
+/**
+ * Consecutive failed checks (each already confirmed by a quick re-check)
+ * before a site is reported down. One failed sweep alone never alerts.
+ */
+export const FAILURES_BEFORE_ALERT = 2
+
+export function isValidMonitorInterval(v: unknown): v is number {
+  return (
+    typeof v === 'number' &&
+    Number.isInteger(v) &&
+    v >= MIN_MONITOR_INTERVAL_SEC &&
+    v <= MAX_MONITOR_INTERVAL_SEC
+  )
+}
+
+/**
+ * Decide whether the newest check changes the alerted state.
+ *
+ * `recent` is the monitor's latest statuses, newest first, INCLUDING the
+ * check just recorded. A down alert fires exactly when the failure streak
+ * reaches FAILURES_BEFORE_ALERT after an 'up' (never for a site that has
+ * not been up yet). A recovery alert fires only if the streak that just
+ * ended was long enough to have alerted, so a blip produces no messages.
+ */
+export function decideAlert(recent: string[]): 'down' | 'up' | null {
+  const n = FAILURES_BEFORE_ALERT
+  if (recent[0] === 'down') {
+    const streak = recent.slice(0, n).every((s) => s === 'down') && recent.length > n
+    return streak && recent[n] === 'up' ? 'down' : null
+  }
+  if (recent[0] === 'up') {
+    const before = recent.slice(1, 1 + n)
+    return before.length === n && before.every((s) => s === 'down') ? 'up' : null
+  }
+  return null
+}
 
 export interface UptimeCheckResult {
   status: 'up' | 'down'
@@ -135,13 +182,21 @@ async function mapWithConcurrency<T>(
  *   through their `monitor.down` / `monitor.up` webhooks. Previously a site
  *   could be down for days with nobody notified at all.
  */
-export async function runUptimeChecks(): Promise<RunResult> {
+export async function runUptimeChecks(
+  opts: {
+    /** Check only these monitors (a customer's "Run checks"). */
+    monitorIds?: string[]
+    /** Ignore each monitor's interval and check now. */
+    force?: boolean
+  } = {}
+): Promise<RunResult> {
   const result: RunResult = { checked: 0, up: 0, down: 0, wentDown: 0, recovered: 0, notDue: 0 }
+  if (opts.monitorIds && opts.monitorIds.length === 0) return result
 
   let monitors: MonitorRow[] = []
   try {
     monitors = await db.uptimeMonitor.findMany({
-      where: { enabled: true },
+      where: { enabled: true, ...(opts.monitorIds ? { id: { in: opts.monitorIds } } : {}) },
       select: { id: true, url: true, intervalSec: true, lastStatus: true, lastCheckedAt: true, projectId: true },
     })
   } catch (error) {
@@ -159,12 +214,13 @@ export async function runUptimeChecks(): Promise<RunResult> {
 
   const now = Date.now()
   const due = monitors.filter((m) => {
-    if (!m.lastCheckedAt) return true
-    const intervalMs = Math.max(30, m.intervalSec || 60) * 1000
+    if (opts.force || !m.lastCheckedAt) return true
+    const intervalMs = Math.max(MIN_MONITOR_INTERVAL_SEC, m.intervalSec || 60) * 1000
     return m.lastCheckedAt.getTime() + intervalMs - DUE_SLACK_MS <= now
   })
   result.notDue = monitors.length - due.length
 
+  const changes: StateChange[] = []
   await mapWithConcurrency(due, CHECK_CONCURRENCY, async (m) => {
     let check = await checkUptime(m.url)
     if (check.status === 'down' && m.lastStatus !== 'down') {
@@ -209,31 +265,106 @@ export async function runUptimeChecks(): Promise<RunResult> {
       console.error('[monitor] Failed to update monitor summary', error instanceof Error ? error.message : error)
     }
 
-    // 'unknown' → anything is a first check, not a change worth alerting on.
-    if (m.lastStatus === 'up' && check.status === 'down') {
+    // Alert on the check history, not on a single flip of lastStatus: a
+    // site must fail FAILURES_BEFORE_ALERT checks in a row to be reported,
+    // and only a reported outage gets a recovery message.
+    let decision: 'down' | 'up' | null = null
+    try {
+      const recent = await db.uptimeCheck.findMany({
+        where: { monitorId: m.id },
+        orderBy: { checkedAt: 'desc' },
+        take: FAILURES_BEFORE_ALERT + 1,
+        select: { status: true },
+      })
+      decision = decideAlert(recent.map((r) => r.status))
+    } catch {
+      decision = null
+    }
+    if (decision === 'down') {
       result.wentDown++
-      await alertStateChange(m, 'down', check)
-    } else if (m.lastStatus === 'down' && check.status === 'up') {
+      changes.push({ m, state: 'down', check })
+    } else if (decision === 'up') {
       result.recovered++
-      await alertStateChange(m, 'up', check)
+      changes.push({ m, state: 'up', check })
     }
   })
 
+  await sendGroupedAlerts(changes)
   return result
 }
 
-/** Tell the project owner a monitored site went down or came back. */
+interface StateChange {
+  m: MonitorRow
+  state: 'down' | 'up'
+  check: UptimeCheckResult
+}
+
+/**
+ * One in-app notification and one email per account and direction for a
+ * sweep, listing every site that changed, instead of one message per
+ * monitor. Webhooks stay per monitor (integrations key on the monitor id).
+ */
+async function sendGroupedAlerts(changes: StateChange[]): Promise<void> {
+  if (changes.length === 0) return
+  const described: Array<{ userId: string; email: string | null; name: string | null; state: 'down' | 'up'; line: string; title: string }> = []
+  for (const c of changes) {
+    const d = await alertStateChange(c.m, c.state, c.check)
+    if (d) described.push({ ...d, state: c.state })
+  }
+  const groups = new Map<string, typeof described>()
+  for (const d of described) {
+    const key = `${d.userId}:${d.state}`
+    groups.set(key, [...(groups.get(key) ?? []), d])
+  }
+  for (const group of groups.values()) {
+    const first = group[0]
+    const state = first.state
+    const title =
+      group.length === 1
+        ? first.title
+        : state === 'down'
+          ? `${group.length} of your sites are down`
+          : `${group.length} of your sites are back up`
+    const message = group.map((g) => g.line).join('\n')
+    try {
+      await createNotification({
+        userId: first.userId,
+        title,
+        message,
+        type: state === 'down' ? 'error' : 'success',
+        link: '/?tab=monitoring',
+      }).catch(() => {})
+      if (first.email && (await wantsEmail(first.userId, 'monitoring'))) {
+        await sendEmail({
+          to: first.email,
+          subject: `${state === 'down' ? '🔴' : '🟢'} ${title}`,
+          html: `<p>Hi ${escapeHtml(first.name || 'there')},</p>
+<ul>${group.map((g) => `<li>${escapeHtml(g.line)}</li>`).join('')}</ul>
+<p>Checked at ${new Date().toUTCString()}.</p>
+<p>— Apsamo uptime monitoring</p>`,
+        }).catch(() => {})
+      }
+    } catch (err) {
+      console.error('[monitor] grouped alert failed', err)
+    }
+  }
+}
+
+/**
+ * Emit the per-monitor webhook and describe the change for the grouped
+ * notification. Returns null when the project is gone.
+ */
 async function alertStateChange(
   m: MonitorRow,
   state: 'down' | 'up',
   check: UptimeCheckResult
-): Promise<void> {
+): Promise<{ userId: string; email: string | null; name: string | null; line: string; title: string } | null> {
   try {
     const project = await db.project.findUnique({
       where: { id: m.projectId },
       select: { id: true, name: true, userId: true, user: { select: { email: true, name: true } } },
     })
-    if (!project) return
+    if (!project) return null
 
     // How long it was down, for the recovery message: from the first 'down'
     // after the last 'up' that preceded the check just recorded.
@@ -261,27 +392,8 @@ async function alertStateChange(
     const title = state === 'down' ? `${project.name} is down` : `${project.name} is back up`
     const message =
       state === 'down'
-        ? `${m.url} stopped responding (${reason}). We'll tell you when it recovers.`
+        ? `${m.url} failed ${FAILURES_BEFORE_ALERT} checks in a row (${reason}). We'll tell you when it recovers.`
         : `${m.url} is responding again${downFor ? ` after ${downFor}` : ''}.`
-
-    await createNotification({
-      userId: project.userId,
-      title,
-      message,
-      type: state === 'down' ? 'error' : 'success',
-      link: '/?tab=monitoring',
-    }).catch(() => {})
-
-    if (project.user?.email) {
-      await sendEmail({
-        to: project.user.email,
-        subject: state === 'down' ? `🔴 ${project.name} is down` : `🟢 ${project.name} is back up`,
-        html: `<p>Hi ${escapeHtml(project.user.name || 'there')},</p>
-<p>${escapeHtml(message)}</p>
-<p>Checked at ${new Date().toUTCString()}.</p>
-<p>— Apsamo uptime monitoring</p>`,
-      }).catch(() => {})
-    }
 
     await emitWebhookEvent(
       project.userId,
@@ -295,8 +407,16 @@ async function alertStateChange(
       },
       { projectId: project.id }
     )
+    return {
+      userId: project.userId,
+      email: project.user?.email ?? null,
+      name: project.user?.name ?? null,
+      title,
+      line: `${project.name}: ${message}`,
+    }
   } catch (err) {
     console.error('[monitor] alert failed for', m.id, err)
+    return null
   }
 }
 

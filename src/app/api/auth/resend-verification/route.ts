@@ -4,6 +4,8 @@ import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
 import { sendWelcomeEmail } from '@/lib/email'
 import { newVerificationToken, verificationUrl as buildVerificationUrl } from '@/lib/email-verification'
+import { logAudit } from '@/lib/audit'
+import { limitSensitiveAction } from '@/lib/account-security'
 
 async function postHandler(request: Request) {
   try {
@@ -24,6 +26,10 @@ async function postHandler(request: Request) {
         { status: 401 }
       )
     }
+
+    // Per account as well as per IP: one session cannot flood an inbox.
+    const limited = limitSensitiveAction('resend-verification', decoded.userId, request, { perUser: 3, perIp: 10, windowMs: 15 * 60_000 })
+    if (limited) return limited
 
     const user = await db.user.findUnique({
       where: { id: decoded.userId },
@@ -51,6 +57,14 @@ async function postHandler(request: Request) {
     // Resend the real welcome + verification email.
     // In demo mode (no SMTP env vars) this simply logs to console.
     await sendWelcomeEmail(user.email, user.name, verificationUrl)
+
+    await logAudit({
+      userId: user.id,
+      action: 'user.verification_resent',
+      resource: 'user',
+      resourceId: user.id,
+      req: request,
+    })
 
     // Create notification
     await db.notification.create({

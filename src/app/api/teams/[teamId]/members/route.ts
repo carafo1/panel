@@ -1,120 +1,88 @@
 import { NextResponse } from 'next/server'
-import { panelBaseUrl } from '@/lib/brand-config'
 import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
-import { createNotification } from '@/lib/notifications'
-import { sendTeamInvitationEmail } from '@/lib/email'
-import crypto from 'crypto'
+import { inviteToTeam, INVITABLE_ROLES, type InvitableRole } from '@/lib/team-invitations'
+import { isValidEmail, normalizeEmail } from '@/lib/password-policy'
+import { limitSensitiveAction } from '@/lib/account-security'
+import { logAudit } from '@/lib/audit'
 
+/**
+ * POST /api/teams/:teamId/members   { email, role }
+ *
+ * Sends an INVITATION (lib/team-invitations). The person becomes a member
+ * only after accepting. The answer is the same whether or not the address is
+ * registered. Owner or admin only; non-members get 404.
+ */
 export async function POST(
   request: Request,
   { params }: { params: Promise<{ teamId: string }> }
 ) {
   try {
-    const authHeader = request.headers.get('Authorization')
-    const token = extractTokenFromHeader(authHeader)
-
+    const token = extractTokenFromHeader(request.headers.get('Authorization'))
     if (!token) {
       return NextResponse.json({ error: 'Authorization token required' }, { status: 401 })
     }
-
     const decoded = await verifyTokenFresh(token)
     if (!decoded) {
       return NextResponse.json({ error: 'Invalid or expired token' }, { status: 401 })
     }
 
     const { teamId } = await params
-
-    const team = await db.team.findUnique({
-      where: { id: teamId },
-      include: { members: true },
-    })
-
-    if (!team) {
+    const team = await db.team.findUnique({ where: { id: teamId }, select: { id: true, name: true } })
+    const membership = team
+      ? await db.teamMember.findUnique({ where: { teamId_userId: { teamId, userId: decoded.userId } } })
+      : null
+    // A team the caller is not in does not exist for them.
+    if (!team || !membership) {
       return NextResponse.json({ error: 'Team not found' }, { status: 404 })
     }
-
-    // Only owner or admin can invite
-    const membership = team.members.find((m) => m.userId === decoded.userId)
-    if (!membership || (membership.role !== 'owner' && membership.role !== 'admin')) {
+    if (membership.role !== 'owner' && membership.role !== 'admin') {
       return NextResponse.json({ error: 'Only owner or admin can invite members' }, { status: 403 })
     }
 
     const body = await request.json().catch(() => null)
     if (!body || typeof body !== 'object') {
-      return NextResponse.json(
-        { error: 'A JSON body is required' },
-        { status: 400 }
-      )
+      return NextResponse.json({ error: 'A JSON body is required' }, { status: 400 })
     }
-    const { email, role } = body
+    const { email: rawEmail, role } = body as { email?: unknown; role?: unknown }
 
-    if (!email || typeof email !== 'string' || email.trim().length === 0) {
+    if (typeof rawEmail !== 'string' || !rawEmail.trim()) {
       return NextResponse.json({ error: 'Email is required' }, { status: 400 })
     }
-
-    const invitedEmail = email.trim().toLowerCase()
-
-    if (invitedEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(invitedEmail)) {
+    const email = normalizeEmail(rawEmail)
+    if (!isValidEmail(email)) {
       return NextResponse.json({ error: 'A valid email address is required' }, { status: 400 })
     }
+    if (role !== undefined && !INVITABLE_ROLES.includes(role as InvitableRole)) {
+      return NextResponse.json({ error: 'Role must be admin, developer or viewer' }, { status: 400 })
+    }
+    // Only the owner may hand out admin.
+    const memberRole: InvitableRole = (role as InvitableRole | undefined) ?? 'developer'
+    if (memberRole === 'admin' && membership.role !== 'owner') {
+      return NextResponse.json({ error: 'Only the team owner can invite admins' }, { status: 403 })
+    }
 
-    // viewer: read-only access to the team's projects (see lib/project-access).
-    const memberRole = role === 'admin' || role === 'viewer' ? role : 'developer'
+    // Invitations send email: bounded per inviter and per IP.
+    const limited = limitSensitiveAction('team-invite', decoded.userId, request, { perUser: 20, perIp: 40, windowMs: 60 * 60_000 })
+    if (limited) return limited
 
-    // The answer is the same whether or not an account exists for this
-    // email, so the endpoint cannot be used to discover who is registered.
-    // (It used to answer 404 "User not found with this email".)
-    const uniform = NextResponse.json(
+    await inviteToTeam({ team, inviterId: decoded.userId, email, role: memberRole })
+
+    await logAudit({
+      userId: decoded.userId,
+      action: 'team.member_invite',
+      resource: 'team',
+      resourceId: team.id,
+      req: request,
+      metadata: { email, role: memberRole },
+    })
+
+    return NextResponse.json(
       {
-        message:
-          'If an account exists for this email address, it has been added to the team and notified by email.',
+        message: 'Invitation sent. The person joins the team once they accept it.',
       },
       { status: 202 }
     )
-
-    const targetUser = await db.user.findUnique({
-      where: { email: invitedEmail },
-      select: { id: true, email: true },
-    })
-    if (!targetUser) return uniform
-
-    // Already a member: the inviter can see the member list anyway, so this
-    // reveals nothing new — but keep the same answer to stay uniform.
-    if (team.members.some((m) => m.userId === targetUser.id)) return uniform
-
-    // NOTE: membership is still granted immediately (there is no pending
-    // invitation model in the schema). A consent step with a single-use,
-    // expiring token needs a schema change.
-    const newMember = await db.teamMember.create({
-      data: {
-        teamId,
-        userId: targetUser.id,
-        role: memberRole,
-      },
-    })
-
-    await createNotification({
-      userId: targetUser.id,
-      title: 'Team Invitation',
-      message: `You've been added to the team ${team.name}`,
-      type: 'info',
-    })
-
-    const inviteToken = crypto
-      .createHash('sha256')
-      .update(`${newMember.id}:${team.id}:${Date.now()}`)
-      .digest('hex')
-    const appUrl = panelBaseUrl()
-    const inviteUrl = `${appUrl}?team_invite=${inviteToken}`
-
-    // Not awaited: the response time must not depend on whether a mail was
-    // sent (another way to tell registered addresses apart).
-    void sendTeamInvitationEmail(targetUser.email, team.name, inviteUrl).catch((err) =>
-      console.error('[teams] invitation email failed:', err instanceof Error ? err.message : err)
-    )
-
-    return uniform
   } catch (error) {
     console.error('Invite member error:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

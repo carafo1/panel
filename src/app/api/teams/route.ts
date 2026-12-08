@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
+import { cleanName } from '@/lib/password-policy'
+import { logAudit } from '@/lib/audit'
 
 function slugify(text: string): string {
   return text
@@ -98,13 +100,13 @@ export async function POST(request: Request) {
         { status: 400 }
       )
     }
-    const { name } = body
-
-    if (!name || typeof name !== 'string' || name.trim().length === 0) {
-      return NextResponse.json({ error: 'Team name is required' }, { status: 400 })
+    const checked = cleanName((body as { name?: unknown }).name, 'Team name')
+    if (!checked.ok) {
+      return NextResponse.json({ error: checked.error }, { status: 400 })
     }
+    const name = checked.value
 
-    let slug = slugify(name.trim())
+    let slug = slugify(name) || 'team'
 
     // Ensure unique slug
     const existing = await db.team.findUnique({ where: { slug } })
@@ -114,7 +116,7 @@ export async function POST(request: Request) {
 
     const team = await db.team.create({
       data: {
-        name: name.trim(),
+        name,
         slug,
         ownerId: decoded.userId,
         members: {
@@ -128,6 +130,15 @@ export async function POST(request: Request) {
         members: true,
         projects: { select: { id: true } },
       },
+    })
+
+    await logAudit({
+      userId: decoded.userId,
+      action: 'team.create',
+      resource: 'team',
+      resourceId: team.id,
+      req: request,
+      metadata: { name: team.name },
     })
 
     return NextResponse.json({

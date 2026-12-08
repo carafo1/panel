@@ -33,6 +33,7 @@
  * realistic-looking fake credentials so the UI works end-to-end.
  */
 import crypto from 'crypto'
+import { mariadbEngineArgs } from './php-sizing'
 import { scrubInternals } from '@/lib/customer-text'
 import { db } from '@/lib/db'
 import { encrypt, decrypt } from '@/lib/encryption'
@@ -253,9 +254,10 @@ function toRow(
  * The buffer pool is then sized to the CONTAINER, which is the setting that
  * actually determines the footprint.
  */
-function databaseResourceFlags(
+export function databaseResourceFlags(
   planRamMB: number | null | undefined,
-  isPostgres: boolean
+  isPostgres: boolean,
+  isMariaDb = true
 ): { runFlags: string[]; engineArgs: string[] } {
   // A quarter of the site's allowance, never below 256 MB (MariaDB is unhappy
   // under that) and never above 2 GB from a single tenant.
@@ -283,14 +285,9 @@ function databaseResourceFlags(
         '-c maintenance_work_mem=64MB',
         '-c max_connections=50',
       ]
-    : [
-        // MariaDB/MySQL: the buffer pool is the dominant allocation.
-        `--innodb-buffer-pool-size=${Math.round(memMB / 2)}M`,
-        '--innodb-log-file-size=64M',
-        '--max-connections=50',
-        '--performance-schema=OFF',
-        '--skip-name-resolve',
-      ]
+    : // MariaDB/MySQL: buffer pool, Aria page cache, key buffer and the
+      // per-connection buffers all sized to the container (see php-sizing).
+      mariadbEngineArgs(memMB, isMariaDb)
 
   return { runFlags, engineArgs }
 }
@@ -459,7 +456,8 @@ export async function provisionProjectDatabase(
         // for a machine it does not own.
         const { runFlags, engineArgs } = databaseResourceFlags(
           project.resourceRamMB,
-          isPostgres
+          isPostgres,
+          type !== 'mysql'
         )
 
         const runCmd = [

@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { withRateLimit } from '@/lib/rate-limit'
 import { db } from '@/lib/db'
 import { issueSession, verifyTwoFactorTempToken, consumeTwoFactorAttempt } from '@/lib/auth'
-import { verifyToken as verifyTotpToken } from '@/lib/totp'
+import { verifyTotpOnce } from '@/lib/account-security'
 import { logAudit } from '@/lib/audit'
 import { attachSession } from '@/lib/session'
 
@@ -92,7 +92,9 @@ async function postHandler(request: Request) {
       )
     }
 
-    const isValid = verifyTotpToken(totpToken, user.twoFactorSecret)
+    // Single use: a code already accepted (or an older one) is refused, so a
+    // code seen over someone's shoulder cannot be replayed in its window.
+    const isValid = await verifyTotpOnce(user.id, totpToken)
     if (!isValid) {
       // Audit failed 2FA verification
       await logAudit({
@@ -135,6 +137,7 @@ async function postHandler(request: Request) {
           role: user.role,
           avatar: user.avatar,
           emailVerified: user.emailVerified,
+          twoFactorEnabled: true,
           createdAt: user.createdAt,
         },
       }),

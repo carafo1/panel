@@ -2,6 +2,7 @@
 
 /** A website's Cloudflare protection: CDN, WAF and DDoS for its custom domains. */
 import { useCallback, useEffect, useState } from 'react'
+import { useAppStore } from '@/store/app-store'
 import { Cloud, Loader2, Lock, RefreshCw, Trash2, Copy, Zap, AlertTriangle, CheckCircle2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { apiFetch } from '@/store/auth-store'
@@ -93,6 +94,7 @@ export function CdnTab({ projectId }: { projectId: string }) {
       setBusy(null)
     }
   }
+  const setDashboardTab = useAppStore((st) => st.setDashboardTab)
   const zoneUrl = (z: Zone) => `/hosting/${projectId}/cdn/${z.id}`
 
   const protect = async (d: string) => {
@@ -108,6 +110,9 @@ export function CdnTab({ projectId }: { projectId: string }) {
     }
     await run(`e-${d}`, () => apiFetch(`/hosting/${projectId}/cdn`, { method: 'POST', body: JSON.stringify({ domain: d }) }), `${d} added to Cloudflare`)
   }
+
+  // Not offered on this platform yet: show nothing rather than a dead card.
+  if (info?.mode === 'off') return null
 
   return (
     <Card>
@@ -126,13 +131,11 @@ export function CdnTab({ projectId }: { projectId: string }) {
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
             <Loader2 className="size-4 animate-spin" /> Loading…
           </div>
-        ) : info.mode === 'off' ? (
-          <p className="rounded-md bg-muted p-3 text-sm text-muted-foreground">Cloudflare protection isn’t available on this platform yet.</p>
         ) : !info.planAllows ? (
           <div className="flex items-start gap-3 rounded-md border p-3 text-sm">
             <Lock className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
             <p>
-              CDN & protection is not included in your <strong>{info.planName}</strong> plan. Upgrade from <strong>Billing</strong> to use it.
+              CDN & protection is not included in your <strong>{info.planName}</strong> plan. Upgrade from <button type="button" className="font-medium underline underline-offset-2 hover:text-foreground" onClick={() => setDashboardTab('billing')}>Billing</button> to use it.
             </p>
           </div>
         ) : (
@@ -253,6 +256,7 @@ export function CdnTab({ projectId }: { projectId: string }) {
                         <span className="block text-[11px] text-muted-foreground">Bypass the cache for 3 hours while you edit.</span>
                       </span>
                       <Switch
+                        aria-label={`Development mode for ${z.domain}`}
                         checked={z.developmentMode}
                         onCheckedChange={(c) => run(`m-${z.id}`, () => apiFetch(zoneUrl(z), { method: 'PATCH', body: JSON.stringify({ developmentMode: c }) }))}
                       />

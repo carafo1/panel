@@ -405,3 +405,136 @@ export function formatBytes(bytes: number): string {
   const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1)
   return `${(bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1)} ${units[i]}`
 }
+
+// ─── Per-account caps, free disk, content check ───────────────────────────
+
+/** Staged (not yet consumed) uploads one account may hold at once. */
+export const MAX_STAGED_UPLOADS_PER_USER = Number(process.env.MIGRATION_MAX_STAGED_UPLOADS || 5)
+
+/** Bytes one account may have staged at once (default 20 GB). */
+export const MAX_STAGED_BYTES_PER_USER = Number(
+  process.env.MIGRATION_MAX_STAGED_BYTES || 20 * 1024 * 1024 * 1024
+)
+
+/** Free space that must remain on the staging disk after an upload (default 2 GB). */
+export const STAGING_DISK_RESERVE_BYTES = Number(
+  process.env.MIGRATION_STAGING_RESERVE_BYTES || 2 * 1024 * 1024 * 1024
+)
+
+/** What an account currently has staged and not yet handed to an import. */
+export async function stagedUsage(userId: string): Promise<{ count: number; bytes: number }> {
+  await ensureRoot()
+  const entries = await readdir(UPLOAD_ROOT).catch(() => [] as string[])
+  let count = 0
+  let bytes = 0
+  for (const entry of entries) {
+    if (!entry.endsWith('.meta.json')) continue
+    const meta = await getUpload(entry.replace(/\.meta\.json$/, ''), userId)
+    if (!meta || meta.consumedByMigrationId) continue
+    count++
+    bytes += meta.sizeBytes || 0
+  }
+  return { count, bytes }
+}
+
+/** Free bytes on the staging disk, or null when it cannot be measured. */
+export async function stagingFreeBytes(): Promise<number | null> {
+  try {
+    await ensureRoot()
+    const { statfs } = await import('fs/promises')
+    const s = await statfs(UPLOAD_ROOT)
+    return Number(s.bavail) * Number(s.bsize)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Pure decision: may an account stage `addBytes` more? Returns a customer
+ * message when not, or null to go ahead.
+ */
+export function stagingRefusal(input: {
+  usage: { count: number; bytes: number }
+  addBytes: number
+  freeBytes: number | null
+  maxUploads?: number
+  maxBytes?: number
+  reserveBytes?: number
+}): string | null {
+  const maxUploads = input.maxUploads ?? MAX_STAGED_UPLOADS_PER_USER
+  const maxBytes = input.maxBytes ?? MAX_STAGED_BYTES_PER_USER
+  const reserve = input.reserveBytes ?? STAGING_DISK_RESERVE_BYTES
+  if (input.usage.count + 1 > maxUploads) {
+    return `You already have ${input.usage.count} uploaded backups waiting to be imported. Import or remove one before uploading another.`
+  }
+  if (input.usage.bytes + input.addBytes > maxBytes) {
+    return `Your uploaded backups waiting to be imported would exceed ${formatBytes(maxBytes)}. Import or remove one first.`
+  }
+  if (input.freeBytes !== null && input.freeBytes - input.addBytes < reserve) {
+    return 'There is not enough free space to receive this upload right now. Please try again later or contact support.'
+  }
+  return null
+}
+
+/** Check the account caps and free disk for a new upload of `addBytes`. */
+export async function checkStagingAllowance(userId: string, addBytes: number): Promise<string | null> {
+  const [usage, freeBytes] = await Promise.all([stagedUsage(userId), stagingFreeBytes()])
+  return stagingRefusal({ usage, addBytes, freeBytes })
+}
+
+/**
+ * Does the start of the file match its extension? Catches a renamed file
+ * (an HTML error page saved as .zip, an executable) before an import spends
+ * minutes on it. `.wpress` has no signature and is only checked for not
+ * being empty; `.sql` must look like text.
+ */
+export function payloadMatchesExtension(extension: string, head: Buffer): boolean {
+  const b = head
+  const startsWith = (...bytes: number[]) => bytes.every((v, i) => b[i] === v)
+  switch (extension) {
+    case '.zip':
+    case '.daf':
+      // Local file header, or an empty archive's end record.
+      return startsWith(0x50, 0x4b, 0x03, 0x04) || startsWith(0x50, 0x4b, 0x05, 0x06)
+    case '.tar.gz':
+    case '.tgz':
+    case '.gz':
+    case '.sql.gz':
+      return startsWith(0x1f, 0x8b)
+    case '.tar.bz2':
+    case '.tbz2':
+    case '.bz2':
+    case '.sql.bz2':
+      return startsWith(0x42, 0x5a, 0x68) // "BZh"
+    case '.tar.xz':
+    case '.txz':
+    case '.xz':
+      return startsWith(0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00)
+    case '.tar':
+      return b.length >= 262 && b.subarray(257, 262).toString('latin1') === 'ustar'
+    case '.sql':
+      // Text: no NUL bytes in the first block.
+      return b.length > 0 && !b.subarray(0, 4096).includes(0)
+    case '.wpress':
+      return b.length > 0
+    default:
+      return false
+  }
+}
+
+/** Read the first bytes of a stored upload and check them against its extension. */
+export async function verifyUploadContent(meta: UploadMetadata): Promise<boolean> {
+  try {
+    const { open } = await import('fs/promises')
+    const fh = await open(meta.storedPath, 'r')
+    try {
+      const buf = Buffer.alloc(4096)
+      const { bytesRead } = await fh.read(buf, 0, buf.length, 0)
+      return payloadMatchesExtension(meta.extension, buf.subarray(0, bytesRead))
+    } finally {
+      await fh.close()
+    }
+  } catch {
+    return false
+  }
+}

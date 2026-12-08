@@ -4,6 +4,15 @@ import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
 import { isGithubDemoMode } from '@/lib/github'
 import crypto from 'crypto'
 import { isProduction } from '@/lib/demo-mode'
+import { isSafeGitBranch } from '@/lib/vps/deploy-safety'
+import {
+  readIntegrationToken,
+  sealGithubToken,
+  toSafeIntegration,
+} from '@/lib/github-token'
+import { linkProjectToRepo } from '@/lib/github-deploy-link'
+
+const REPO_NAME_RE = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/
 
 /**
  * Confirm a pasted personal access token is real and can read the repo.
@@ -77,11 +86,16 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       )
     }
-    const { projectId, repoUrl, branch } = body
+    const { projectId, repoUrl } = body
+    const branch =
+      typeof body.branch === 'string' && body.branch.trim() ? body.branch.trim() : 'main'
+    if (!isSafeGitBranch(branch)) {
+      return NextResponse.json({ error: 'That branch name is not valid.' }, { status: 400 })
+    }
     const pastedToken =
       typeof body.accessToken === 'string' ? body.accessToken.trim() : ''
 
-    if (!projectId || !repoUrl) {
+    if (typeof projectId !== 'string' || typeof repoUrl !== 'string' || !projectId || !repoUrl.trim()) {
       return NextResponse.json(
         { error: 'Project ID and repo URL are required' },
         { status: 400 }
@@ -130,6 +144,13 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    if (!REPO_NAME_RE.test(repoFullName)) {
+      return NextResponse.json(
+        { error: 'Use a GitHub repository like owner/repo or https://github.com/owner/repo.' },
+        { status: 400 }
+      )
+    }
+
     // Simulated tokens only outside production. In production a missing
     // OAuth app used to mint a 'ghp_demo_' token here, and the panel then
     // showed invented commits under the customer's real repository name.
@@ -159,7 +180,8 @@ export async function POST(req: NextRequest) {
         orderBy: { updatedAt: 'desc' },
       })
 
-      if (!oauthIntegration || !oauthIntegration.accessToken) {
+      const oauthToken = oauthIntegration ? await readIntegrationToken(oauthIntegration) : ''
+      if (!oauthIntegration || !oauthToken) {
         return NextResponse.json(
           {
             error:
@@ -170,7 +192,7 @@ export async function POST(req: NextRequest) {
         )
       }
 
-      accessToken = oauthIntegration.accessToken
+      accessToken = oauthToken
       githubId = oauthIntegration.githubId
       username = username || oauthIntegration.username
       webhookId = oauthIntegration.webhookId
@@ -196,22 +218,34 @@ export async function POST(req: NextRequest) {
         userId: payload.userId,
         projectId,
         githubId,
-        accessToken,
+        // Encrypted at rest; see lib/github-token.ts.
+        accessToken: sealGithubToken(accessToken),
         refreshToken: null,
         username,
         repoFullName,
-        repoUrl,
-        branch: branch || 'main',
-        autoDeploy: true,
+        repoUrl: `https://github.com/${repoFullName}`,
+        branch,
+        autoDeploy: project.autoDeploy,
         webhookId,
       },
     })
 
+    // Point the website's deployments (and the auto-deploy sweep) at this
+    // repository, branch and token. Non-Git sites are left untouched.
+    const deployLink = await linkProjectToRepo({
+      projectId,
+      repoFullName,
+      branch,
+      autoDeploy: project.autoDeploy,
+      token: accessToken,
+    })
+
     return NextResponse.json(
       {
-        integration,
+        integration: { ...toSafeIntegration(integration), oauthConnected },
         oauthConnected,
         demoMode,
+        deployLink,
       },
       { status: 201 }
     )

@@ -7,6 +7,7 @@ import {
 } from '@/lib/github'
 import jwt from 'jsonwebtoken'
 import { requireSecret, sanitizeError } from '@/lib/security'
+import { sealGithubToken } from '@/lib/github-token'
 
 // SECURITY: reuse the central secret — never fall back to a hardcoded value.
 const JWT_SECRET = requireSecret('JWT_SECRET')
@@ -148,7 +149,7 @@ export async function GET(req: NextRequest) {
       integration = await db.githubIntegration.update({
         where: { id: integration.id },
         data: {
-          accessToken,
+          accessToken: sealGithubToken(accessToken),
           username,
           githubId,
           // Don't clobber an already-chosen repoFullName/branch when
@@ -161,7 +162,7 @@ export async function GET(req: NextRequest) {
           userId: statePayload.userId,
           projectId: projectId ?? undefined,
           githubId,
-          accessToken,
+          accessToken: sealGithubToken(accessToken),
           username,
           // repoFullName / repoUrl left null until the user picks a repo
           branch: 'main',

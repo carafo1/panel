@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
-import { triggerWebhookEvent } from '@/lib/webhook-delivery'
+import { triggerWebhookEvent, isPlatformEvent } from '@/lib/webhook-delivery'
 
 export async function POST(request: Request) {
   try {
@@ -36,6 +36,13 @@ export async function POST(request: Request) {
         { error: 'Event name is required' },
         { status: 400 }
       )
+    }
+
+    if (!isPlatformEvent(event.trim())) {
+      return NextResponse.json({ error: 'Unknown event type' }, { status: 400 })
+    }
+    if (projectId !== undefined && projectId !== null && typeof projectId !== 'string') {
+      return NextResponse.json({ error: 'Invalid project' }, { status: 400 })
     }
 
     if (payload !== undefined && payload !== null && typeof payload !== 'object') {

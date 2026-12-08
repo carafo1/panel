@@ -20,6 +20,7 @@ import { ok, apiError } from '@/lib/api-response'
 import { runRenewalPipeline } from '@/lib/domain-automation'
 import { createDomainOrder } from '@/lib/domain-checkout'
 import { withRateLimit } from '@/lib/rate-limit'
+import { requireVerifiedEmail } from '@/lib/require-verified'
 
 async function postHandler(request: Request) {
   const user = await authenticateRequest(request)
@@ -40,10 +41,11 @@ async function postHandler(request: Request) {
 
     const isAdmin = user.role === 'admin' || user.role === 'super_admin'
 
+    if (typeof domainId !== 'string') return apiError.badRequest('domainId is required')
     const domain = await db.domain.findUnique({ where: { id: domainId } })
-    if (!domain) return apiError.notFound('Domain not found')
-    if (domain.userId !== user.userId && !isAdmin) {
-      return apiError.forbidden()
+    // Another tenant's id is indistinguishable from a missing one.
+    if (!domain || (domain.userId !== user.userId && !isAdmin)) {
+      return apiError.notFound('Domain not found')
     }
 
     // ─── Admin override: renew now, bill afterwards ──────────────────
@@ -75,6 +77,10 @@ async function postHandler(request: Request) {
     }
 
     // ─── Customer path: pay first ────────────────────────────────────
+    // Spending money needs a confirmed email, exactly like checkout.
+    const gate = await requireVerifiedEmail(user.userId, user.role)
+    if (!gate.ok) return gate.response!
+
     const userRecord = await db.user.findUnique({ where: { id: user.userId } })
     if (!userRecord) return apiError.notFound('User not found')
 

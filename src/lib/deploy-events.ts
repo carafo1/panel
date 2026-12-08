@@ -13,6 +13,7 @@ import { db } from '@/lib/db'
 import { emitWebhookEvent } from '@/lib/webhook-delivery'
 import { sendDeploymentEmail } from '@/lib/email'
 import { siteUrl, publicUrlOrNull } from '@/lib/site-address'
+import { wantsEmail } from '@/lib/notifications'
 
 export type DeployPhase = 'started' | 'success' | 'failed'
 
@@ -63,7 +64,7 @@ export async function announceDeployment(opts: {
       { projectId: project.id }
     )
 
-    if (opts.phase === 'failed' && project.user?.email) {
+    if (opts.phase === 'failed' && project.user?.email && (await wantsEmail(project.userId, 'deployment'))) {
       await sendDeploymentEmail(project.user.email, project.name, 'failed', url ?? undefined)
     }
   } catch (err) {

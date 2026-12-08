@@ -132,6 +132,10 @@ describe('uptime monitors', () => {
         data: { projectId, url: `${base}/site`, intervalSec: 60, lastStatus: 'up', lastCheckedAt: stale() },
       })
     ).id
+    // The site has been up: alerts are decided on the check history.
+    await db.uptimeCheck.create({
+      data: { monitorId, status: 'up', responseTime: 50, statusCode: 200, checkedAt: new Date(Date.now() - 180_000) },
+    })
   })
   const titles = async () => (await db.notification.findMany({ where: { userId: user.id }, select: { title: true } })).map((n) => n.title)
 
@@ -144,18 +148,26 @@ describe('uptime monitors', () => {
     expect((await db.uptimeMonitor.findUniqueOrThrow({ where: { id: fresh.id } })).lastCheckedAt!.getTime()).toBe(before)
   }, 30_000)
 
-  it('detects an outage (after a confirming re-check) and alerts the owner once', async () => {
+  it('detects an outage after two failed checks in a row and alerts the owner once', async () => {
     siteUp = false
+    // First failed sweep (already confirmed by a quick re-check): not yet an outage.
     await db.uptimeMonitor.update({ where: { id: monitorId }, data: { lastCheckedAt: stale() } })
-    const r = await runUptimeChecks()
-    expect(r.wentDown).toBeGreaterThanOrEqual(1)
+    const first = await runUptimeChecks()
+    expect(first.wentDown).toBe(0)
     expect((await db.uptimeMonitor.findUniqueOrThrow({ where: { id: monitorId } })).lastStatus).toBe('down')
+    expect((await titles()).filter((t) => t.endsWith('is down'))).toHaveLength(0)
+
+    // Second failed sweep in a row: reported.
+    await db.uptimeMonitor.update({ where: { id: monitorId }, data: { lastCheckedAt: stale() } })
+    const second = await runUptimeChecks()
+    expect(second.wentDown).toBeGreaterThanOrEqual(1)
     expect((await titles()).filter((t) => t.endsWith('is down'))).toHaveLength(1)
 
+    // Still down: no repeat alert.
     await db.uptimeMonitor.update({ where: { id: monitorId }, data: { lastCheckedAt: stale() } })
     await runUptimeChecks()
     expect((await titles()).filter((t) => t.endsWith('is down'))).toHaveLength(1)
-  }, 30_000)
+  }, 60_000)
 
   it('detects recovery and tells the owner', async () => {
     siteUp = true

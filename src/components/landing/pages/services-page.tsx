@@ -11,7 +11,7 @@ import { useSiteContent, resolveIcon } from '../site-data-context'
 const INTEGRATION_STEPS = [
   { icon: Code2, title: 'Build', desc: 'We craft your web app with Next.js & TypeScript.' },
   { icon: Globe, title: 'Register', desc: 'Secure your domain with real-time TLD search.' },
-  { icon: Server, title: 'Host', desc: 'Deploy to the global edge network in seconds.' },
+  { icon: Server, title: 'Host', desc: 'Deploy your site from Git with automatic SSL.' },
   { icon: Layers, title: 'Scale', desc: 'Add SaaS features, billing & teams as you grow.' },
 ]
 

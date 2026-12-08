@@ -20,22 +20,14 @@ export async function DELETE(
 
     const { id } = await params
 
-    // Verify the notification belongs to the user
-    const notification = await db.notification.findUnique({
-      where: { id },
+    // Scoped to the caller: someone else's notification is a 404, the same
+    // as one that does not exist.
+    const { count } = await db.notification.deleteMany({
+      where: { id, userId: decoded.userId },
     })
-
-    if (!notification) {
+    if (count === 0) {
       return NextResponse.json({ error: 'Notification not found' }, { status: 404 })
     }
-
-    if (notification.userId !== decoded.userId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 403 })
-    }
-
-    await db.notification.delete({
-      where: { id },
-    })
 
     return NextResponse.json({ deleted: true })
   } catch (error) {

@@ -71,6 +71,10 @@ export async function PATCH(
       )
     }
 
+    if (typeof value === 'string' && Buffer.byteLength(value, 'utf8') > 32 * 1024) {
+      return NextResponse.json({ error: 'A value can be at most 32 KB.' }, { status: 400 })
+    }
+
     // Find the env var
     const envVar = await db.environmentVariable.findFirst({
       where: { id: varId, projectId },

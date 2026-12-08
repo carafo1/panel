@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { pickServerForSite, noCapacityResponse } from '@/lib/vps/server-capacity'
 import crypto from 'crypto'
 import { db } from '@/lib/db'
 import { authenticateRequest } from '@/lib/auth'
@@ -101,28 +102,12 @@ export async function POST(request: Request) {
     // Up front, before any upload lookup or project row: a website that
     // cannot be placed on a server cannot receive an import, and starting
     // one only to roll it back helps nobody.
-    const candidates = await db.server.findMany({
-      where: { status: 'active' },
-      include: { _count: { select: { projects: true } } },
-    })
-    candidates.sort((a, b) => {
-      if (a.dockerInstalled !== b.dockerInstalled) return a.dockerInstalled ? -1 : 1
-      const pa = a._count?.projects ?? 0
-      const pb = b._count?.projects ?? 0
-      if (pa !== pb) return pa - pb
-      return a.createdAt.getTime() - b.createdAt.getTime()
-    })
-    const server = candidates[0]
-    if (!server) {
-      return NextResponse.json(
-        {
-          error:
-            'No server is available to host this website yet — it cannot be created on a server, so nothing was imported. Please try again later or contact support.',
-          code: 'NO_SERVER',
-        },
-        { status: 409 }
-      )
-    }
+    // Chosen by real free RAM and disk for the site this import creates
+    // (1 GB RAM, 10 GB disk, as below). When none fits the customer gets a
+    // plain 503 and the operators an alert.
+    const importNeeds = { ramMB: 1024, storageGB: 10 }
+    const server = await pickServerForSite(importNeeds)
+    if (!server) return noCapacityResponse(importNeeds)
 
     const source = getSourceDefinition(body.sourceType)
     if (!source) {

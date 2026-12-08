@@ -27,7 +27,7 @@ export const APSAMO_NAMESERVERS = [NS1_HOSTNAME, NS2_HOSTNAME]
 
 export interface ZoneRecord {
   name: string
-  type: 'A' | 'AAAA' | 'CNAME' | 'MX' | 'TXT' | 'NS'
+  type: 'A' | 'AAAA' | 'CNAME' | 'MX' | 'TXT' | 'NS' | 'SRV' | 'CAA'
   content: string
   ttl?: number
 }

@@ -1,7 +1,13 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
-import { createMonitor } from '@/lib/monitor'
+import {
+  createMonitor,
+  isValidMonitorInterval,
+  MAX_MONITORS_PER_ACCOUNT,
+  MIN_MONITOR_INTERVAL_SEC,
+  MAX_MONITOR_INTERVAL_SEC,
+} from '@/lib/monitor'
 import { accessibleProjectsWhere, requireProjectAccess } from '@/lib/project-access'
 import { publicUrlOrNull, isPlatformHostname } from '@/lib/site-address'
 
@@ -112,7 +118,7 @@ export async function POST(request: Request) {
       intervalSec?: number
     }
 
-    if (!projectId || !url) {
+    if (typeof projectId !== 'string' || typeof url !== 'string' || !projectId || !url || url.length > 2048) {
       return NextResponse.json(
         { error: 'projectId and url are required' },
         { status: 400 }
@@ -146,11 +152,27 @@ export async function POST(request: Request) {
     const access = await requireProjectAccess(decoded, projectId, 'configure')
     if (!access.ok) return access.response
 
-    // Validate interval (min 10s, max 1 day).
-    const interval =
-      typeof intervalSec === 'number' && intervalSec >= 10 && intervalSec <= 86400
-        ? Math.floor(intervalSec)
-        : 60
+    // The runner never checks more often than every 30s, so a shorter
+    // interval would be a setting nothing obeys.
+    if (intervalSec !== undefined && !isValidMonitorInterval(intervalSec)) {
+      return NextResponse.json(
+        { error: `Check interval must be a whole number of seconds between ${MIN_MONITOR_INTERVAL_SEC} and ${MAX_MONITOR_INTERVAL_SEC}.` },
+        { status: 400 }
+      )
+    }
+    const interval = intervalSec ?? 60
+
+    // Per-account cap, counted on the website owner's account.
+    const owner = await db.project.findUnique({ where: { id: projectId }, select: { userId: true } })
+    const existingCount = owner
+      ? await db.uptimeMonitor.count({ where: { project: { userId: owner.userId } } })
+      : 0
+    if (existingCount >= MAX_MONITORS_PER_ACCOUNT) {
+      return NextResponse.json(
+        { error: `An account can have up to ${MAX_MONITORS_PER_ACCOUNT} monitors. Delete one to add another.` },
+        { status: 409 }
+      )
+    }
 
     // Prevent duplicate monitors for the same project + URL.
     const existing = await db.uptimeMonitor.findFirst({

@@ -473,7 +473,7 @@ export function CronTab({ projectId }: { projectId: string }) {
               Cron Jobs
             </CardTitle>
             <CardDescription className="mt-1">
-              Scheduled tasks that run inside the project container.
+              Commands that run on a schedule for this website.
             </CardDescription>
           </div>
           <div className="flex items-center gap-2">
@@ -565,7 +565,7 @@ export function CronTab({ projectId }: { projectId: string }) {
                           <TooltipTrigger asChild>
                             <Button
                               variant="ghost"
-                              size="icon"
+                              size="icon" aria-label={`Run ${j.description || j.command} now`}
                               className="size-7"
                               disabled={!!patching[j.id]}
                               onClick={() => {
@@ -582,7 +582,7 @@ export function CronTab({ projectId }: { projectId: string }) {
                           <TooltipTrigger asChild>
                             <Button
                               variant="ghost"
-                              size="icon"
+                              size="icon" aria-label={`Edit job ${j.description || j.command}`}
                               className="size-7"
                               disabled={!!patching[j.id]}
                               onClick={() => openEdit(j)}
@@ -596,7 +596,7 @@ export function CronTab({ projectId }: { projectId: string }) {
                           <TooltipTrigger asChild>
                             <Button
                               variant="ghost"
-                              size="icon"
+                              size="icon" aria-label={j.enabled ? `Pause job ${j.description || j.command}` : `Resume job ${j.description || j.command}`}
                               className="size-7"
                               disabled={!!patching[j.id]}
                               onClick={() => handleToggle(j)}
@@ -618,7 +618,7 @@ export function CronTab({ projectId }: { projectId: string }) {
                           <TooltipTrigger asChild>
                             <Button
                               variant="ghost"
-                              size="icon"
+                              size="icon" aria-label={`Delete job ${j.description || j.command}`}
                               className="size-7 text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/20"
                               onClick={() => setDeleteJob(j)}
                             >
@@ -646,8 +646,8 @@ export function CronTab({ projectId }: { projectId: string }) {
               {editJob ? 'Edit Cron Job' : 'New Cron Job'}
             </DialogTitle>
             <DialogDescription>
-              The command runs inside the project container. Schedule it with a standard
-              5-field cron expression or an @-string.
+              The command runs with your website's files. Schedule it with a standard
+              5-field cron expression or an @-string; jobs can run at most every 5 minutes.
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 py-2">
@@ -798,7 +798,7 @@ export function CronTab({ projectId }: { projectId: string }) {
             <AlertDialogDescription>
               Permanently delete the cron job{' '}
               <span className="font-mono">{deleteJob?.expression} {deleteJob?.command}</span>?
-              This will remove it from the container crontab immediately.
+              The job stops running straight away.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1161,7 +1161,7 @@ export function FtpTab({ projectId }: { projectId: string }) {
                           <TooltipTrigger asChild>
                             <Button
                               variant="ghost"
-                              size="icon"
+                              size="icon" aria-label="Show password"
                               className="size-7"
                               disabled={!!revealing[a.id]}
                               onClick={() => handleReveal(a)}
@@ -1184,7 +1184,7 @@ export function FtpTab({ projectId }: { projectId: string }) {
                             <TooltipTrigger asChild>
                               <Button
                                 variant="ghost"
-                                size="icon"
+                                size="icon" aria-label="Copy password"
                                 className="size-7"
                                 onClick={() => copyToClipboard(revealed[a.id], 'Password copied')}
                               >
@@ -1198,7 +1198,7 @@ export function FtpTab({ projectId }: { projectId: string }) {
                           <TooltipTrigger asChild>
                             <Button
                               variant="ghost"
-                              size="icon"
+                              size="icon" aria-label="Change password"
                               className="size-7"
                               disabled={!!patching[a.id]}
                               onClick={() => openChangePw(a)}
@@ -1212,7 +1212,7 @@ export function FtpTab({ projectId }: { projectId: string }) {
                           <TooltipTrigger asChild>
                             <Button
                               variant="ghost"
-                              size="icon"
+                              size="icon" aria-label="Enable or disable account"
                               className="size-7"
                               disabled={!!patching[a.id]}
                               onClick={() => handleToggle(a)}
@@ -1234,7 +1234,7 @@ export function FtpTab({ projectId }: { projectId: string }) {
                           <TooltipTrigger asChild>
                             <Button
                               variant="ghost"
-                              size="icon"
+                              size="icon" aria-label="Delete account"
                               className="size-7 text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/20"
                               onClick={() => setDeleteAccount(a)}
                             >
@@ -1297,7 +1297,7 @@ export function FtpTab({ projectId }: { projectId: string }) {
                     <Button
                       type="button"
                       variant="outline"
-                      size="icon"
+                      size="icon" aria-label="Show or hide password"
                       className="size-9"
                       onClick={() => setShowPw((s) => !s)}
                     >
@@ -1311,7 +1311,7 @@ export function FtpTab({ projectId }: { projectId: string }) {
                     <Button
                       type="button"
                       variant="outline"
-                      size="icon"
+                      size="icon" aria-label="Generate a password"
                       className="size-9"
                       onClick={() => setPassword(generateRandomPassword(20))}
                     >
@@ -1340,7 +1340,7 @@ export function FtpTab({ projectId }: { projectId: string }) {
                 <Label className="text-sm">Read-only access</Label>
                 <p className="text-xs text-muted-foreground">Disable uploads for this account.</p>
               </div>
-              <Switch checked={readOnly} onCheckedChange={setReadOnly} />
+              <Switch checked={readOnly} onCheckedChange={setReadOnly} aria-label="Read-only access" />
             </div>
             <div className="grid gap-2">
               <Label htmlFor="ftp-quota">Quota (MB, optional)</Label>
@@ -1395,7 +1395,7 @@ export function FtpTab({ projectId }: { projectId: string }) {
                 <span className="font-mono">{createdAccount.username}</span>
                 <Button
                   variant="ghost"
-                  size="icon"
+                  size="icon" aria-label="Copy username"
                   className="size-7"
                   onClick={() => copyToClipboard(createdAccount.username, 'Username copied')}
                 >
@@ -1409,7 +1409,7 @@ export function FtpTab({ projectId }: { projectId: string }) {
                 </span>
                 <Button
                   variant="ghost"
-                  size="icon"
+                  size="icon" aria-label="Copy password"
                   className="size-7"
                   onClick={() =>
                     copyToClipboard(createdAccount.passwordPlain || '', 'Password copied')
@@ -1458,7 +1458,7 @@ export function FtpTab({ projectId }: { projectId: string }) {
                   <Button
                     type="button"
                     variant="outline"
-                    size="icon"
+                    size="icon" aria-label="Show or hide password"
                     className="size-9"
                     onClick={() => setShowNewPw((s) => !s)}
                   >
@@ -1472,7 +1472,7 @@ export function FtpTab({ projectId }: { projectId: string }) {
                   <Button
                     type="button"
                     variant="outline"
-                    size="icon"
+                    size="icon" aria-label="Generate a password"
                     className="size-9"
                     onClick={() => setNewPw(generateRandomPassword(20))}
                   >
@@ -1729,7 +1729,7 @@ export function RedirectsTab({ projectId }: { projectId: string }) {
               Redirects
             </CardTitle>
             <CardDescription className="mt-1">
-              URL redirects (301/302) applied at the Caddy reverse-proxy layer.
+              URL redirects (301/302) applied before requests reach your website.
             </CardDescription>
           </div>
           <div className="flex items-center gap-2">
@@ -2166,7 +2166,7 @@ function MalwareScanCard({ projectId }: { projectId: string }) {
         {!loading && status && !status.entitled && (
           <div className="rounded-lg border p-3 text-sm text-muted-foreground">
             Malware scanning is available on higher plans. Upgrade to have your site
-            files checked against the ClamAV signature database.
+            files checked for known malware.
           </div>
         )}
 
@@ -2178,9 +2178,9 @@ function MalwareScanCard({ projectId }: { projectId: string }) {
             <div className="flex items-start gap-2 text-sm">
               <AlertTriangle className="size-4 text-amber-600 mt-0.5 shrink-0" />
               <div>
-                <p className="font-medium">Scanner unavailable — no scan has run</p>
+                <p className="font-medium">No scan has run</p>
                 <p className="text-muted-foreground mt-0.5">
-                  {status.reason || 'The scanning service is not running on this server.'}
+                  {status.reason || 'Malware scanning is not available yet.'}
                 </p>
               </div>
             </div>
@@ -2196,7 +2196,7 @@ function MalwareScanCard({ projectId }: { projectId: string }) {
             <div className="rounded-lg border p-3">
               <div className="text-xs text-muted-foreground">Engine</div>
               <div className="text-sm font-medium mt-1 truncate">
-                {status.engine || 'ClamAV'}
+                {status.engine || 'Malware scanner'}
               </div>
             </div>
             <div className="rounded-lg border p-3">
@@ -2592,7 +2592,7 @@ export function SecurityTab({ projectId }: { projectId: string }) {
                             <TooltipTrigger asChild>
                               <Button
                                 variant="ghost"
-                                size="icon"
+                                size="icon" aria-label="Edit rule"
                                 className="size-7"
                                 disabled={!!patching[b.id]}
                                 onClick={() => openEdit(b)}
@@ -2606,7 +2606,7 @@ export function SecurityTab({ projectId }: { projectId: string }) {
                             <TooltipTrigger asChild>
                               <Button
                                 variant="ghost"
-                                size="icon"
+                                size="icon" aria-label="Enable or disable rule"
                                 className="size-7"
                                 disabled={!!patching[b.id]}
                                 onClick={() => handleToggle(b)}
@@ -2628,7 +2628,7 @@ export function SecurityTab({ projectId }: { projectId: string }) {
                             <TooltipTrigger asChild>
                               <Button
                                 variant="ghost"
-                                size="icon"
+                                size="icon" aria-label="Delete rule"
                                 className="size-7 text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/20"
                                 onClick={() => setDeleteBlock(b)}
                               >
@@ -2704,7 +2704,7 @@ export function SecurityTab({ projectId }: { projectId: string }) {
                 <Label className="text-sm">Permanent</Label>
                 <p className="text-xs text-muted-foreground">Rule never expires.</p>
               </div>
-              <Switch checked={permanent} onCheckedChange={setPermanent} />
+              <Switch checked={permanent} onCheckedChange={setPermanent} aria-label="Permanent rule" />
             </div>
             {!permanent && (
               <div className="grid gap-2">

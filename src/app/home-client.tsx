@@ -60,6 +60,9 @@ import { migrateStorageKeys } from '@/lib/migrate-storage'
 import { captureReferralCode } from '@/lib/referral-capture'
 import { useTranslations } from 'next-intl'
 import { LanguageSwitcher } from '@/components/ui/language-switcher'
+import { LinkNotice } from '@/components/auth/link-notice'
+import { useEmailLinks } from '@/components/auth/use-email-links'
+import { apiFetch } from '@/store/auth-store'
 
 // ── Sidebar nav items ──────────────────────────────────────────────────
 const NAV_ITEMS: { id: DashboardTab; label: string; icon: React.ElementType; adminOnly?: boolean }[] = [
@@ -85,49 +88,14 @@ const NAV_ITEMS: { id: DashboardTab; label: string; icon: React.ElementType; adm
 // ── Dashboard with sidebar ─────────────────────────────────────────────
 function Dashboard() {
   const { dashboardTab, setDashboardTab, sidebarOpen, setSidebarOpen } = useAppStore()
-  const { user, logout, verifyEmail, markEmailVerified } = useAuthStore()
+  const { user, logout, markEmailVerified } = useAuthStore()
   const t = useTranslations('shell')
   const tNav = useTranslations('nav')
   const MOBILE_LABEL: Partial<Record<DashboardTab, string>> = { overview: 'mobileHome', deployments: 'mobileDeploy', assistant: 'mobileAi' }
 
-  // Handle email verification from URL
-  const [verifying, setVerifying] = useState(false)
-  const [pendingVerifyToken, setPendingVerifyToken] = useState<string | null>(null)
-  const verificationAttempted = useRef(false)
-
-  // Check URL for verification token on mount
-  useEffect(() => {
-    if (verificationAttempted.current) return
-    const params = new URLSearchParams(window.location.search)
-    const verifyToken = params.get('verify_token')
-    if (verifyToken) {
-      verificationAttempted.current = true
-      setPendingVerifyToken(verifyToken)
-    }
-  }, [])
-
-  // Process verification when token and user are available
-  const handleVerifyClick = async () => {
-    if (!pendingVerifyToken) return
-    setVerifying(true)
-    try {
-      await verifyEmail(pendingVerifyToken)
-      toast.success('Email verified successfully!')
-      setPendingVerifyToken(null)
-      window.history.replaceState({}, '', '/')
-    } catch {
-      toast.error('Email verification failed')
-    } finally {
-      setVerifying(false)
-    }
-  }
-
-  // Auto-verify when user and token are both available
-  useEffect(() => {
-    if (pendingVerifyToken && user && !user.emailVerified && !verifying) {
-      handleVerifyClick()
-    }
-  }, [pendingVerifyToken, user, verifying])
+  // Links from emails (?verify_token, ?email_change, ?team_invite) are
+  // handled once by HomeClient (useEmailLinks) for signed-in and signed-out
+  // visitors alike.
 
   const renderPanel = () => {
     return (
@@ -337,13 +305,6 @@ function Dashboard() {
                 onVerified={markEmailVerified}
               />
             )}
-            {/* Verification in progress */}
-            {verifying && (
-              <div className="mb-4 flex items-center gap-2 p-3 bg-indigo-500/10 border border-indigo-500/30 rounded-lg text-indigo-300 text-sm">
-                <div className="size-4 animate-spin rounded-full border-2 border-indigo-400 border-t-transparent" />
-                Verifying your email...
-              </div>
-            )}
             <ErrorBoundary>
               {renderPanel()}
             </ErrorBoundary>
@@ -397,17 +358,36 @@ export default function HomeClient({
   initialPanelHost?: boolean
 }) {
   const { view, setView, authMode, setAuthMode, setDashboardTab } = useAppStore()
-  const { isAuthenticated, isLoading, loadUser } = useAuthStore()
+  const { isAuthenticated, isLoading, loadUser, user, updateUser } = useAuthStore()
   const [showAuthModal, setShowAuthModal] = useState(false)
   // True when the current host is the panel host (e.g. panel.apsamo.com).
   // Seeded from the server (Host header) so the login screen renders on the
   // first paint — no marketing flash — then confirmed on the client.
   const [isPanelHostView, setIsPanelHostView] = useState(initialPanelHost)
-  const [showOnboarding, setShowOnboarding] = useState(() => {
-    if (typeof window !== 'undefined') {
-      return localStorage.getItem('apsamo_onboarding_complete') !== 'true'
+  // Onboarding is per user, decided by the server (/api/auth/me →
+  // onboardingPending: never finished/skipped AND no website yet). The old
+  // browser-wide flag is still honoured so a browser that already dismissed
+  // it is not shown it again.
+  const [onboardingDismissed, setOnboardingDismissed] = useState(() => {
+    if (typeof window === 'undefined') return false
+    try {
+      return localStorage.getItem('apsamo_onboarding_complete') === 'true'
+    } catch {
+      return false
     }
-    return false
+  })
+  const showOnboarding = !!user?.onboardingPending && !onboardingDismissed
+
+  // Email links: verify address, confirm a new address, accept a team invite.
+  const openLogin = useCallback(() => {
+    setAuthMode('login')
+    setShowAuthModal(true)
+  }, [setAuthMode])
+  const { notice: linkNotice, dismiss: dismissLinkNotice } = useEmailLinks({
+    isLoading,
+    isAuthenticated,
+    onNeedSignIn: openLogin,
+    onTeamJoined: () => setDashboardTab('teams'),
   })
 
   useEffect(() => {
@@ -460,11 +440,15 @@ export default function HomeClient({
   }, [setAuthMode])
 
   // Arriving on the panel host with #login / #register (redirected from the
-  // brand site) auto-opens the auth modal, then cleans the hash.
+  // brand site) auto-opens the auth modal, then cleans the hash. Remembered
+  // in a ref so the panel-host effect below does not switch it back to
+  // "Sign in" (it used to, so /#register always showed the login form).
+  const openedFromHash = useRef<'login' | 'register' | null>(null)
   useEffect(() => {
     if (typeof window === 'undefined') return
     const h = window.location.hash.replace('#', '')
     if ((h === 'login' || h === 'register') && !isAuthenticated) {
+      openedFromHash.current = h
       setAuthMode(h)
       setShowAuthModal(true)
       history.replaceState(null, '', window.location.pathname + window.location.search)
@@ -483,7 +467,7 @@ export default function HomeClient({
     }
     if (panelHost && window.location.hostname.toLowerCase() === panelHost) {
       setIsPanelHostView(true)
-      if (!openedFromResetLink.current) setAuthMode('login')
+      if (!openedFromResetLink.current && !openedFromHash.current) setAuthMode('login')
     }
   }, [setAuthMode])
 
@@ -538,15 +522,16 @@ export default function HomeClient({
     }
   }, [isLoading, isAuthenticated, setView])
 
-  const handleOnboardingComplete = () => {
-    localStorage.setItem('apsamo_onboarding_complete', 'true')
-    setShowOnboarding(false)
+  // Finished or skipped: remembered on the server for this account.
+  const finishOnboarding = () => {
+    setOnboardingDismissed(true)
+    updateUser({ onboardingPending: false })
+    void apiFetch('/user/onboarding', { method: 'POST' }).catch(() => {
+      // Not saved: it may show again next sign-in, which is harmless.
+    })
   }
-
-  const handleOnboardingSkip = () => {
-    localStorage.setItem('apsamo_onboarding_complete', 'true')
-    setShowOnboarding(false)
-  }
+  const handleOnboardingComplete = finishOnboarding
+  const handleOnboardingSkip = finishOnboarding
 
   // Loading screen
   if (isLoading) {
@@ -560,19 +545,31 @@ export default function HomeClient({
     )
   }
 
+  const noticeEl = linkNotice ? (
+    <LinkNotice notice={linkNotice} onDismiss={dismissLinkNotice} onSignIn={openLogin} />
+  ) : null
+
   // Authenticated + Onboarding
   if (isAuthenticated && showOnboarding) {
     return (
-      <OnboardingWizard
-        onComplete={handleOnboardingComplete}
-        onSkip={handleOnboardingSkip}
-      />
+      <>
+        {noticeEl}
+        <OnboardingWizard
+          onComplete={handleOnboardingComplete}
+          onSkip={handleOnboardingSkip}
+        />
+      </>
     )
   }
 
   // Authenticated → Dashboard
   if (isAuthenticated && view === 'dashboard') {
-    return <Dashboard />
+    return (
+      <>
+        {noticeEl}
+        <Dashboard />
+      </>
+    )
   }
 
   // Not authenticated:
@@ -580,6 +577,7 @@ export default function HomeClient({
   //   brand / dev → landing page; auth modal opens on demand
   return (
     <div className="min-h-screen flex flex-col">
+      {noticeEl}
       {!isPanelHostView && (
         // While the full-page sign-in screen covers it, the landing page is
         // inert: no tabbing into it and hidden from screen readers.

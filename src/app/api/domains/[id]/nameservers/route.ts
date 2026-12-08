@@ -19,9 +19,9 @@ export async function PUT(
   const { id } = await params
   try {
     const domain = await db.domain.findUnique({ where: { id } })
-    if (!domain) return apiError.notFound('Domain not found')
-    if (domain.userId !== user.userId && user.role !== 'admin' && user.role !== 'super_admin') {
-      return apiError.forbidden()
+    // Another tenant's domain id answers exactly like a missing one.
+    if (!domain || (domain.userId !== user.userId && user.role !== 'admin' && user.role !== 'super_admin')) {
+      return apiError.notFound('Domain not found')
     }
 
     // Registrar-only operation. Without this the call reaches Dynadot and comes
@@ -34,8 +34,25 @@ export async function PUT(
     if (!body || typeof body !== 'object') {
       return apiError.badRequest('A JSON body is required')
     }
-    const { nameservers } = body
-    if (!Array.isArray(nameservers) || nameservers.length < 2) {
+    const { nameservers: rawNameservers } = body
+    if (!Array.isArray(rawNameservers)) {
+      return apiError.badRequest('At least 2 nameservers are required')
+    }
+    // Hostnames are case-insensitive: store them lower-cased, without a
+    // trailing dot, and refuse the same server twice.
+    const nameservers: string[] = rawNameservers.map((n: unknown) =>
+      typeof n === 'string' ? n.trim().toLowerCase().replace(/.+$/, '') : (n as string)
+    )
+    const seen = new Set<string>()
+    for (const ns of nameservers) {
+      if (typeof ns === 'string' && seen.has(ns)) {
+        return apiError.validation([
+          { code: 'duplicate_ns', message: `${ns} is listed more than once`, field: 'nameservers' },
+        ])
+      }
+      if (typeof ns === 'string') seen.add(ns)
+    }
+    if (nameservers.length < 2) {
       return apiError.badRequest('At least 2 nameservers are required')
     }
     if (nameservers.length > 13) {

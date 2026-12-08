@@ -13,7 +13,6 @@ import { isAdmin } from '@/lib/security'
 import {
   getAllPrices,
   getPriceForTld,
-  seedPricing,
   getGlobalMarkup,
 } from '@/lib/pricing'
 
@@ -41,12 +40,10 @@ export async function GET(request: Request) {
       return ok(userIsAdmin ? price : stripWholesale(price), `Pricing for ${tld}`)
     }
 
-    let prices = await getAllPrices()
-    // Auto-seed the pricing table on first access
-    if (prices.length === 0) {
-      await seedPricing()
-      prices = await getAllPrices()
-    }
+    // Read-only: the catalogue is seeded by the hourly domain sweep
+    // (/api/domains/expiry-sweep) or an admin's price sync, never as a side
+    // effect of a customer's GET.
+    const prices = await getAllPrices()
 
     const markup = await getGlobalMarkup()
 

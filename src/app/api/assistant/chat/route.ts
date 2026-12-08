@@ -7,17 +7,18 @@ import Anthropic from '@anthropic-ai/sdk'
 import { claudeReply, isClaudeConfigured } from '@/lib/ai-claude'
 import path from 'node:path'
 import { semanticSearch, isPgvectorEnabled } from '@/lib/embeddings'
+import { rateLimit } from '@/lib/rate-limit'
+import {
+  MAX_ASSISTANT_MESSAGE_CHARS,
+  appendMessage,
+  deleteSession,
+  getHistory,
+  humanizeAction,
+  openSession,
+} from '@/lib/assistant-sessions'
 
-// ── In-memory conversation store ────────────────────────────────────────
-const MAX_MESSAGES_PER_SESSION = 20
-const MAX_SESSIONS = 100
-
-interface ConversationMessage {
-  role: 'assistant' | 'user'
-  content: string
-}
-
-const conversations = new Map<string, ConversationMessage[]>()
+/** Messages per user per window (AI calls cost money; the offline helper is cheap but still DB work). */
+const CHAT_RATE = { limit: 20, windowMs: 60 * 1000 }
 
 const SYSTEM_PROMPT = `You are Apsamo Panel AI Assistant, an expert in web hosting, domain management, deployment, CI/CD pipelines, and cloud infrastructure.
 
@@ -51,13 +52,22 @@ function isAiConfigured(): boolean {
 }
 
 const NOT_CONFIGURED_NOTE =
-  'AI answers are not switched on for this panel yet. ' +
+  'I am a limited offline helper: AI answers are not switched on for this panel, so I cannot answer questions in my own words. ' +
   'For how-to questions, see the Help Center (Support → Help Center); for anything about your account, open a ticket under Support and our team will reply.'
 
-/** A useful reply without a language model: the customer's own data, plus where to go next. */
-function offlineReply(userContext: string | null): string {
-  if (!userContext) return NOT_CONFIGURED_NOTE
-  return `${NOT_CONFIGURED_NOTE}\n\nHere is what I can see on your account:\n\n${userContext.replace(/^## User Context[^\n]*\n/, '')}`
+/**
+ * A useful reply without a language model: a plain-language summary of the
+ * customer's own account, plus where to go next. Never the raw retrieval
+ * context (similarity scores, audit action keys).
+ */
+function offlineReply(summary: string | null): string {
+  if (!summary) return NOT_CONFIGURED_NOTE
+  return `${NOT_CONFIGURED_NOTE}\n\nHere is a summary of your account:\n\n${summary}`
+}
+
+/** Is any AI provider configured? Exposed to the UI via GET. */
+function aiConfigured(): boolean {
+  return isClaudeConfigured() || isAiConfigured()
 }
 
 // Lazy-init ZAI singleton
@@ -70,13 +80,6 @@ async function getZAI() {
   return zaiInstance
 }
 
-// Evict oldest session if we're at capacity
-function evictIfNeeded() {
-  if (conversations.size >= MAX_SESSIONS) {
-    const firstKey = conversations.keys().next().value
-    if (firstKey) conversations.delete(firstKey)
-  }
-}
 
 // ── RAG: Decide whether to retrieve user context ─────────────────────────
 // We only retrieve context for queries that are about the user's own data.
@@ -142,7 +145,7 @@ async function retrieveUserContext(userId: string, query: string): Promise<strin
       sections.push('\n## Matching Activity')
       for (const a of auditLogs.slice(0, 5)) {
         const data = a.data as { action: string; resource: string; status: string }
-        sections.push(`- ${data.action} on ${data.resource} — ${data.status}  [similarity: ${((1 - a.score) * 100).toFixed(0)}%]`)
+        sections.push(`- ${humanizeAction(data.action)} (${data.resource}) — ${data.status}`)
       }
     }
 
@@ -174,19 +177,30 @@ async function getUserSummary(userId: string): Promise<string | null> {
 
     if (projectCount === 0 && recentLogs.length === 0) return null
 
-    const lines: string[] = ['## User Context (summary)']
-    lines.push(`- Total projects: ${projectCount} (${runningProjects} running)`)
+    const lines: string[] = []
+    lines.push(`- Websites: ${projectCount} (${runningProjects} running)`)
     lines.push(`- Failed deployments: ${failedDeployments}`)
     if (recentLogs.length > 0) {
       lines.push('- Recent activity:')
       for (const log of recentLogs) {
-        lines.push(`  - ${log.action} on ${log.resource} (${log.status}) — ${log.createdAt.toISOString()}`)
+        const outcome = log.status === 'success' ? '' : ` (${log.status})`
+        lines.push(`  - ${humanizeAction(log.action)}${outcome}, ${log.createdAt.toUTCString()}`)
       }
     }
     return lines.join('\n')
   } catch {
     return null
   }
+}
+
+// ── GET /api/assistant/chat ─────────────────────────────────────────────
+/** Whether real AI answers are available, so the UI can describe itself honestly. */
+export async function GET(request: Request) {
+  const token = extractTokenFromHeader(request.headers.get('Authorization'))
+  if (!token) return NextResponse.json({ error: 'Authorization token required' }, { status: 401 })
+  const decoded = await verifyTokenFresh(token)
+  if (!decoded) return NextResponse.json({ error: 'Invalid or expired token' }, { status: 401 })
+  return NextResponse.json({ aiAvailable: aiConfigured(), maxMessageLength: MAX_ASSISTANT_MESSAGE_CHARS })
 }
 
 // ── POST /api/assistant/chat ────────────────────────────────────────────
@@ -229,28 +243,33 @@ export async function POST(request: Request) {
         { status: 400 }
       )
     }
-
-    // Create or reuse session
-    const sessionId = providedSessionId || `${decoded.userId}-${Date.now()}`
-
-    let history = conversations.get(sessionId)
-    if (!history) {
-      evictIfNeeded()
-      history = [{ role: 'assistant', content: SYSTEM_PROMPT }]
-      conversations.set(sessionId, history)
+    if (message.length > MAX_ASSISTANT_MESSAGE_CHARS) {
+      return NextResponse.json(
+        { error: `Messages can be up to ${MAX_ASSISTANT_MESSAGE_CHARS} characters.` },
+        { status: 400 }
+      )
+    }
+    if (providedSessionId !== undefined && typeof providedSessionId !== 'string') {
+      return NextResponse.json({ error: 'Invalid session' }, { status: 400 })
     }
 
-    // Add user message
-    history.push({ role: 'user', content: message.trim() })
-
-    // Trim old messages if exceeding limit (keep system prompt at index 0)
-    if (history.length > MAX_MESSAGES_PER_SESSION + 1) {
-      history = [
-        history[0],
-        ...history.slice(-(MAX_MESSAGES_PER_SESSION)),
-      ]
-      conversations.set(sessionId, history)
+    const limited = rateLimit({ key: `assistant:${decoded.userId}`, ...CHAT_RATE })
+    if (!limited.success) {
+      const retryAfter = Math.max(1, Math.ceil((limited.resetAt - Date.now()) / 1000))
+      return NextResponse.json(
+        { error: 'You are sending messages too quickly. Wait a moment and try again.' },
+        { status: 429, headers: { 'Retry-After': String(retryAfter) } }
+      )
     }
+
+    // Open the caller's own session (or start one). Someone else's id is a 404.
+    const opened = openSession(decoded.userId, providedSessionId || undefined, SYSTEM_PROMPT)
+    if (!opened.ok) {
+      return NextResponse.json({ error: 'Conversation not found' }, { status: 404 })
+    }
+    const sessionId = opened.sessionId
+    appendMessage(decoded.userId, sessionId, { role: 'user', content: message.trim() })
+    const history = getHistory(decoded.userId, sessionId) ?? opened.history
 
     // ── RAG: Retrieve relevant user data via semantic search ─────────────
     // For queries about "my projects", "deployments", "what failed", etc.,
@@ -271,7 +290,7 @@ export async function POST(request: Request) {
     // Call LLM — or, with no AI provider configured (or it failing), answer
     // honestly from the account data instead of returning an error.
     let aiResponse: string
-    let aiAvailable = isClaudeConfigured() || isAiConfigured()
+    let aiAvailable = aiConfigured()
     if (isClaudeConfigured()) {
       try {
         // history[0] holds the system prompt (as an assistant turn for the
@@ -282,13 +301,13 @@ export async function POST(request: Request) {
         }))
         aiResponse =
           (await claudeReply(SYSTEM_PROMPT, turns)) ||
-          offlineReply(userContext ?? (await getUserSummary(decoded.userId)))
+          offlineReply(await getUserSummary(decoded.userId))
       } catch (err) {
         // Log the status only: never the request, which holds account data.
         const status = err instanceof Anthropic.APIError ? err.status : undefined
         console.error('[assistant] Claude request failed:', status ?? (err instanceof Error ? err.name : 'error'))
         aiAvailable = false
-        aiResponse = offlineReply(userContext ?? (await getUserSummary(decoded.userId)))
+        aiResponse = offlineReply(await getUserSummary(decoded.userId))
       }
     } else if (aiAvailable) {
       try {
@@ -301,23 +320,13 @@ export async function POST(request: Request) {
       } catch (err) {
         console.error('[assistant] AI provider failed:', err instanceof Error ? err.message : err)
         aiAvailable = false
-        aiResponse = offlineReply(userContext ?? (await getUserSummary(decoded.userId)))
+        aiResponse = offlineReply(await getUserSummary(decoded.userId))
       }
     } else {
-      aiResponse = offlineReply(userContext ?? (await getUserSummary(decoded.userId)))
+      aiResponse = offlineReply(await getUserSummary(decoded.userId))
     }
 
-    // Add AI response to history
-    history.push({ role: 'assistant', content: aiResponse })
-
-    // Trim again if needed
-    if (history.length > MAX_MESSAGES_PER_SESSION + 1) {
-      history = [
-        history[0],
-        ...history.slice(-(MAX_MESSAGES_PER_SESSION)),
-      ]
-      conversations.set(sessionId, history)
-    }
+    appendMessage(decoded.userId, sessionId, { role: 'assistant', content: aiResponse })
 
     return NextResponse.json({
       response: aiResponse,
@@ -357,8 +366,9 @@ export async function DELETE(request: Request) {
     const { searchParams } = new URL(request.url)
     const sessionId = searchParams.get('sessionId')
 
-    if (sessionId) {
-      conversations.delete(sessionId)
+    if (!sessionId || !deleteSession(decoded.userId, sessionId)) {
+      // Unknown, expired, or someone else's: nothing of the caller's to delete.
+      return NextResponse.json({ error: 'Conversation not found' }, { status: 404 })
     }
 
     return NextResponse.json({ success: true })

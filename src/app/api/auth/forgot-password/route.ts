@@ -4,6 +4,7 @@ import { db } from '@/lib/db'
 import { sendPasswordResetEmail } from '@/lib/email'
 import { withRateLimit } from '@/lib/rate-limit'
 import { issuePasswordResetToken } from '@/lib/password-reset'
+import { findUserIdByEmail } from '@/lib/account-security'
 
 // Anti-abuse: 5 reset requests per IP per minute (stops enumeration + email spam).
 export const POST = withRateLimit(forgotPasswordHandler, { limit: 5, windowMs: 60_000 })
@@ -22,13 +23,15 @@ async function forgotPasswordHandler(request: Request) {
       return NextResponse.json({ error: 'A JSON body is required' }, { status: 400 })
     }
     const email = typeof body.email === 'string' ? body.email.trim() : ''
-    if (!email) {
+    if (!email || email.length > 254) {
       return NextResponse.json({ error: 'Email is required' }, { status: 400 })
     }
 
     const genericMessage = 'If an account with that email exists, a reset link has been sent.'
 
-    const user = await db.user.findUnique({ where: { email }, select: { id: true, email: true } })
+    // Case-insensitive (Foo@x.com and foo@x.com are the same account).
+    const userId = await findUserIdByEmail(email)
+    const user = userId ? await db.user.findUnique({ where: { id: userId }, select: { id: true, email: true } }) : null
     if (!user) {
       return NextResponse.json({ message: genericMessage })
     }

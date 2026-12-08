@@ -149,9 +149,11 @@ export function domainStatusLabel(status: string): string {
     case 'active': return 'Active'
     case 'completed': return 'Active'
     case 'connected': return 'Connected'
+    case 'finishing_setup': return 'Verified, finishing setup'
+    case 'verified': return 'Verified'
     case 'pending_dns': return 'Awaiting DNS'
     case 'not_connected': return 'Not connected'
-    case 'pending_verification': return 'Pending verification'
+    case 'pending_verification': return 'Awaiting verification'
     case 'pending_payment': return 'Awaiting payment'
     case 'pending': return 'Pending'
     case 'processing': return 'Registering'
@@ -170,7 +172,7 @@ export function domainStatusLabel(status: string): string {
 
 export function domainStatusColor(status: string): string {
   switch (status) {
-    case 'active': case 'completed': case 'connected':
+    case 'active': case 'completed': case 'connected': case 'verified': case 'finishing_setup':
       return 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border-indigo-500/30'
     case 'pending': case 'pending_payment': case 'pending_verification': case 'pending_dns':
     case 'processing': case 'retry_pending': case 'transfer_pending': case 'transferring':
@@ -196,6 +198,12 @@ export function domainStatusHint(status: string): string | null {
       return 'Our team is confirming this order with the registry. No action is needed from you.'
     case 'failed':
       return 'This order could not be completed. Contact support and we will sort it out.'
+    case 'pending_verification':
+      return 'Prove you own this domain: add the TXT record below, or point its nameservers here, then press Check now.'
+    case 'pending_dns':
+      return 'A website uses this domain, but its DNS does not point here yet.'
+    case 'finishing_setup':
+      return 'DNS points here. We are finishing the DNS zone and SSL certificate.'
     default:
       return null
   }

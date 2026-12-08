@@ -523,7 +523,9 @@ describe('generateImportCompose', () => {
     //
     // 'site' is the extracted tree; every other bind source must be a file
     // some generator produces.
-    const generated = new Set(['site', 'php.ini', 'nginx.conf'])
+    // apache-tuning.conf is written by the configure stage next to php.ini
+    // (Apache worker sizing, see lib/vps/php-sizing).
+    const generated = new Set(['site', 'php.ini', 'nginx.conf', 'apache-tuning.conf'])
     for (const stack of ['wordpress', 'php', 'static']) {
       const compose = generateImportCompose({ ...base, stack })
       for (const src of bindSources(compose)) {

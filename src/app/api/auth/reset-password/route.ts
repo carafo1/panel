@@ -4,6 +4,7 @@ import { db } from '@/lib/db'
 import { hashPassword, revokeAllSessions } from '@/lib/auth'
 import { consumePasswordResetToken } from '@/lib/password-reset'
 import { logAudit } from '@/lib/audit'
+import { passwordProblem } from '@/lib/password-policy'
 
 /**
  * POST /api/auth/reset-password   { token, newPassword }
@@ -26,8 +27,9 @@ async function postHandler(request: Request) {
     }
     // Validate BEFORE using up the token, so a too-short password doesn't
     // burn a working link.
-    if (newPassword.length < 8) {
-      return NextResponse.json({ error: 'New password must be at least 8 characters' }, { status: 400 })
+    const problem = passwordProblem(newPassword)
+    if (problem) {
+      return NextResponse.json({ error: problem }, { status: 400 })
     }
 
     const userId = await consumePasswordResetToken(token)

@@ -4,6 +4,8 @@ import { authenticateRequest } from '@/lib/auth'
 import { logAudit } from '@/lib/audit'
 import { requireProjectAccess } from '@/lib/project-access'
 import { encrypt } from '@/lib/encryption'
+import { isAdmin } from '@/lib/security'
+import { ownerMailboxPlan, ownerMailboxUsage, mailServerFailure } from '@/lib/vps/website-mailbox'
 import {
   addDomain as mailcowAddDomain,
   createMailbox as mailcowCreateMailbox,
@@ -11,6 +13,13 @@ import {
 } from '@/lib/mailcow'
 import { mailDomainNames, decideMailboxDomain, isCustomDomainBacked } from '@/lib/mailcow-tenant'
 import { publishEmailDnsInBackground } from '@/lib/email-dns-publish'
+import {
+  decideWebsiteMailbox,
+  isDomainAlreadyThere,
+  mailboxState,
+  parseQuotaBytes,
+  quotaBytesToMB,
+} from '@/lib/vps/website-mailbox-policy'
 
 /**
  * Project Email Mailboxes Endpoint (collection)
@@ -19,7 +28,7 @@ import { publishEmailDnsInBackground } from '@/lib/email-dns-publish'
  *   GET  /api/hosting/[id]/email            — list all EmailMailbox rows for the
  *                                              project's domains (passwords masked).
  *   POST /api/hosting/[id]/email            — create a new mailbox.
- *            body: { localPart, domainName, password, quota? }
+ *            body: { localPart, domainName, password, quota? }  (quota in bytes)
  *
  * Mailboxes are stored against the `Domain` model (a project's mail domains
  * are `project.customDomain` plus its VERIFIED `WebsiteDomain` rows). The
@@ -28,15 +37,16 @@ import { publishEmailDnsInBackground } from '@/lib/email-dns-publish'
  * WebsiteDomain (status='active', emailHosted=true, projectId=project.id).
  * See decideMailboxDomain in lib/mailcow-tenant.
  *
- * The plaintext password is only sent to Mailcow itself; at-rest storage is
- * always AES-256-GCM encrypted via `encrypt()`.
+ * A mailbox row is only saved once the mail server has created the mailbox:
+ * when the mail server is unavailable (503) or refuses (502/400) nothing is
+ * saved and the customer is told. The plan's email-account count and email
+ * storage are enforced before anything is created. The password is only sent
+ * to the mail server; at rest it is AES-256-GCM encrypted, and it is never
+ * returned (the customer typed it).
  */
 
-const DEFAULT_QUOTA_BYTES = 1024 * 1024 * 1024 // 1 GB
-
 function maskPassword(_encrypted: string): string {
-  // We can't decrypt here just to mask — return a generic mask. The reveal
-  // flow (PATCH with a new password) is the only time plaintext is shown.
+  // We can't decrypt here just to mask — return a generic mask.
   return '••••••••'
 }
 
@@ -134,8 +144,11 @@ export async function GET(
         domainId: m.domainId,
         domainName: domainNameById.get(m.domainId) || null,
         password: maskPassword(m.password),
-        quota: m.quota,
+        // Bytes as a plain number: BigInt is not JSON (and 50 GB fits).
+        quota: Number(m.quota),
         active: m.active,
+        // 'pending' = saved while the mail server failed; it does not work yet.
+        status: mailboxState(m),
         isDefault: m.isDefault,
         mailcowId: m.mailcowId || null,
         dkimEnabled: m.dkimEnabled,
@@ -164,17 +177,14 @@ export async function POST(
     if (!access.ok) return access.response
 
     const body = await request.json().catch(() => null)
-    if (!body) {
+    if (!body || typeof body !== 'object') {
       return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
     }
 
     const localPart = String(body.localPart || '').toLowerCase().trim()
     const domainName = normaliseDomain(String(body.domainName || ''))
-    const password = String(body.password || '')
-    const quotaBytes =
-      typeof body.quota === 'number' && body.quota > 0
-        ? Math.min(Math.floor(body.quota), 50 * 1024 * 1024 * 1024) // cap 50 GB
-        : DEFAULT_QUOTA_BYTES
+    const password = typeof body.password === 'string' ? body.password : ''
+    const requestedQuota = parseQuotaBytes(body.quota)
 
     if (!isValidLocalPart(localPart)) {
       return NextResponse.json(
@@ -183,16 +193,16 @@ export async function POST(
       )
     }
     if (!isValidDomain(domainName)) {
+      return NextResponse.json({ error: 'Invalid domain name.' }, { status: 400 })
+    }
+    if (password.length < 8 || password.length > 256) {
       return NextResponse.json(
-        { error: 'Invalid domain name.' },
+        { error: 'Password must be between 8 and 256 characters long.' },
         { status: 400 }
       )
     }
-    if (password.length < 8) {
-      return NextResponse.json(
-        { error: 'Password must be at least 8 characters long.' },
-        { status: 400 }
-      )
+    if (requestedQuota === null) {
+      return NextResponse.json({ error: 'Mailbox size must be at least 1 MB.' }, { status: 400 })
     }
 
     // The mailbox address must be unique across the whole table.
@@ -204,6 +214,20 @@ export async function POST(
         { status: 409 }
       )
     }
+
+    // Plan: number of email accounts and email storage (admins are not limited).
+    const plan = isAdmin(decoded.role) ? null : await ownerMailboxPlan(access.ownerId)
+    const usage = await ownerMailboxUsage(access.ownerId)
+    const verdict = decideWebsiteMailbox({
+      plan,
+      existingCount: usage.count,
+      allocatedBytes: usage.allocatedBytes,
+      quotaBytes: requestedQuota,
+    })
+    if (!verdict.ok) {
+      return NextResponse.json({ error: verdict.error, code: verdict.code }, { status: verdict.status })
+    }
+    const quotaBytes = verdict.quotaBytes
 
     // SECURITY: decide ownership BEFORE any write. The domain must be one of
     // this project's verified domains (customDomain or a verified
@@ -243,6 +267,44 @@ export async function POST(
       return NextResponse.json({ error: decision.error }, { status: decision.status })
     }
 
+    // Mail server first, database second: a mailbox row only exists for a
+    // mailbox that really works. (Failures used to be logged and the row
+    // saved anyway, so the customer was told the mailbox had been created.)
+    const added = await mailcowAddDomain({
+      domain: domainName,
+      quota: 10240,
+      mailboxes: 50,
+      aliases: 100,
+    }).catch((err) => ({ success: false, error: err instanceof Error ? err.message : String(err) }))
+    if (!added.success && !isDomainAlreadyThere(added.error)) {
+      console.error(`[email] mail server refused domain ${domainName}:`, added.error)
+      return mailServerFailure(added.error)
+    }
+
+    const created = await mailcowCreateMailbox({
+      localPart,
+      domain: domainName,
+      password,
+      name: localPart,
+      quota: quotaBytesToMB(quotaBytes),
+    }).catch((err) => ({ success: false, mailboxId: undefined, error: err instanceof Error ? err.message : String(err) }))
+    if (!created.success || !created.mailboxId) {
+      console.error(`[email] mail server refused mailbox ${address}:`, created.error)
+      return mailServerFailure(created.error || 'The mail server did not confirm the mailbox.')
+    }
+    const mailcowId = created.mailboxId
+
+    // DKIM (best-effort: the mailbox works without it; the DNS card shows it).
+    let dkimEnabled = false
+    try {
+      const dkim = await mailcowGenerateDkim(domainName, 'mail')
+      dkimEnabled = dkim.success
+    } catch (err) {
+      console.warn('[email] mailcow generateDkim failed (continuing):', err)
+    }
+    // Zone on our nameservers: publish DKIM/DMARC/autodiscover (not awaited).
+    publishEmailDnsInBackground(domainName)
+
     let domainRow: { id: string }
     if (decision.action === 'reuse') {
       domainRow = await db.domain.update({
@@ -274,72 +336,18 @@ export async function POST(
       }
     }
 
-    // Provision the domain in Mailcow (idempotent — re-adding an existing
-    // domain is fine in demo mode and the real API returns a warning we
-    // ignore). Best-effort: a failure here does NOT block mailbox creation
-    // because the DB row is the source of truth.
-    try {
-      await mailcowAddDomain({
-        domain: domainName,
-        quota: 10240,
-        mailboxes: 50,
-        aliases: 100,
-      })
-    } catch (err) {
-      console.warn('[email] mailcow addDomain failed (continuing):', err)
-    }
-
-    // Generate DKIM if Mailcow is available (best-effort).
-    let dkimEnabled = true
-    try {
-      const dkim = await mailcowGenerateDkim(domainName, 'mail')
-      dkimEnabled = dkim.success
-    } catch (err) {
-      console.warn('[email] mailcow generateDkim failed (continuing):', err)
-    }
-    // Zone on our nameservers: publish DKIM/DMARC/autodiscover (not awaited).
-    publishEmailDnsInBackground(domainName)
-
-    // Encrypt the password for at-rest storage.
-    const encryptedPassword = encrypt(password)
-
-    // Call Mailcow to actually create the mailbox (best-effort). On success,
-    // capture the returned mailcowId (which is the full address for real
-    // Mailcow). On failure, we still create the DB row so the user has a
-    // record and can retry the password reset later.
-    let mailcowId: string | null = null
-    try {
-      const result = await mailcowCreateMailbox({
-        localPart,
-        domain: domainName,
-        password,
-        name: localPart,
-        quota: Math.floor(quotaBytes / (1024 * 1024)) || 1024,
-      })
-      if (result.success && result.mailboxId) {
-        mailcowId = result.mailboxId
-      } else if (!result.success) {
-        console.warn('[email] mailcow createMailbox reported failure:', result.error)
-      }
-    } catch (err) {
-      console.warn('[email] mailcow createMailbox threw (continuing):', err)
-    }
-
-    // If this is the user's first mailbox, mark it as default (admin).
-    const existingCount = await db.emailMailbox.count({
-      where: { domainId: domainRow.id },
-    })
-    const isDefault = existingCount === 0
+    // If this is the domain's first mailbox, mark it as default (admin).
+    const existingCount = await db.emailMailbox.count({ where: { domainId: domainRow.id } })
 
     const mailbox = await db.emailMailbox.create({
       data: {
         domainId: domainRow.id,
         address,
         localPart,
-        password: encryptedPassword,
-        quota: quotaBytes,
+        password: encrypt(password),
+        quota: BigInt(quotaBytes),
         active: true,
-        isDefault,
+        isDefault: existingCount === 0,
         mailcowId,
         dkimEnabled,
       },
@@ -363,11 +371,9 @@ export async function POST(
           domainId: mailbox.domainId,
           domainName,
           password: maskPassword(mailbox.password),
-          // Plaintext returned ONCE so the UI can show the "save these
-          // credentials" dialog. Never re-exposed after this response.
-          plaintextPassword: password,
-          quota: mailbox.quota,
+          quota: Number(mailbox.quota),
           active: mailbox.active,
+          status: mailboxState(mailbox),
           isDefault: mailbox.isDefault,
           mailcowId: mailbox.mailcowId || null,
           dkimEnabled: mailbox.dkimEnabled,

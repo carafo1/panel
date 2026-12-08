@@ -4,6 +4,12 @@ import { runUptimeChecks } from '@/lib/monitor'
 import { recoverUnhealthyAllServers } from '@/lib/vps/docker-maintenance'
 import { requireSecret, isAdmin, safeCompare } from '@/lib/security'
 import { recordHeartbeat } from '@/lib/health'
+import { db } from '@/lib/db'
+import { rateLimit } from '@/lib/rate-limit'
+import { accessibleProjectsWhere } from '@/lib/project-access'
+
+/** A customer may check their own monitors this often. */
+const CUSTOMER_RUN_LIMIT = { limit: 5, windowMs: 10 * 60 * 1000 }
 
 // SECURITY: CRON_API_KEY is required. If unset, the cron-key auth path is
 // disabled entirely — only admin JWTs can trigger a sweep. This prevents
@@ -14,11 +20,13 @@ const CRON_API_KEY = process.env.CRON_API_KEY && !/^deployhub-cron-key$|^replace
 
 /**
  * POST /api/monitors/run
- * Trigger a manual uptime check sweep across all enabled monitors.
+ * Trigger uptime checks.
  *
- * Auth: either
- *   - a logged-in admin user (Bearer JWT with role="admin" or "super_admin"), or
- *   - a cron job passing `x-cron-key: <CRON_API_KEY>` (no session needed).
+ * Auth and scope:
+ *   - a cron job passing `x-cron-key: <CRON_API_KEY>`, or an admin JWT:
+ *     the full sweep across every enabled monitor (plus container recovery);
+ *   - any other signed-in customer: checks only the monitors of websites they
+ *     can access, right now, rate limited (5 runs per 10 minutes).
  *
  * Response: { checked, up, down, ranAt }
  */
@@ -60,10 +68,21 @@ export async function POST(request: Request) {
       }
       // SECURITY: include 'super_admin' (was 'admin' only — excluded super_admin)
       if (!isAdmin(decoded.role)) {
-        return NextResponse.json(
-          { error: 'Admin privileges required to run a manual sweep' },
-          { status: 403 }
-        )
+        const limited = rateLimit({ key: `monitors-run:${decoded.userId}`, ...CUSTOMER_RUN_LIMIT })
+        if (!limited.success) {
+          const retryAfter = Math.max(1, Math.ceil((limited.resetAt - Date.now()) / 1000))
+          return NextResponse.json(
+            { error: `You can run checks again in ${Math.ceil(retryAfter / 60)} minute(s).` },
+            { status: 429, headers: { 'Retry-After': String(retryAfter) } }
+          )
+        }
+        const own = await db.uptimeMonitor.findMany({
+          where: { enabled: true, project: accessibleProjectsWhere(decoded.userId) },
+          select: { id: true },
+          take: 100,
+        })
+        const result = await runUptimeChecks({ monitorIds: own.map((m) => m.id), force: true })
+        return NextResponse.json({ ...result, scope: 'own', ranAt: new Date().toISOString() })
       }
     }
 
