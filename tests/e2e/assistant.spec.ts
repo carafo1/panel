@@ -24,11 +24,11 @@ test('the assistant answers without error when no AI provider is configured', as
   expect(data.aiAvailable).toBe(false)
 
   await expect(page.getByText('What websites do I have?')).toBeVisible()
-  await expect(page.getByText(/AI answers are not switched on for this panel yet/)).toBeVisible()
+  await expect(page.getByText(/AI answers are not switched on/).first()).toBeVisible()
   // The offline answer still uses the customer's own account data.
   // (src/app/api/assistant/chat/route.ts offlineReply → getUserSummary)
-  expect(data.response).toContain('Here is what I can see on your account')
-  expect(data.response).toMatch(/Total projects: 1 \(1 running\)/)
+  expect(data.response).toContain('Here is a summary of your account')
+  expect(data.response).toMatch(/Websites: 1 \(1 running\)/)
   await expect(input).toBeEnabled()
 
   expect(health.errorToasts()).toEqual([])

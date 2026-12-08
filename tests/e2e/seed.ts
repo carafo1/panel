@@ -111,6 +111,22 @@ export async function seed(): Promise<void> {
       },
     })
 
+    // One hosting server with room, so the new-website wizard's capacity
+    // check passes. VPS_DEMO_MODE=1 simulates it: no SSH, no Docker.
+    await db.server.create({
+      data: {
+        id: 'e2e-server',
+        name: 'E2E Server',
+        ip: '203.0.113.10',
+        cpuCores: 4,
+        ramGB: 16,
+        storageGB: 200,
+        bandwidthGB: 1000,
+        status: 'active',
+        dockerInstalled: true,
+      },
+    })
+
     await db.project.create({
       data: {
         id: SITE.id,

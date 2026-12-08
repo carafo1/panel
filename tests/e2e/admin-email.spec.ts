@@ -9,7 +9,7 @@
 import type { Page, Route } from '@playwright/test'
 import { test, expect, signIn, sidebar, SIGNED_OUT_ALLOW } from './support'
 import { ADMIN } from './fixtures'
-import { generateToken } from '../../src/lib/totp'
+import { generateTokenAt } from '../../src/lib/totp'
 
 test.use({ storageState: { cookies: [], origins: [] } })
 
@@ -147,13 +147,28 @@ async function mockMailServer(page: Page) {
   return actions
 }
 
+/**
+ * A code from a 30-second step the server has not accepted yet. TOTP codes
+ * are single-use (replay protection), and the server accepts one step of
+ * drift either way, so each sign-in takes the next unused step and waits only
+ * when that would be more than one step ahead.
+ */
+let lastTotpStep = 0
+async function freshTotp(): Promise<string> {
+  const step = () => Math.floor(Date.now() / 30_000)
+  const target = Math.max(step(), lastTotpStep + 1)
+  while (target > step() + 1) await new Promise((r) => setTimeout(r, 1000))
+  lastTotpStep = target
+  return generateTokenAt(ADMIN.totpSecret, target * 30)
+}
+
 async function openEmailCenter(page: Page) {
   await signIn(page, ADMIN.email, ADMIN.password)
   // Admins complete a 2FA step; without it the account is served as a user.
   const code = page.getByLabel('Authentication code')
   await expect(code).toBeVisible()
   await code.click()
-  await page.keyboard.type(generateToken(ADMIN.totpSecret))
+  await page.keyboard.type(await freshTotp())
   await page.getByRole('button', { name: 'Verify & Sign In' }).click()
   await sidebar(page).getByRole('navigation').getByRole('button', { name: 'Admin', exact: true }).click()
   await page.getByRole('tab', { name: 'Email', exact: true }).click()
