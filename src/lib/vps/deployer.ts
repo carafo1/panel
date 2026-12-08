@@ -76,6 +76,7 @@ import {
   BIND_SOURCE_GUARD,
   COMPOSE_ENV,
   composeProjectFlag,
+  staleServiceContainerCleanup,
   composeProjectName,
   DANGEROUS_COMPOSE_ENV_RE,
   exactContainerNameFilter,
@@ -1595,6 +1596,15 @@ async function deployMethodProject(
       }
       // From here on the previous container may be stopped or replaced.
       deployState.containerReplaced = true
+      // A container that holds one of our container names but belongs to a
+      // different compose service (imported sites ran as service "web", the
+      // deployer generates "wordpress") makes `compose up` fail with a name
+      // conflict. Remove only those, just before compose recreates them.
+      await exec(
+        client,
+        `cd ${shellQuote(deployPath)} && ${COMPOSE_ENV}${staleServiceContainerCleanup(composeProjectFlag(deployPath))}`,
+        { timeoutMs: 60000 }
+      ).catch(() => undefined)
       // WordPress: /var/www/html is an anonymous volume holding only core files
       // (the image restores them; wp-content and wp-config are bind mounts and
       // the database is a separate container). Renewing it clears a stale
