@@ -3,6 +3,8 @@ import { verifyTokenFresh, extractTokenFromHeader, issueSession } from '@/lib/au
 import { attachSession, attachSupportReturn, requestSource } from '@/lib/session'
 import { logAudit } from '@/lib/audit'
 import { db } from '@/lib/db'
+import { createNotification } from '@/lib/notifications'
+import { sendSecurityNoticeEmail } from '@/lib/security-notices'
 
 /**
  * Support impersonation — "log in as" a customer to reproduce their view.
@@ -14,6 +16,8 @@ import { db } from '@/lib/db'
  *   - The issued token expires in 1 hour and carries an `impersonatedBy`
  *     claim, so anything done during the session is attributable.
  *   - Every attempt is written to the audit log, successful or not.
+ *   - A written reason is required; it is stored on the session, audited, and
+ *     sent to the customer (in-app and by email) when the session starts.
  */
 export async function POST(request: Request) {
   try {
@@ -47,9 +51,13 @@ export async function POST(request: Request) {
       )
     }
 
-    const body = (await request.json().catch(() => ({}))) as { userId?: string; switchSession?: boolean }
-    if (!body.userId) {
+    const body = (await request.json().catch(() => ({}))) as { userId?: string; switchSession?: boolean; reason?: unknown }
+    if (!body.userId || typeof body.userId !== 'string') {
       return NextResponse.json({ error: 'userId is required' }, { status: 400 })
+    }
+    const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 500) : ''
+    if (reason.length < 3) {
+      return NextResponse.json({ error: 'A reason is required to open support access.' }, { status: 400 })
     }
 
     const target = await db.user.findUnique({
@@ -86,7 +94,7 @@ export async function POST(request: Request) {
     const impersonationToken = await issueSession(
       { userId: target.id, email: target.email, role: target.role },
       request,
-      { impersonatedBy: decoded.userId, ttlSeconds: 3600 }
+      { impersonatedBy: decoded.userId, impersonationReason: reason, ttlSeconds: 3600 }
     )
 
     await logAudit({
@@ -99,8 +107,22 @@ export async function POST(request: Request) {
         targetEmail: target.email,
         adminEmail: decoded.email,
         expiresIn: '1h',
+        reason,
       },
     }).catch(() => {})
+
+    // The customer is told, in-app and by email, that support opened their
+    // account and why. Never blocks the session.
+    const notice = `A member of our support team (${decoded.email}) opened your account for up to 1 hour. Reason: ${reason}. Everything done is logged, and you can end it from Settings → Security → Sessions.`
+    await createNotification({
+      userId: target.id,
+      title: 'Support accessed your account',
+      message: notice,
+      type: 'warning',
+      link: '/?tab=settings',
+      category: 'security',
+    }).catch(() => {})
+    await sendSecurityNoticeEmail(target.email, target.name, 'Support accessed your account', notice)
 
     const payload = {
       success: true,

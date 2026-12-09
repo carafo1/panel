@@ -43,7 +43,25 @@ export async function GET(request: Request) {
       )
     }
 
+    // Server-side pagination and search: the list used to load every account
+    // (with relations) on each visit.
+    const { searchParams } = new URL(request.url)
+    const pageSize = Math.min(Math.max(Number(searchParams.get('pageSize')) || 50, 1), 200)
+    const page = Math.max(Number(searchParams.get('page')) || 1, 1)
+    const q = (searchParams.get('q') || '').trim().slice(0, 100)
+    const roleFilter = (searchParams.get('role') || '').trim()
+    const statusFilter = (searchParams.get('status') || '').trim()
+    const where = {
+      ...(q ? { OR: [{ email: { contains: q } }, { name: { contains: q } }] } : {}),
+      ...(roleFilter && roleFilter !== 'all' ? { role: roleFilter } : {}),
+      ...(statusFilter && statusFilter !== 'all' ? { status: statusFilter } : {}),
+    }
+    const total = await db.user.count({ where })
+
     const users = await db.user.findMany({
+      where,
+      skip: (page - 1) * pageSize,
+      take: pageSize,
       select: {
         id: true,
         name: true,
@@ -69,6 +87,10 @@ export async function GET(request: Request) {
     })
 
     return NextResponse.json({
+      total,
+      page,
+      pageSize,
+      pages: Math.max(1, Math.ceil(total / pageSize)),
       users: users.map((u) => ({
         id: u.id,
         name: u.name,
@@ -164,6 +186,15 @@ export async function PATCH(request: Request) {
     })
     if (!target) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 })
+    }
+    // Suspending, closing or flagging an OPERATOR account is a privilege
+    // decision: a plain admin could otherwise lock out the other admins (or
+    // a super admin) and be the only one left.
+    if (isOperatorRole(target.role) && decoded.role !== 'super_admin') {
+      return NextResponse.json(
+        { error: 'Only a super admin can change the status of an admin account.' },
+        { status: 403 }
+      )
     }
     // Locking yourself out is never the intent, and locking out the last
     // super admin would leave nobody able to undo it.
@@ -302,4 +333,8 @@ export async function PATCH(request: Request) {
       { status: 500 }
     )
   }
+}
+
+function isOperatorRole(role: string | null | undefined): boolean {
+  return role === 'admin' || role === 'super_admin'
 }

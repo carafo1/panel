@@ -170,6 +170,8 @@ export interface FreshAuth {
   role: string
   status: string
   impersonatedBy?: string
+  /** True when the caller authenticated with an API key, not a login session. */
+  viaApiKey?: boolean
 }
 
 /**
@@ -304,7 +306,7 @@ function clientIp(req?: Request): string | null {
 export async function issueSession(
   user: { userId: string; email: string; role: string },
   req?: Request,
-  opts: { impersonatedBy?: string; ttlSeconds?: number } = {}
+  opts: { impersonatedBy?: string; impersonationReason?: string; ttlSeconds?: number } = {}
 ): Promise<string> {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { db } = require('@/lib/db') as typeof import('@/lib/db')
@@ -316,6 +318,7 @@ export async function issueSession(
       ipAddress: clientIp(req),
       userAgent: req?.headers.get('user-agent')?.slice(0, 300) || null,
       impersonatedBy: opts.impersonatedBy || null,
+      impersonationReason: opts.impersonatedBy ? opts.impersonationReason?.slice(0, 500) || null : null,
     },
     select: { id: true },
   })
@@ -380,17 +383,49 @@ export async function revokeAllSessions(userId: string, reason: string): Promise
   for (const [sid, s] of sessionCache) if (s.userId === userId) sessionCache.delete(sid)
 }
 
+const OPERATOR_ROLES = ['admin', 'super_admin']
+
+export interface RequireRoleOptions {
+  /**
+   * Accept an API key instead of a login session. Defaults to FALSE whenever
+   * `roles` includes an operator role (admin / super_admin), TRUE otherwise.
+   *
+   * SECURITY: an API key is a long-lived bearer secret that lives in scripts,
+   * CI and shell history. It used to unlock every admin route for an admin's
+   * key, bypassing the admin two-factor rule entirely (the 2FA check only ever
+   * happened at login). Admin routes now need a real session: a JWT issued by
+   * a login that passed 2FA, which is also revocable per device.
+   */
+  allowApiKey?: boolean
+}
+
 /**
  * Authorization helper for API routes: resolves the caller and checks they
- * currently hold one of `roles`. Accepts a JWT or an API key.
+ * currently hold one of `roles`. Accepts a session JWT, and an API key only
+ * when `allowApiKey` (see RequireRoleOptions for the default).
  */
 export async function requireRole(
   request: Request,
-  roles: string[]
+  roles: string[],
+  opts: RequireRoleOptions = {}
 ): Promise<FreshAuth | null> {
   const auth = await authenticateRequestFresh(request)
   if (!auth) return null
+  const allowApiKey = opts.allowApiKey ?? !roles.some((r) => OPERATOR_ROLES.includes(r))
+  if (auth.viaApiKey && !allowApiKey) return null
   return roles.includes(auth.role) ? auth : null
+}
+
+/**
+ * Delete every API key of a user. Called when their role or password
+ * changes: a key minted under the old role or by whoever knew the old
+ * password must not outlive the change. Returns how many were removed.
+ */
+export async function revokeApiKeys(userId: string): Promise<number> {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { db } = require('@/lib/db') as typeof import('@/lib/db')
+  const { count } = await db.apiKey.deleteMany({ where: { userId } })
+  return count
 }
 
 /** Admin-or-super-admin shorthand — by far the most common check. */
@@ -443,8 +478,13 @@ export async function authenticateRequestFresh(
   return {
     userId: viaKey.userId,
     email: identity.email,
-    role: identity.role,
+    // An API key never carries operator powers: routes that check
+    // `role === 'admin'` for a bypass (customer routes acting on other
+    // people's resources) see a plain user, and requireRole refuses keys on
+    // admin routes outright. Admin work needs a 2FA-backed login session.
+    role: OPERATOR_ROLES.includes(identity.role) ? 'user' : identity.role,
     status: identity.status,
+    viaApiKey: true,
   }
 }
 

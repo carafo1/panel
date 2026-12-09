@@ -24,7 +24,7 @@
  * wrong at the worst possible moment.
  */
 import { NextResponse } from 'next/server'
-import { requireAdminRole, authenticateRequest } from '@/lib/auth'
+import { requireSuperAdminRole } from '@/lib/auth'
 import { logAudit } from '@/lib/audit'
 import { db } from '@/lib/db'
 import { promises as fs } from 'fs'
@@ -53,8 +53,11 @@ export async function GET(
   request: Request,
   ctx: { params: Promise<{ name: string }> }
 ) {
-  if (!(await requireAdminRole(request))) {
-    return NextResponse.json({ error: 'Admin access required' }, { status: 403 })
+  // A full archive holds .env (every secret) and every database: super admins
+  // only, by session login (never an API key).
+  const user = await requireSuperAdminRole(request)
+  if (!user) {
+    return NextResponse.json({ error: 'Super admin access required' }, { status: 403 })
   }
   const { name } = await ctx.params
   const full = resolveArchive(name)
@@ -69,9 +72,8 @@ export async function GET(
     return NextResponse.json({ error: 'Archive not found' }, { status: 404 })
   }
 
-  const user = await authenticateRequest(request)
   await logAudit({
-    userId: user?.userId || 'system',
+    userId: user.userId,
     action: 'admin.backup.downloaded',
     resource: 'server_backup',
     resourceId: path.basename(full),
@@ -96,8 +98,11 @@ export async function DELETE(
   request: Request,
   ctx: { params: Promise<{ name: string }> }
 ) {
-  if (!(await requireAdminRole(request))) {
-    return NextResponse.json({ error: 'Admin access required' }, { status: 403 })
+  // A full archive holds .env (every secret) and every database: super admins
+  // only, by session login (never an API key).
+  const user = await requireSuperAdminRole(request)
+  if (!user) {
+    return NextResponse.json({ error: 'Super admin access required' }, { status: 403 })
   }
   const { name } = await ctx.params
   const full = resolveArchive(name)
@@ -138,9 +143,8 @@ export async function DELETE(
     console.error('[admin/backups] could not remove the Drive copy:', err)
   })
 
-  const user = await authenticateRequest(request)
   await logAudit({
-    userId: user?.userId || 'system',
+    userId: user.userId,
     action: 'admin.backup.deleted',
     resource: 'server_backup',
     resourceId: path.basename(full),

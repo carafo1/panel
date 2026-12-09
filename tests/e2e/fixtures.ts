@@ -25,15 +25,31 @@ export const OTHER_TENANT = {
   projectName: 'Other Tenant Shop',
 } as const
 
-/** An operator account for the Admin specs (signs in per spec, not shared). */
+/**
+ * The operator account for the console specs (signs in per spec, not shared).
+ * A SUPER admin, so the console is tested with full rights; PLAIN_ADMIN
+ * checks what an ordinary admin is refused.
+ */
 export const ADMIN = {
   id: 'e2e-admin',
   name: 'Ada Admin',
   email: 'e2e-admin@example.test',
   password: 'E2e-Admin-Pass-8642!',
+  role: 'super_admin',
   /** Throwaway 160-bit TOTP secret (base32). Production builds give admins
    *  their admin role only after a 2FA sign-in, as on the live panel. */
   totpSecret: 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP',
+} as const
+
+/** An ordinary admin (not super admin), for the "refused" checks. */
+export const PLAIN_ADMIN = {
+  id: 'e2e-plain-admin',
+  name: 'Pat Plainadmin',
+  email: 'e2e-plain-admin@example.test',
+  password: 'E2e-Plain-Admin-Pass-1357!',
+  role: 'admin',
+  /** Throwaway TOTP secret (base32), different from ADMIN's. */
+  totpSecret: 'KRSXG5CTMVRXEZLUKRSXG5CTMVRXEZLU',
 } as const
 
 export const PLAN = { id: 'e2e-plan', name: 'E2E Starter', slug: 'e2e-starter' } as const

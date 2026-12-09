@@ -21,6 +21,8 @@ import { resumeEmailForSubscription } from '@/lib/email-lifecycle'
 import { createNotification } from '@/lib/notifications'
 import { notifyPaymentFailed } from '@/lib/billing-notifications'
 import { findInvoiceForPayment, markInvoicePaid } from '@/lib/invoices'
+import { activateIfSlotFree, type SlotHolder } from '@/lib/subscription-rules'
+import { adjustCredit } from '@/lib/credit'
 
 export interface ActivatePaymentOptions {
   paymentId: string
@@ -47,6 +49,12 @@ export interface ActivatePaymentResult {
   subscriptionId?: string | null
   automation?: unknown
   error?: string
+  /**
+   * Set when the money arrived but activating would have given the customer a
+   * second live subscription for the same product: the payment went to wallet
+   * credit and is flagged for review (provisionStatus manual_review).
+   */
+  heldForReview?: { conflictingSubscriptionId: string; credited: boolean }
 }
 
 /**
@@ -180,18 +188,27 @@ export async function activatePayment(
       const lengthMs = Math.max(end.getTime() - start.getTime(), 0)
       const periodExpired = end.getTime() <= now.getTime()
 
-      await db.subscription.updateMany({
-        where: { id: subscription.id, status: 'pending' },
-        data: {
-          status: 'active',
-          ...(periodExpired && lengthMs > 0
-            ? {
-                currentPeriodStart: now,
-                currentPeriodEnd: new Date(now.getTime() + lengthMs),
-              }
-            : {}),
-        },
+      // The one-subscription-per-product rule, checked and written atomically:
+      // a customer who paid for a second plan in a slot they already hold
+      // (two checkouts, a retried bank transfer) must not end up billed for
+      // both. The money is kept for them as wallet credit instead.
+      const outcome = await activateIfSlotFree({
+        subscriptionId: subscription.id,
+        fromStatuses: ['pending'],
+        data:
+          periodExpired && lengthMs > 0
+            ? { currentPeriodStart: now, currentPeriodEnd: new Date(now.getTime() + lengthMs) }
+            : {},
       })
+      if (!outcome.activated && outcome.conflict) {
+        const held = await holdDuplicatePayment(updatedPayment, subscription.id, outcome.conflict)
+        return {
+          success: true,
+          paymentId: updatedPayment.id,
+          subscriptionId,
+          heldForReview: held,
+        }
+      }
 
       // Bringing the subscription back does not restore the mail server on its
       // own: the domain was deactivated in Mailcow at suspension, so without
@@ -467,4 +484,61 @@ export async function confirmStripeCheckoutSession(
     outcome: result.alreadyCompleted ? 'already_completed' : 'activated',
     ...base,
   }
+}
+
+/**
+ * A confirmed payment whose subscription cannot be activated because the
+ * customer already holds that product slot: put the money on their wallet
+ * (in the payment's currency), stop provisioning, and flag the payment for an
+ * operator. The pending duplicate subscription is left as it is for review.
+ *
+ * Idempotent: the flag is a conditional update from provisionStatus 'none',
+ * so a retried confirmation cannot credit twice.
+ */
+async function holdDuplicatePayment(
+  payment: { id: string; userId: string; amount: number; currency: string },
+  subscriptionId: string,
+  conflict: SlotHolder
+): Promise<{ conflictingSubscriptionId: string; credited: boolean }> {
+  const message = `Duplicate subscription: the customer already has ${conflict.planName} (${conflict.status}, ${conflict.id}) for this product. Payment credited to wallet; review subscription ${subscriptionId}.`
+  const flagged = await db.payment.updateMany({
+    where: { id: payment.id, provisionStatus: 'none' },
+    data: { provisionStatus: 'manual_review', provisionError: message.slice(0, 500) },
+  })
+  if (flagged.count !== 1) return { conflictingSubscriptionId: conflict.id, credited: false }
+
+  let credited = false
+  if (payment.amount > 0) {
+    const res = await adjustCredit({
+      userId: payment.userId,
+      amount: payment.amount,
+      type: 'refund',
+      description: `Payment for a second ${conflict.planName} subscription you already hold, kept as credit (under review)`,
+      currency: payment.currency,
+      notify: false,
+    }).catch((err) => {
+      console.error('[payment-activation] duplicate-slot credit failed for', payment.id, err)
+      return null
+    })
+    credited = !!res?.success
+    if (!credited) {
+      await db.payment
+        .update({
+          where: { id: payment.id },
+          data: { provisionError: `${message} CREDIT NOT APPLIED${res?.error ? `: ${res.error}` : ''} — refund manually.`.slice(0, 500) },
+        })
+        .catch(() => {})
+    }
+  }
+
+  await createNotification({
+    userId: payment.userId,
+    title: 'Payment received — kept as credit',
+    message: `We received your payment of ${payment.currency.toUpperCase()} ${payment.amount.toFixed(2)}, but you already have an active ${conflict.planName} subscription for this product, so we did not start a second one. ${credited ? 'The amount is on your account credit' : 'Our team will refund it'}; our team will review it and contact you.`,
+    type: 'warning',
+    link: '/?tab=billing',
+    category: 'billing',
+  }).catch(() => {})
+
+  return { conflictingSubscriptionId: conflict.id, credited }
 }

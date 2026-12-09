@@ -133,12 +133,15 @@ const LIMIT_FIELDS: Array<{ key: keyof Plan; label: string }> = [
  * these are marketing labels, and the operator should be able to invent a tier
  * name without a code change.
  */
+// Claims a customer can hold you to (an uptime SLA, WAF / DDoS protection)
+// start EMPTY and the placeholders suggest no value: an empty field shows
+// nothing on the pricing page, which is better than a promise nobody checked.
 const TIER_FIELDS: Array<{ key: keyof Plan; label: string; placeholder: string }> = [
-  { key: 'uptimeSla', label: 'Uptime SLA', placeholder: '99.9%' },
-  { key: 'supportLevel', label: 'Support level', placeholder: 'Standard' },
-  { key: 'malwareScanner', label: 'Malware scanner', placeholder: 'Basic' },
-  { key: 'wafLevel', label: 'WAF protection', placeholder: 'Standard' },
-  { key: 'ddosLevel', label: 'DDoS protection', placeholder: 'Standard' },
+  { key: 'uptimeSla', label: 'Uptime SLA', placeholder: 'Empty unless contractually guaranteed' },
+  { key: 'supportLevel', label: 'Support level', placeholder: 'e.g. Standard' },
+  { key: 'malwareScanner', label: 'Malware scanner', placeholder: 'Empty unless actually provided' },
+  { key: 'wafLevel', label: 'WAF protection', placeholder: 'Empty unless actually provided' },
+  { key: 'ddosLevel', label: 'DDoS protection', placeholder: 'Empty unless actually provided' },
 ]
 
 /** Capability switches that drive both provisioning and the comparison table. */
@@ -197,6 +200,11 @@ function PlanDialog({
         gitDeployment: true,
         cdnIntegration: true,
         highlights: [],
+        // Unverified claims are never pre-filled.
+        uptimeSla: null,
+        malwareScanner: null,
+        wafLevel: null,
+        ddosLevel: null,
       })
       setApps([])
     }
@@ -216,11 +224,12 @@ function PlanDialog({
         allowedApps: apps.length ? apps : null,
       }
       if (plan) {
-        await apiFetch(`/admin/plans/${plan.id}`, {
+        const res = await apiFetch<{ warning?: string; renewalsAffected?: number }>(`/admin/plans/${plan.id}`, {
           method: 'PATCH',
           body: JSON.stringify(payload),
         })
-        toast.success('Plan updated')
+        if (res?.warning && (res.renewalsAffected ?? 0) > 0) toast.warning(res.warning, { duration: 10000 })
+        else toast.success('Plan updated')
       } else {
         await apiFetch('/admin/plans', {
           method: 'POST',

@@ -53,7 +53,7 @@ beforeAll(async () => {
 describe('support access', () => {
   it('switches the browser into the customer, shows the banner, and returns to the admin', async () => {
     const start = await impersonate.POST(
-      req('/api/admin/impersonate', { method: 'POST', auth: superToken, body: { userId: customer.id, switchSession: true } })
+      req('/api/admin/impersonate', { method: 'POST', auth: superToken, body: { userId: customer.id, switchSession: true, reason: 'Ticket 1: test' } })
     )
     expect(start.status).toBe(200)
     const startBody = await start.json()
@@ -82,7 +82,7 @@ describe('support access', () => {
 
   it('cannot restore someone else’s session through a planted return cookie', async () => {
     const start = await impersonate.POST(
-      req('/api/admin/impersonate', { method: 'POST', auth: superToken, body: { userId: customer.id, switchSession: true } })
+      req('/api/admin/impersonate', { method: 'POST', auth: superToken, body: { userId: customer.id, switchSession: true, reason: 'Ticket 1: test' } })
     )
     const supportToken = setCookies(start)[sessionCookieName()]
     const adminToken = await issueSession({ userId: admin.id, email: admin.email, role: 'admin' })
@@ -95,11 +95,11 @@ describe('support access', () => {
 
   it('only super admins can start it, never from another site, never on admins', async () => {
     const adminToken = await issueSession({ userId: admin.id, email: admin.email, role: 'admin' })
-    expect((await impersonate.POST(req('/api/admin/impersonate', { method: 'POST', auth: adminToken, body: { userId: customer.id, switchSession: true } }))).status).toBe(403)
+    expect((await impersonate.POST(req('/api/admin/impersonate', { method: 'POST', auth: adminToken, body: { userId: customer.id, switchSession: true, reason: 'Ticket 1: test' } }))).status).toBe(403)
     expect(
-      (await impersonate.POST(req('/api/admin/impersonate', { method: 'POST', auth: superToken, site: 'cross-site', body: { userId: customer.id, switchSession: true } }))).status
+      (await impersonate.POST(req('/api/admin/impersonate', { method: 'POST', auth: superToken, site: 'cross-site', body: { userId: customer.id, switchSession: true, reason: 'Ticket 1: test' } }))).status
     ).toBe(403)
-    expect((await impersonate.POST(req('/api/admin/impersonate', { method: 'POST', auth: superToken, body: { userId: admin.id, switchSession: true } }))).status).toBe(403)
+    expect((await impersonate.POST(req('/api/admin/impersonate', { method: 'POST', auth: superToken, body: { userId: admin.id, switchSession: true, reason: 'Ticket 1: test' } }))).status).toBe(403)
   })
 
   it('"Return to admin" is refused when no support session is active, or from another site', async () => {

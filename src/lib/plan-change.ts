@@ -545,6 +545,7 @@ export async function changePlan(
       amount: owed,
       type: 'adjustment',
       description: `Downgrade to ${preview.targetPlan.name}: unused paid time on ${preview.currentPlan.name}`,
+      currency: preview.currency,
       notify: true,
     }).catch((err) => {
       console.error('[plan-change] credit issue failed:', err)
@@ -618,6 +619,7 @@ export async function applyPaidPlanChange(invoiceId: string): Promise<{ applied:
       type: 'refund',
       description: `Plan change on invoice ${invoice.number} could not be applied (subscription ${sub.status === 'cancelled' ? 'cancelled' : 'changed'}); payment returned as credit`,
       invoiceId: invoice.id,
+      currency: invoice.currency,
       notify: true,
     }).catch((err) => console.error('[plan-change] could not credit unapplied change', invoice.number, err))
   }

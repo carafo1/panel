@@ -27,7 +27,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { useConfirmDialog } from '@/components/hosting/confirm-dialog'
+import { useConfirmDialog, useReasonDialog } from '@/components/hosting/confirm-dialog'
 import { cn } from '@/lib/utils'
 import { TemporaryPasswordDialog } from './temporary-password-dialog'
 import {
@@ -55,6 +55,7 @@ export function MailboxesTab() {
   const view = useMailView<{ items: Row[] }>(`${VIEW_URL}?view=mailboxes`)
   const { busy, run } = useMailAction()
   const [confirm, confirmDialog] = useConfirmDialog()
+  const [askReason, reasonDialog] = useReasonDialog()
   const [q, setQ] = useState('')
   const [status, setStatus] = useState<StatusFilter>('all')
   const [page, setPage] = useState(0)
@@ -107,17 +108,19 @@ export function MailboxesTab() {
   }
 
   const resetPassword = async (m: Row) => {
-    const ok = await confirm({
+    const reason = await askReason({
       title: `Reset the password for ${m.address}?`,
-      body: 'A temporary password replaces the current one and every signed-in mail app is disconnected. The user must choose a new password at the next sign-in.',
+      body: 'A temporary password replaces the current one and every signed-in mail app is disconnected. The mailbox owner is notified with your reason. Super admins only.',
       cta: 'Reset password',
       destructive: true,
+      placeholder: 'e.g. Owner locked out, verified by phone (ticket #1234)',
     })
-    if (!ok) return
+    if (!reason) return
     const res = await run<{ success: boolean; temporaryPassword?: string }>(`reset:${m.address}`, {
       type: 'mailbox',
       action: 'reset-password',
       address: m.address,
+      reason,
     })
     if (res?.temporaryPassword) {
       setReveal({ address: m.address, password: res.temporaryPassword })
@@ -374,6 +377,7 @@ export function MailboxesTab() {
 
       <TemporaryPasswordDialog value={reveal} onClose={() => setReveal(null)} />
       {confirmDialog}
+      {reasonDialog}
     </div>
   )
 }

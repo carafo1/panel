@@ -229,6 +229,7 @@ export async function refundInvoice(opts: {
         description: `Refund for invoice ${invoice.number}${opts.reason ? ` — ${opts.reason}` : ''}`,
         invoiceId: invoice.id,
         adminUserId: opts.adminUserId,
+        currency: invoice.currency,
       })
     } catch (err) {
       await db.invoice

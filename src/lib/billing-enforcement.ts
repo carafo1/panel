@@ -27,6 +27,8 @@ import {
   stopUserWebsites,
   restoreUserWebsites,
 } from '@/lib/account-suspension'
+import { activateIfSlotFree, type SlotHolder } from '@/lib/subscription-rules'
+import { adjustCredit } from '@/lib/credit'
 
 /** Days an invoice may stay overdue before the subscription is suspended. */
 export const OVERDUE_GRACE_DAYS = 7
@@ -152,8 +154,10 @@ export async function suspendSubscriptionForNonPayment(
  * Called whenever an invoice is settled, by whatever route the money arrived.
  */
 export async function reactivateSubscriptionIfSettled(
-  subscriptionId: string
-): Promise<{ reactivated: boolean; websitesRestored: number }> {
+  subscriptionId: string,
+  /** The invoice whose settlement triggered this, when known. */
+  settledInvoiceId?: string | null
+): Promise<{ reactivated: boolean; websitesRestored: number; heldForReview?: boolean }> {
   const sub = await db.subscription.findUnique({
     where: { id: subscriptionId },
     include: { plan: { select: { name: true, slug: true } } },
@@ -170,10 +174,21 @@ export async function reactivateSubscriptionIfSettled(
   if (stillOverdue) return { reactivated: false, websitesRestored: 0 }
 
   const wasSuspended = sub.status === 'suspended'
-  await db.subscription.update({
-    where: { id: sub.id },
-    data: { status: 'active', renewalAttempts: 0, lastRenewalError: null },
+  // Same slot rule as every other activation, checked and written atomically:
+  // a customer who bought a replacement while this one was suspended must not
+  // end up with two live subscriptions because the old invoice got paid.
+  const outcome = await activateIfSlotFree({
+    subscriptionId: sub.id,
+    fromStatuses: ['past_due', 'suspended'],
+    data: { renewalAttempts: 0, lastRenewalError: null },
   })
+  if (!outcome.activated) {
+    if (outcome.conflict) {
+      await holdDuplicateSettlement(sub, outcome.conflict, settledInvoiceId ?? null)
+      return { reactivated: false, websitesRestored: 0, heldForReview: true }
+    }
+    return { reactivated: false, websitesRestored: 0 }
+  }
 
   await resumeEmailForSubscription(sub.id).catch((err) =>
     console.error('[billing-enforcement] email resume failed:', err)
@@ -206,7 +221,7 @@ export async function onInvoiceSettled(invoiceId: string): Promise<void> {
       select: { subscriptionId: true, status: true },
     })
     if (invoice?.status === 'paid' && invoice.subscriptionId) {
-      await reactivateSubscriptionIfSettled(invoice.subscriptionId)
+      await reactivateSubscriptionIfSettled(invoice.subscriptionId, invoiceId)
       // A paid plan-change invoice is what switches an upgrade on. Lazy
       // import: plan-change pulls in credit/tax/email-hosting.
       const { applyPaidPlanChange } = await import('@/lib/plan-change')
@@ -214,6 +229,53 @@ export async function onInvoiceSettled(invoiceId: string): Promise<void> {
     }
   } catch (err) {
     console.error('[billing-enforcement] onInvoiceSettled failed for', invoiceId, err)
+  }
+}
+
+/**
+ * A settled invoice for a subscription that cannot come back because the
+ * customer already holds that slot with another subscription: the money paid
+ * on the invoice goes to wallet credit (once — the invoice is claimed as
+ * refunded with a conditional update) and the subscription is flagged.
+ */
+async function holdDuplicateSettlement(
+  sub: { id: string; userId: string },
+  conflict: SlotHolder,
+  invoiceId: string | null
+): Promise<void> {
+  const flag = `DUPLICATE_SLOT: customer already holds ${conflict.planName} (${conflict.id}); not reactivated — review.`
+  await db.subscription
+    .update({ where: { id: sub.id }, data: { lastRenewalError: flag.slice(0, 500) } })
+    .catch(() => {})
+  if (!invoiceId) return
+  const invoice = await db.invoice.findUnique({ where: { id: invoiceId } })
+  if (!invoice || invoice.status !== 'paid') return
+  const received = Math.round(((invoice.amountPaid || 0) + (invoice.creditApplied || 0) - (invoice.amountRefunded || 0)) * 100) / 100
+  if (received <= 0) return
+  const claimed = await db.invoice.updateMany({
+    where: { id: invoice.id, status: 'paid', amountRefunded: invoice.amountRefunded },
+    data: { status: 'refunded', amountRefunded: (invoice.amountRefunded || 0) + received, refundedAt: new Date() },
+  })
+  if (claimed.count !== 1) return
+  const res = await adjustCredit({
+    userId: sub.userId,
+    amount: received,
+    type: 'refund',
+    description: `Invoice ${invoice.number} paid for a subscription you already hold under ${conflict.planName}; kept as credit (under review)`,
+    invoiceId: invoice.id,
+    currency: invoice.currency,
+  }).catch((err) => {
+    console.error('[billing-enforcement] duplicate-slot credit failed', invoice.number, err)
+    return null
+  })
+  if (!res?.success) {
+    // Put the invoice back so the money is not lost from view; the flag stays.
+    await db.invoice
+      .updateMany({
+        where: { id: invoice.id, status: 'refunded' },
+        data: { status: 'paid', amountRefunded: invoice.amountRefunded, refundedAt: invoice.refundedAt },
+      })
+      .catch(() => {})
   }
 }
 

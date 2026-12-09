@@ -26,6 +26,8 @@ let isAdmin = true
 const restore: Array<{ mockRestore: () => void }> = []
 
 const ADMIN = { userId: 'admin-1', email: 'ops@panel.test', role: 'admin', status: 'active' }
+const SUPER_ADMIN = { ...ADMIN, role: 'super_admin' }
+let asSuper = false
 
 beforeEach(() => {
   process.env.MAILCOW_API_URL = 'https://mail.test.invalid'
@@ -33,11 +35,14 @@ beforeEach(() => {
   calls = []
   auditCalls = []
   isAdmin = true
+  asSuper = false
   mailcowReplies = {}
 
   restore.push(
     spyOn(auth, 'requireAdminRole').mockImplementation((async () =>
-      isAdmin ? ADMIN : null) as unknown as typeof auth.requireAdminRole),
+      isAdmin ? (asSuper ? SUPER_ADMIN : ADMIN) : null) as unknown as typeof auth.requireAdminRole),
+    // The owner lookup for the reset notice: no database in unit tests.
+    spyOn(db.emailService, 'findUnique').mockImplementation((async () => null) as never),
     spyOn(audit, 'logAudit').mockImplementation(async (opts) => {
       auditCalls.push(opts as unknown as Record<string, unknown>)
     }),
@@ -315,8 +320,18 @@ describe('POST /api/admin/mail-server/actions', () => {
     })
   })
 
+  it('reset-password is super-admin only and needs a reason', async () => {
+    const res = await post({ type: 'mailbox', action: 'reset-password', address: 'user@example.test', reason: 'Owner locked out' })
+    expect(res.status).toBe(403)
+    asSuper = true
+    const noReason = await post({ type: 'mailbox', action: 'reset-password', address: 'user@example.test' })
+    expect(noReason.status).toBe(400)
+    expect(calls).toHaveLength(0)
+  })
+
   it('reset-password returns the temporary password once, no-store, never in the audit log', async () => {
-    const res = await post({ type: 'mailbox', action: 'reset-password', address: 'user@example.test' })
+    asSuper = true
+    const res = await post({ type: 'mailbox', action: 'reset-password', address: 'user@example.test', reason: 'Owner locked out' })
     expect(res.status).toBe(200)
     expect(res.headers.get('Cache-Control')).toBe('no-store')
     const json = await res.json()
@@ -333,16 +348,17 @@ describe('POST /api/admin/mail-server/actions', () => {
     const entry = auditCalls[0]
     expect(entry).toMatchObject({ action: 'admin.mail.mailbox.reset-password', status: 'success', resourceId: 'user@example.test' })
     expect(JSON.stringify(entry.metadata)).not.toContain(json.temporaryPassword)
-    expect(Object.keys(entry.metadata as object).sort()).toEqual(['address', 'error'])
+    expect(Object.keys(entry.metadata as object).sort()).toEqual(['address', 'error', 'reason'])
   })
 
   it('reset-password failure: 400, no password in the body, failure audit', async () => {
     mailcowReplies['/edit/mailbox'] = [{ type: 'danger', msg: 'mailbox_invalid' }]
-    const res = await post({ type: 'mailbox', action: 'reset-password', address: 'user@example.test' })
+    asSuper = true
+    const res = await post({ type: 'mailbox', action: 'reset-password', address: 'user@example.test', reason: 'Owner locked out' })
     expect(res.status).toBe(400)
     const json = await res.json()
     expect(json).toEqual({ error: 'mailbox_invalid' })
-    expect(auditCalls[0]).toMatchObject({ status: 'failure', metadata: { address: 'user@example.test', error: 'mailbox_invalid' } })
+    expect(auditCalls[0]).toMatchObject({ status: 'failure', metadata: { address: 'user@example.test', error: 'mailbox_invalid', reason: 'Owner locked out' } })
     // The password Mailcow was sent must not leak into the audit.
     const sent = (calls[0].body as { attr: { password: string } }).attr.password
     expect(JSON.stringify(auditCalls[0])).not.toContain(sent)

@@ -3,6 +3,7 @@ import { verifyToken, extractTokenFromHeader, requireAdminRole } from '@/lib/aut
 import { logAudit } from '@/lib/audit'
 import { db } from '@/lib/db'
 import { adjustCredit, applyCreditToInvoice, getCreditHistory } from '@/lib/credit'
+import { validateManualCreditAdjustment, claimCreditAdjustment } from '@/lib/credit-rules'
 
 /** Admin wallet / credit-balance management. */
 async function requireAdmin(request: Request): Promise<{
@@ -30,7 +31,7 @@ export async function GET(request: Request) {
     if (userId) {
       const user = await db.user.findUnique({
         where: { id: userId },
-        select: { id: true, name: true, email: true, creditBalance: true },
+        select: { id: true, name: true, email: true, creditBalance: true, creditCurrency: true },
       })
       if (!user) {
         return NextResponse.json({ error: 'User not found' }, { status: 404 })
@@ -41,17 +42,19 @@ export async function GET(request: Request) {
 
     const users = await db.user.findMany({
       where: { creditBalance: { not: 0 } },
-      select: { id: true, name: true, email: true, creditBalance: true },
+      select: { id: true, name: true, email: true, creditBalance: true, creditCurrency: true },
       orderBy: { creditBalance: 'desc' },
       take: 200,
     })
-    const totalOutstandingCredit = users.reduce(
-      (s, u) => s + (u.creditBalance || 0),
-      0
-    )
+    // Per currency: a sum across currencies is not a number anyone can use.
+    const byCurrency: Record<string, number> = {}
+    for (const u of users) {
+      const c = (u.creditCurrency || 'USD').toUpperCase()
+      byCurrency[c] = Math.round(((byCurrency[c] || 0) + (u.creditBalance || 0)) * 100) / 100
+    }
     return NextResponse.json({
       users,
-      totalOutstandingCredit: Math.round(totalOutstandingCredit * 100) / 100,
+      outstandingCreditByCurrency: byCurrency,
     })
   } catch (error) {
     console.error('[admin/credit] GET failed:', error)
@@ -78,6 +81,9 @@ export async function POST(request: Request) {
       description?: string
       invoiceId?: string
       action?: string
+      reason?: string
+      currency?: string
+      idempotencyKey?: string
     }
 
     // Apply existing balance to an invoice
@@ -108,21 +114,45 @@ export async function POST(request: Request) {
     }
 
     // Add / remove credit
-    if (!body.userId || body.amount === undefined) {
+    if (!body.userId || typeof body.userId !== 'string' || body.amount === undefined) {
       return NextResponse.json(
         { error: 'userId and amount are required' },
         { status: 400 }
       )
     }
-    const amount = Number(body.amount)
+    // `reason` is the field; `description` is the older name for it.
+    const checked = validateManualCreditAdjustment({
+      amount: body.amount,
+      reason: body.reason ?? body.description,
+      currency: body.currency,
+    })
+    if (!checked.ok) {
+      return NextResponse.json({ error: checked.error }, { status: 400 })
+    }
+    const { amount, reason, currency } = checked
+    const idem = request.headers.get('idempotency-key') || body.idempotencyKey || null
+    const claim = await claimCreditAdjustment({
+      adminUserId: auth.decoded.userId,
+      userId: body.userId,
+      amount,
+      idempotencyKey: idem,
+    })
+    if (!claim.ok) {
+      return NextResponse.json({ error: claim.error, code: 'DUPLICATE_ADJUSTMENT' }, { status: 409 })
+    }
     const result = await adjustCredit({
       userId: body.userId,
       amount,
       type: amount > 0 ? 'topup' : 'adjustment',
-      description: body.description || (amount > 0 ? 'Admin credit' : 'Admin deduction'),
+      description: reason,
       adminUserId: auth.decoded.userId,
+      currency,
+    }).catch((err) => {
+      claim.release()
+      throw err
     })
     if (!result.success) {
+      claim.release()
       return NextResponse.json({ error: result.error }, { status: 400 })
     }
 
@@ -132,7 +162,7 @@ export async function POST(request: Request) {
       resource: 'user',
       resourceId: body.userId,
       req: request,
-      metadata: { amount, balance: result.balance, note: body.description || null },
+      metadata: { amount, currency: currency ?? null, balance: result.balance, reason, idempotencyKey: idem },
     }).catch(() => {})
 
     return NextResponse.json({

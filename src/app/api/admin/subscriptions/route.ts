@@ -5,7 +5,6 @@ import { db } from '@/lib/db'
 import { createNotification } from '@/lib/notifications'
 import {
   changeSubscriptionPlan,
-  changeBillingCycle,
   transferSubscription,
   forceCancelSubscription,
 } from '@/lib/subscription-changes'
@@ -263,10 +262,23 @@ export async function PATCH(request: Request) {
       })
     }
 
+    // A billing-cycle change used to re-base the period with no invoice — a
+    // free extension. A different cycle is a different plan: change_plan
+    // validates it and invoices the difference.
+    if (action === 'change_cycle') {
+      return NextResponse.json(
+        {
+          error:
+            'Changing the billing cycle directly is no longer supported. Move the subscription to a plan with the wanted cycle using change_plan, which raises the matching invoice.',
+          code: 'USE_CHANGE_PLAN',
+        },
+        { status: 400 }
+      )
+    }
+
     // ── Lifecycle actions delegated to the shared library ────────────
     if (
       action === 'change_plan' ||
-      action === 'change_cycle' ||
       action === 'transfer' ||
       action === 'force_cancel'
     ) {
@@ -285,28 +297,28 @@ export async function PATCH(request: Request) {
           prorate: body.prorate,
           adminUserId: auth.decoded.userId,
         })) }
-      } else if (action === 'change_cycle') {
-        if (!body.billingCycle) {
-          return NextResponse.json(
-            { error: 'billingCycle is required' },
-            { status: 400 }
-          )
-        }
-        result = await changeBillingCycle({
-          subscriptionId: id,
-          billingCycle: body.billingCycle,
-        })
       } else if (action === 'transfer') {
-        if (!body.newUserId) {
+        if (!body.newUserId || typeof body.newUserId !== 'string') {
           return NextResponse.json(
             { error: 'newUserId is required' },
             { status: 400 }
           )
         }
-        result = await transferSubscription({
+        if (typeof body.reason !== 'string' || body.reason.trim().length < 3) {
+          return NextResponse.json(
+            { error: 'A reason is required to transfer a subscription.' },
+            { status: 400 }
+          )
+        }
+        const t = await transferSubscription({
           subscriptionId: id,
           newUserId: body.newUserId,
+          reason: body.reason,
         })
+        if (!t.success) {
+          return NextResponse.json({ error: t.error }, { status: t.status || 400 })
+        }
+        result = { ...t }
       } else {
         result = await forceCancelSubscription({
           subscriptionId: id,
@@ -328,6 +340,8 @@ export async function PATCH(request: Request) {
           planId: body.planId ?? null,
           billingCycle: body.billingCycle ?? null,
           newUserId: body.newUserId ?? null,
+          previousUserId: action === 'transfer' ? sub.userId : null,
+          reason: typeof body.reason === 'string' ? body.reason.trim().slice(0, 500) : null,
           proration: result.proration ?? null,
           invoiceNumber: result.invoiceNumber ?? null,
           // The audit log is the only record of plan MOVEMENT — the

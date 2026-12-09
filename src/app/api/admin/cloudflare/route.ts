@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { requireAdminRole } from '@/lib/auth'
+import { requireAdminRole, requireSuperAdminRole } from '@/lib/auth'
 import { logAudit } from '@/lib/audit'
 import { db } from '@/lib/db'
 import { cloudflareConfig, cloudflareMode, saveCloudflareSettings, clearCloudflareSettings, CloudflareError } from '@/lib/cloudflare'
@@ -21,9 +21,11 @@ export async function GET(request: Request) {
   })
 }
 
+// The Cloudflare token controls DNS and CDN for every customer zone: changing
+// it is super-admin only.
 export async function PUT(request: Request) {
-  const auth = await requireAdminRole(request)
-  if (!auth) return NextResponse.json({ error: 'Admin access required' }, { status: 403 })
+  const auth = await requireSuperAdminRole(request)
+  if (!auth) return NextResponse.json({ error: 'Super admin access required' }, { status: 403 })
   const body = (await request.json().catch(() => ({}))) as { token?: unknown; accountId?: unknown }
   const token = typeof body.token === 'string' ? body.token.trim() : ''
   if (token.length < 20) return NextResponse.json({ error: 'Paste a Cloudflare API token.' }, { status: 400 })
@@ -40,8 +42,8 @@ export async function PUT(request: Request) {
 }
 
 export async function DELETE(request: Request) {
-  const auth = await requireAdminRole(request)
-  if (!auth) return NextResponse.json({ error: 'Admin access required' }, { status: 403 })
+  const auth = await requireSuperAdminRole(request)
+  if (!auth) return NextResponse.json({ error: 'Super admin access required' }, { status: 403 })
   await clearCloudflareSettings()
   await logAudit({ userId: auth.userId, action: 'admin.cloudflare.disconnect', resource: 'settings', resourceId: 'cloudflare', req: request, status: 'success' })
   return NextResponse.json({ ok: true })

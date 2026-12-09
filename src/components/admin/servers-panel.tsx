@@ -170,8 +170,11 @@ interface TestResult {
     osInfo: string
     dockerVersion: string
     caddyVersion: string
+    hostFingerprint?: string | null
+    hostKeyTrustedOnFirstUse?: boolean
   }
   error?: string
+  code?: string
 }
 
 interface ServerStats {
@@ -1394,6 +1397,20 @@ function TestSshDialog({
                     value={result.info.caddyVersion || 'Not installed'}
                     mono
                   />
+                  {result.info.hostFingerprint && (
+                    <DetailRow
+                      icon={Lock}
+                      label="Host key"
+                      value={result.info.hostFingerprint}
+                      mono
+                    />
+                  )}
+                  {result.info.hostKeyTrustedOnFirstUse && (
+                    <p role="status" className="text-xs text-amber-700 dark:text-amber-400">
+                      First connection: this host key is now pinned. Compare it with the server console
+                      (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub); every later connection must match it.
+                    </p>
+                  )}
                 </div>
               )}
 

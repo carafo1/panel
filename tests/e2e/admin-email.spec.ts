@@ -1,5 +1,5 @@
 /**
- * Admin → Email centre.
+ * Operator console → Email centre (signed in as the super admin fixture).
  *
  * The e2e build has no Mailcow, so:
  *  - one test checks the honest "not configured" state from the real API;
@@ -7,9 +7,8 @@
  *    from src/lib/mail-admin.ts) to exercise the screens and their actions.
  */
 import type { Page, Route } from '@playwright/test'
-import { test, expect, signIn, sidebar, SIGNED_OUT_ALLOW } from './support'
-import { ADMIN } from './fixtures'
-import { generateTokenAt } from '../../src/lib/totp'
+import { test, expect, signInOperator, consoleNav, SIGNED_OUT_ALLOW } from './support'
+import { ADMIN, PLAIN_ADMIN } from './fixtures'
 
 test.use({ storageState: { cookies: [], origins: [] } })
 
@@ -147,31 +146,9 @@ async function mockMailServer(page: Page) {
   return actions
 }
 
-/**
- * A code from a 30-second step the server has not accepted yet. TOTP codes
- * are single-use (replay protection), and the server accepts one step of
- * drift either way, so each sign-in takes the next unused step and waits only
- * when that would be more than one step ahead.
- */
-let lastTotpStep = 0
-async function freshTotp(): Promise<string> {
-  const step = () => Math.floor(Date.now() / 30_000)
-  const target = Math.max(step(), lastTotpStep + 1)
-  while (target > step() + 1) await new Promise((r) => setTimeout(r, 1000))
-  lastTotpStep = target
-  return generateTokenAt(ADMIN.totpSecret, target * 30)
-}
-
 async function openEmailCenter(page: Page) {
-  await signIn(page, ADMIN.email, ADMIN.password)
-  // Admins complete a 2FA step; without it the account is served as a user.
-  const code = page.getByLabel('Authentication code')
-  await expect(code).toBeVisible()
-  await code.click()
-  await page.keyboard.type(await freshTotp())
-  await page.getByRole('button', { name: 'Verify & Sign In' }).click()
-  await sidebar(page).getByRole('navigation').getByRole('button', { name: 'Admin', exact: true }).click()
-  await page.getByRole('tab', { name: 'Email', exact: true }).click()
+  await signInOperator(page, ADMIN)
+  await consoleNav(page, 'Email').click()
   await expect(page.locator('#email-center-title')).toBeVisible()
 }
 
@@ -212,11 +189,20 @@ test('mailboxes: search, suspend with confirmation, reset shows the password onc
   expect(actions[0]).toEqual({ type: 'mailbox', action: 'suspend', address: 'info@shop.example' })
 
   await row.getByRole('button', { name: /reset/i }).click()
-  await page.getByRole('alertdialog').or(page.getByRole('dialog')).getByRole('button', { name: /reset/i }).click()
+  // Resetting a mailbox password needs a written reason (sent to the owner).
+  const resetDialog = page.getByRole('alertdialog')
+  await expect(resetDialog.getByRole('button', { name: /reset/i })).toBeDisabled()
+  await resetDialog.getByLabel(/reason/i).fill('Owner locked out, verified by phone')
+  await resetDialog.getByRole('button', { name: /reset/i }).click()
   await expect(page.getByRole('dialog').getByRole('textbox')).toHaveValue('Tmp7kQx9Rz2mWp4Hn8')
   await expect(page.getByRole('dialog')).toContainText(/won.t be shown again|will not be shown again/i)
   await page.screenshot({ path: 'test-results/admin-email-reset.png' })
-  expect(actions[1]).toEqual({ type: 'mailbox', action: 'reset-password', address: 'info@shop.example' })
+  expect(actions[1]).toEqual({
+    type: 'mailbox',
+    action: 'reset-password',
+    address: 'info@shop.example',
+    reason: 'Owner locked out, verified by phone',
+  })
 })
 
 test('queue: retry all and delete selected', async ({ page }) => {
@@ -263,4 +249,33 @@ test('mobile: the centre fits without page-wide horizontal scroll', async ({ pag
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
   expect(overflow).toBeLessThanOrEqual(1)
   await page.screenshot({ path: 'test-results/admin-email-mobile.png', fullPage: true })
+})
+
+test('a plain admin is refused super-admin-only actions by the server', async ({ page, health }) => {
+  health.allow(/^http: 403 POST \/api\/admin\/customers\/[^/]+\/actions$/, 'the refusal under test')
+  health.allow(/^console: Failed to load resource/, 'the browser logs the refused request')
+  await signInOperator(page, PLAIN_ADMIN)
+  // Real server (no mock). Resetting someone's 2FA is super-admin only, like
+  // resetting a mailbox password (which the e2e build cannot reach: it has
+  // no mail server, so that route answers 503 before the role check).
+  // Sent from the page itself, as the console does (the session cookie only
+  // authenticates same-origin requests that change something).
+  const post = (url: string, body: unknown) =>
+    page.evaluate(
+      async ([u, b]) => {
+        const r = await fetch(u as string, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) })
+        return { status: r.status, body: await r.json().catch(() => ({})) }
+      },
+      [url, body] as const
+    )
+  // The plain admin is a real admin: reading works...
+  const read = await page.evaluate(async () => (await fetch('/api/admin/customers?pageSize=1')).status)
+  expect(read).toBe(200)
+  // ...but a 2FA reset is refused,
+  const res = await post('/api/admin/customers/e2e-customer/actions', { action: 'reset_2fa', reason: 'e2e: should be refused' })
+  expect(res.status).toBe(403)
+  expect(String(res.body.error)).toMatch(/super admin/i)
+  // and an admin account is off limits altogether.
+  const onAdmin = await post(`/api/admin/customers/${ADMIN.id}/actions`, { action: 'send_password_reset' })
+  expect(onAdmin.status).toBe(403)
 })

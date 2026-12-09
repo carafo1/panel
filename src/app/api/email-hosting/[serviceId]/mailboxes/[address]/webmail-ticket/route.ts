@@ -26,6 +26,8 @@ export async function POST(
   const { serviceId, address: raw } = await params
   try {
     const { service, auth } = await resolveEmailService(request, serviceId)
+    // Support access must not open the customer's mail.
+    if (auth.impersonatedBy) return NextResponse.json({ error: 'Not available during support access', code: 'SUPPORT_ACCESS' }, { status: 403 })
 
     const address = decodeURIComponent(raw).toLowerCase().trim()
     const domain = address.split('@')[1]

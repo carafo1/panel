@@ -43,10 +43,20 @@ import {
   Trash2,
 } from 'lucide-react'
 
+/** A date for display, or a dash — never "Invalid Date". */
+function formatWhen(value: string | null | undefined): string {
+  if (!value) return '—'
+  const d = new Date(value)
+  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString()
+}
+
 interface ArchiveRow {
   name: string
   bytes: number
-  modified: string
+  /** ISO time of the archive (the API's field). */
+  at?: string
+  /** Older API name for the same value. */
+  modified?: string
 }
 
 interface OffsiteStatus {
@@ -619,7 +629,7 @@ export function BackupsAdminPanel() {
                   <p className="text-muted-foreground mt-0.5">{data.offsite.detail}</p>
                   {data.offsite.at && (
                     <p className="text-xs text-muted-foreground mt-1">
-                      Last reported {new Date(data.offsite.at).toLocaleString()}
+                      Last reported {formatWhen(data.offsite.at)}
                       {data.offsite.remoteBytes
                         ? ` · ${bytes(data.offsite.remoteBytes)} uploaded`
                         : ''}
@@ -653,7 +663,7 @@ export function BackupsAdminPanel() {
                     <TableRow key={a.name}>
                       <TableCell className="font-mono text-xs break-all">{a.name}</TableCell>
                       <TableCell>{bytes(a.bytes)}</TableCell>
-                      <TableCell>{new Date(a.modified).toLocaleString()}</TableCell>
+                      <TableCell>{formatWhen(a.at ?? a.modified)}</TableCell>
                       <TableCell className="text-end">
                         <div className="flex items-center justify-end gap-1">
                           <Button

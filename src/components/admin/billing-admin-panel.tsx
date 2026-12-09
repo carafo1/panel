@@ -24,6 +24,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { toast } from 'sonner'
 import { apiFetch as baseApiFetch } from '@/store/auth-store'
 import { Loader2, RefreshCw, Check, X, CalendarPlus } from 'lucide-react'
+import { useReasonDialog } from '@/components/hosting/confirm-dialog'
 
 // ── API helper ─────────────────────────────────────────────────────────
 // Delegate to the shared client so auth (token key, base path, error shape)
@@ -51,7 +52,7 @@ interface AdminPayment {
   user: { id: string; name: string | null; email: string } | null
 }
 
-interface AdminInvoice {
+export interface AdminInvoice {
   id: string
   number: string
   status: string
@@ -71,7 +72,7 @@ interface AdminInvoice {
   user: { id: string; name: string | null; email: string } | null
 }
 
-interface AdminSubscription {
+export interface AdminSubscription {
   id: string
   status: string
   currentPeriodEnd: string
@@ -223,7 +224,7 @@ function ConfirmDialog({
 }
 
 // ── Invoice actions: record a payment / issue a refund ─────────────────
-function InvoiceActionDialog({
+export function InvoiceActionDialog({
   invoice,
   mode,
   open,
@@ -375,7 +376,7 @@ function InvoiceActionDialog({
 }
 
 // ── Change plan (upgrade / downgrade with proration) ───────────────────
-function ChangePlanDialog({
+export function ChangePlanDialog({
   sub,
   open,
   onOpenChange,
@@ -516,7 +517,7 @@ function ChangePlanDialog({
 }
 
 // ── Extend subscription dialog ─────────────────────────────────────────
-function ExtendDialog({
+export function ExtendDialog({
   sub,
   open,
   onOpenChange,
@@ -596,7 +597,13 @@ function ExtendDialog({
 }
 
 // ── Main panel ─────────────────────────────────────────────────────────
-export function BillingAdminPanel() {
+export function BillingAdminPanel({
+  initialTab = 'payments',
+}: {
+  /** Which inner tab opens first (the operator console deep-links here). */
+  initialTab?: 'payments' | 'invoices' | 'subscriptions'
+} = {}) {
+  const [askReason, reasonDialog] = useReasonDialog()
   const [payments, setPayments] = useState<AdminPayment[]>([])
   const [subs, setSubs] = useState<AdminSubscription[]>([])
   const [invoices, setInvoices] = useState<AdminInvoice[]>([])
@@ -663,7 +670,7 @@ export function BillingAdminPanel() {
         </Button>
       </div>
 
-      <Tabs defaultValue="payments" className="space-y-4">
+      <Tabs defaultValue={initialTab} className="space-y-4">
         <TabsList>
           <TabsTrigger value="payments">
             Payments
@@ -835,6 +842,14 @@ export function BillingAdminPanel() {
                             size="sm"
                             variant="outline"
                             onClick={async () => {
+                              const note = await askReason({
+                                title: `Mark ${inv.number} paid?`,
+                                body: 'Only once the money has arrived. Say how it was received; the note is kept on the invoice.',
+                                label: 'How was it paid? (required)',
+                                placeholder: 'e.g. Salaam Bank transfer, ref #4821',
+                                cta: 'Mark paid',
+                              })
+                              if (!note) return
                               try {
                                 const r = await apiFetch<{ message?: string }>(
                                   '/admin/invoices',
@@ -843,6 +858,7 @@ export function BillingAdminPanel() {
                                     body: JSON.stringify({
                                       id: inv.id,
                                       action: 'mark_paid',
+                                      note,
                                     }),
                                   }
                                 )
@@ -1181,6 +1197,7 @@ export function BillingAdminPanel() {
         onOpenChange={setInvOpen}
         onDone={load}
       />
+      {reasonDialog}
     </div>
   )
 }

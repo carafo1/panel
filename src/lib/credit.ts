@@ -22,6 +22,27 @@ export interface CreditResult {
 /** A refused balance move (overdraw, unknown user, concurrent change). */
 export class CreditError extends Error {}
 
+/**
+ * The currency a wallet is assumed to hold when it was funded before wallets
+ * recorded one (User.creditCurrency null). Every plan and invoice defaulted to
+ * USD then, so that is what those balances are.
+ */
+export const LEGACY_WALLET_CURRENCY = 'USD'
+
+/** Upper-case ISO code, or null when none was given. */
+export function normaliseCurrency(c: string | null | undefined): string | null {
+  const v = (c || '').trim().toUpperCase()
+  return v ? v : null
+}
+
+/** The currency a wallet holds (stored, or the legacy default). */
+export function walletCurrencyOf(user: { creditCurrency?: string | null }): string {
+  return normaliseCurrency(user.creditCurrency) || LEGACY_WALLET_CURRENCY
+}
+
+/** A balance this small is treated as empty (float noise). */
+const EMPTY_BALANCE = 0.005
+
 export interface AdjustCreditInput {
   userId: string
   amount: number
@@ -29,6 +50,12 @@ export interface AdjustCreditInput {
   description?: string | null
   invoiceId?: string | null
   adminUserId?: string | null
+  /**
+   * Currency of the money being moved. A wallet holds ONE currency: a move in
+   * another currency is refused while the wallet holds a balance (an empty
+   * wallet adopts the new currency). Omitted = the wallet's own currency.
+   */
+  currency?: string | null
 }
 
 /**
@@ -52,20 +79,44 @@ export async function moveCredit(opts: AdjustCreditInput): Promise<number> {
     throw new CreditError('Amount must be a non-zero number')
   }
 
+  const currency = normaliseCurrency(opts.currency)
+  // Currency guard, in the SAME statement as the balance move so it cannot
+  // race: the wallet must already hold this currency (or be a legacy wallet
+  // of the legacy currency), or be empty — a spend can never be empty-wallet.
+  const currencyGuard = currency
+    ? {
+        OR: [
+          { creditCurrency: currency },
+          ...(currency === LEGACY_WALLET_CURRENCY ? [{ creditCurrency: null }] : []),
+          ...(amount > 0 ? [{ creditBalance: { gte: -EMPTY_BALANCE, lte: EMPTY_BALANCE } }] : []),
+        ],
+      }
+    : {}
+
   const moved = await db.user.updateMany({
     where: {
       id: opts.userId,
       // Tiny epsilon: balances are floats, and 9.999999 must cover 10.00.
       ...(amount < 0 ? { creditBalance: { gte: -amount - 0.000001 } } : {}),
+      ...currencyGuard,
     },
-    data: { creditBalance: { increment: amount } },
+    data: {
+      creditBalance: { increment: amount },
+      ...(currency ? { creditCurrency: currency } : {}),
+    },
   })
   if (moved.count !== 1) {
     const user = await db.user.findUnique({
       where: { id: opts.userId },
-      select: { creditBalance: true },
+      select: { creditBalance: true, creditCurrency: true },
     })
     if (!user) throw new CreditError('User not found')
+    const held = walletCurrencyOf(user)
+    if (currency && held !== currency && Math.abs(user.creditBalance || 0) > EMPTY_BALANCE) {
+      throw new CreditError(
+        `The customer's credit is held in ${held}; it cannot be mixed with ${currency}.`
+      )
+    }
     throw new CreditError(
       `Insufficient credit: balance is ${round2(user.creditBalance || 0).toFixed(2)}`
     )
@@ -75,7 +126,7 @@ export async function moveCredit(opts: AdjustCreditInput): Promise<number> {
   // included; the running total itself is exact either way).
   const after = await db.user.findUnique({
     where: { id: opts.userId },
-    select: { creditBalance: true },
+    select: { creditBalance: true, creditCurrency: true },
   })
   const next = round2(after?.creditBalance || 0)
 
@@ -89,6 +140,7 @@ export async function moveCredit(opts: AdjustCreditInput): Promise<number> {
         description: opts.description || null,
         invoiceId: opts.invoiceId || null,
         adminUserId: opts.adminUserId || null,
+        currency: currency || walletCurrencyOf(after || {}),
       },
     })
   } catch (err) {
@@ -149,16 +201,22 @@ export async function applyCreditToInvoice(opts: {
 }): Promise<CreditResult> {
   const invoice = await db.invoice.findUnique({ where: { id: opts.invoiceId } })
   if (!invoice) return { success: false, error: 'Invoice not found' }
-  if (invoice.status === 'paid') {
-    return { success: false, error: 'Invoice is already paid' }
-  }
+  const refused = creditApplyRefusal(invoice)
+  if (refused) return { success: false, error: refused }
 
   const user = await db.user.findUnique({
     where: { id: invoice.userId },
-    select: { creditBalance: true },
+    select: { creditBalance: true, creditCurrency: true },
   })
   const balance = round2(user?.creditBalance || 0)
   if (balance <= 0) return { success: true, applied: 0, balance: 0 }
+  const invoiceCurrency = normaliseCurrency(invoice.currency) || LEGACY_WALLET_CURRENCY
+  if (walletCurrencyOf(user || {}) !== invoiceCurrency) {
+    return {
+      success: false,
+      error: `The customer's credit is held in ${walletCurrencyOf(user || {})} and cannot pay a ${invoiceCurrency} invoice.`,
+    }
+  }
 
   // Money already received against the invoice is not due again.
   const due = round2(
@@ -199,6 +257,7 @@ export async function applyCreditToInvoice(opts: {
       description: `Applied to invoice ${invoice.number}`,
       invoiceId: invoice.id,
       adminUserId: opts.adminUserId,
+      currency: invoiceCurrency,
     })
   } catch (err) {
     await db.invoice
@@ -220,6 +279,21 @@ export async function applyCreditToInvoice(opts: {
   }
 
   return { success: true, applied, balance: newBalance }
+}
+
+/**
+ * Why wallet credit may NOT be applied to this invoice, or null. Spending
+ * credit on a void, refunded or credit-note invoice took the customer's money
+ * for a bill that no longer exists (and could re-trigger its fulfilment).
+ */
+export function creditApplyRefusal(invoice: { status: string; type?: string | null }): string | null {
+  if (invoice.status === 'paid') return 'Invoice is already paid'
+  if (invoice.status === 'void' || invoice.status === 'refunded') {
+    return `Credit cannot be applied to a ${invoice.status} invoice.`
+  }
+  if (invoice.status === 'draft') return 'Issue the invoice before applying credit to it.'
+  if (invoice.type === 'credit_note') return 'Credit cannot be applied to a credit note.'
+  return null
 }
 
 /** Wallet history, newest first. */

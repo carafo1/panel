@@ -5,6 +5,7 @@ import { withRateLimit } from '@/lib/rate-limit'
 import { promises as fs } from 'fs'
 import { spawn } from 'child_process'
 import path from 'path'
+import { readOffsiteStatus, type OffsiteStatus } from '@/lib/offsite-status'
 
 /**
  * Backup visibility.
@@ -17,13 +18,6 @@ import path from 'path'
 const BACKUP_DIR = process.env.BACKUP_DIR || '/opt/apsamo/backups'
 const STALE_AFTER_HOURS = 48 // nightly job means >48h without one is broken
 
-interface OffsiteStatus {
-  state: string
-  detail: string
-  archive?: string
-  remoteBytes?: number
-  at?: string
-}
 
 export async function GET(request: Request) {
   try {
@@ -50,14 +44,16 @@ export async function GET(request: Request) {
           .map(async (name) => {
             try {
               const st = await fs.stat(path.join(BACKUP_DIR, name))
-              return { name, bytes: st.size, at: st.mtime.toISOString() }
+              // `at` (ISO) is the archive's time; `modified` kept for older clients.
+              const at = st.mtime.toISOString()
+              return { name, bytes: st.size, at, modified: at }
             } catch {
               return null
             }
           })
       )
     )
-      .filter((a): a is { name: string; bytes: number; at: string } => a !== null)
+      .filter((a): a is { name: string; bytes: number; at: string; modified: string } => a !== null)
       .sort((a, b) => (a.at < b.at ? 1 : -1))
 
     const newest = archives[0] || null
@@ -65,20 +61,8 @@ export async function GET(request: Request) {
       ? (Date.now() - new Date(newest.at).getTime()) / 3_600_000
       : null
 
-    // Written by apsamo-offsite-backup.sh on every run.
-    let offsite: OffsiteStatus = {
-      state: 'unknown',
-      detail: 'The offsite replication job has never reported a result.',
-    }
-    try {
-      const raw = await fs.readFile(
-        path.join(BACKUP_DIR, '.offsite-status.json'),
-        'utf8'
-      )
-      offsite = JSON.parse(raw) as OffsiteStatus
-    } catch {
-      /* no status file yet — the 'unknown' default above is the honest answer */
-    }
+    // restic → off-site storage (hook file or its log), or the Drive script.
+    const offsite: OffsiteStatus = await readOffsiteStatus(BACKUP_DIR)
 
     const warnings: string[] = []
     if (!newest) {

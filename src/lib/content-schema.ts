@@ -493,3 +493,94 @@ export const CONTENT_GROUPS: ContentGroup[] = [
  * schema (shown in a separate "Custom Keys" section).
  */
 export const KNOWN_CONTENT_KEYS: string[] = Object.keys(DEFAULT_CONTENT)
+
+/* ────────────────────────────────────────────────────────────────────────
+ * VALIDATION (server side, PUT /api/admin/site-content)
+ *
+ * The editor used to accept any key and any length: a typo created a key no
+ * page reads, and one paste could store megabytes that every public page then
+ * loaded. Keys must be in the schema (or be a custom key in the documented
+ * dotted form, or already exist); values are capped by field type, and JSON
+ * fields must parse.
+ * ──────────────────────────────────────────────────────────────────────── */
+
+export const CONTENT_MAX_LENGTH: Record<ContentFieldType, number> = {
+  text: 500,
+  textarea: 20_000,
+  json: 20_000,
+}
+/** Custom (non-schema) keys: lower-case dotted, e.g. "promo.banner.text". */
+export const CUSTOM_CONTENT_KEY = /^[a-z][a-z0-9_-]{0,40}(\.[a-z0-9_-]{1,40}){1,5}$/
+export const MAX_CUSTOM_CONTENT_KEYS = 100
+const CUSTOM_MAX_LENGTH = 5_000
+
+const FIELD_TYPES: Map<string, ContentFieldType> = new Map(
+  CONTENT_GROUPS.flatMap((g) => g.fields.map((f) => [f.key, f.type ?? 'text'] as const))
+)
+
+export function contentFieldType(key: string): ContentFieldType | null {
+  if (FIELD_TYPES.has(key)) return FIELD_TYPES.get(key)!
+  return KNOWN_CONTENT_KEYS.includes(key) ? 'text' : null
+}
+
+export type SiteContentCheck =
+  | { ok: true; entries: Array<[string, string]> }
+  | { ok: false; error: string; keys?: string[] }
+
+export function validateSiteContentUpdate(
+  content: unknown,
+  existingKeys: ReadonlySet<string> = new Set()
+): SiteContentCheck {
+  if (!content || typeof content !== 'object' || Array.isArray(content)) {
+    return { ok: false, error: 'content object is required' }
+  }
+  const entries: Array<[string, string]> = []
+  const badKeys: string[] = []
+  const tooLong: string[] = []
+  const badJson: string[] = []
+  let customCount = 0
+  for (const [key, raw] of Object.entries(content as Record<string, unknown>)) {
+    if (raw !== null && typeof raw !== 'string' && typeof raw !== 'number' && typeof raw !== 'boolean') {
+      badKeys.push(key)
+      continue
+    }
+    const value = raw === null ? '' : String(raw)
+    const type = contentFieldType(key)
+    let max: number
+    if (type) {
+      max = CONTENT_MAX_LENGTH[type]
+      if (type === 'json' && value.trim()) {
+        try {
+          JSON.parse(value)
+        } catch {
+          badJson.push(key)
+          continue
+        }
+      }
+    } else if (existingKeys.has(key) || CUSTOM_CONTENT_KEY.test(key)) {
+      customCount++
+      max = CUSTOM_MAX_LENGTH
+    } else {
+      badKeys.push(key)
+      continue
+    }
+    if (value.length > max) {
+      tooLong.push(`${key} (max ${max})`)
+      continue
+    }
+    entries.push([key, value])
+  }
+  if (badKeys.length) {
+    return {
+      ok: false,
+      error: `Unknown content key(s): ${badKeys.slice(0, 10).join(', ')}. Custom keys must look like "section.name".`,
+      keys: badKeys,
+    }
+  }
+  if (badJson.length) return { ok: false, error: `Invalid JSON in: ${badJson.slice(0, 10).join(', ')}`, keys: badJson }
+  if (tooLong.length) return { ok: false, error: `Too long: ${tooLong.slice(0, 10).join(', ')}`, keys: tooLong }
+  if (customCount > MAX_CUSTOM_CONTENT_KEYS) {
+    return { ok: false, error: `At most ${MAX_CUSTOM_CONTENT_KEYS} custom keys are allowed.` }
+  }
+  return { ok: true, entries }
+}

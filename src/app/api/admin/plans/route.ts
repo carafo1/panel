@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { verifyToken, extractTokenFromHeader, requireAdminRole } from '@/lib/auth'
 import { logAudit } from '@/lib/audit'
 import { db } from '@/lib/db'
+import { parseCurrency } from '@/lib/currency'
 
 /**
  * Admin plan management.
@@ -182,6 +183,13 @@ export async function POST(request: Request) {
         { status: 400 }
       )
     }
+    const currency = body.currency === undefined || body.currency === '' ? 'USD' : parseCurrency(body.currency)
+    if (!currency) {
+      return NextResponse.json(
+        { error: 'currency must be an ISO 4217 code such as USD or EUR' },
+        { status: 400 }
+      )
+    }
     const billingCycle = String(body.billingCycle || 'monthly')
     if (!BILLING_CYCLES.includes(billingCycle as (typeof BILLING_CYCLES)[number])) {
       return NextResponse.json(
@@ -204,7 +212,7 @@ export async function POST(request: Request) {
         description: String(body.description || ''),
         price,
         billingCycle,
-        currency: String(body.currency || 'USD').toUpperCase(),
+        currency,
         trialDays: toLimit(body.trialDays) ?? 0,
         setupFee: toFloatLimit(body.setupFee) ?? 0,
         // Display strings (kept for the existing pricing cards)

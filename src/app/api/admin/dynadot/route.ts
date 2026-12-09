@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { requireAdminRole } from '@/lib/auth'
+import { requireAdminRole, requireSuperAdminRole } from '@/lib/auth'
 import { logAudit } from '@/lib/audit'
 import { withRateLimit } from '@/lib/rate-limit'
 import { dynadotStatus, saveDynadotSettings, clearDynadotSettings, testDynadot, DynadotSettingsError } from '@/lib/dynadot-settings'
@@ -16,9 +16,11 @@ export async function GET(request: Request) {
   return NextResponse.json(await dynadotStatus(), { headers: { 'Cache-Control': 'no-store' } })
 }
 
+// Registrar keys can buy, transfer and re-point every customer domain: changing
+// them is super-admin only. Reading the status and testing stay admin.
 export async function PUT(request: Request) {
-  const auth = await requireAdminRole(request)
-  if (!auth) return NextResponse.json({ error: 'Admin access required' }, { status: 403 })
+  const auth = await requireSuperAdminRole(request)
+  if (!auth) return NextResponse.json({ error: 'Super admin access required' }, { status: 403 })
   if (auth.impersonatedBy) return NextResponse.json({ error: 'Not available during support access' }, { status: 403 })
   try {
     const status = await saveDynadotSettings(await request.json().catch(() => ({})), auth.userId)
@@ -43,8 +45,8 @@ async function postHandler(request: Request) {
 export const POST = withRateLimit(postHandler, { limit: 10, windowMs: 60_000 })
 
 export async function DELETE(request: Request) {
-  const auth = await requireAdminRole(request)
-  if (!auth) return NextResponse.json({ error: 'Admin access required' }, { status: 403 })
+  const auth = await requireSuperAdminRole(request)
+  if (!auth) return NextResponse.json({ error: 'Super admin access required' }, { status: 403 })
   const status = await clearDynadotSettings()
   await logAudit({ userId: auth.userId, action: 'admin.dynadot.clear', resource: 'settings', resourceId: 'dynadot', req: request, status: 'success' })
   return NextResponse.json(status)

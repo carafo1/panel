@@ -465,3 +465,48 @@ export async function findInvoiceForPayment(payment: {
   }
   return null
 }
+
+// ── Admin manual status changes ──────────────────────────────────────────
+
+/** Statuses an admin may mark paid by hand. */
+// 'pending' is the status domain-order invoices are raised with.
+export const MARK_PAID_STATUSES = ['unpaid', 'pending', 'partially_paid', 'overdue'] as const
+
+/**
+ * Why an admin may NOT mark this invoice paid, or null. Marking paid is a
+ * claim that money arrived outside the panel, so it needs a note saying how
+ * (bank reference, receipt), and it is only meaningful for an invoice that is
+ * still owed: marking a void or refunded invoice paid re-activated services
+ * for money that was never received or was already given back.
+ */
+export function markPaidRefusal(
+  invoice: { status: string },
+  note: unknown
+): string | null {
+  if (!(MARK_PAID_STATUSES as readonly string[]).includes(invoice.status)) {
+    return `A ${invoice.status} invoice cannot be marked paid (only unpaid, pending, partially paid or overdue ones).`
+  }
+  if (typeof note !== 'string' || note.trim().length < 3) {
+    return 'A note is required: say how the payment was received (e.g. the bank reference).'
+  }
+  return null
+}
+
+/**
+ * Why an admin may NOT reopen this invoice as unpaid, or null. Once money was
+ * received against it, flipping it to unpaid made the customer owe it again
+ * while the ledger still held their payment; the correct tool is a refund.
+ */
+export function markUnpaidRefusal(invoice: {
+  status: string
+  amountPaid?: number | null
+  creditApplied?: number | null
+}): string | null {
+  if ((invoice.amountPaid || 0) > 0 || (invoice.creditApplied || 0) > 0) {
+    return 'Money has been received against this invoice. Refund it instead of reopening it as unpaid.'
+  }
+  if (invoice.status === 'void' || invoice.status === 'refunded' || invoice.status === 'unpaid') {
+    return `A ${invoice.status} invoice cannot be reopened as unpaid.`
+  }
+  return null
+}

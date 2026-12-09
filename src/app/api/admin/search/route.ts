@@ -26,6 +26,7 @@ export interface SearchHit {
   subtitle: string
   /** Which customer this belongs to, so an operator can pivot to them. */
   ownerEmail?: string | null
+  ownerId?: string | null
   status?: string | null
 }
 
@@ -76,7 +77,7 @@ export async function GET(request: Request) {
               slug: true,
               status: true,
               customDomain: true,
-              user: { select: { email: true } },
+              user: { select: { id: true, email: true } },
             },
             take: LIMIT,
           })
@@ -89,7 +90,7 @@ export async function GET(request: Request) {
               name: true,
               status: true,
               registrar: true,
-              user: { select: { email: true } },
+              user: { select: { id: true, email: true } },
             },
             take: LIMIT,
           })
@@ -101,7 +102,7 @@ export async function GET(request: Request) {
               id: true,
               domain: true,
               status: true,
-              user: { select: { email: true } },
+              user: { select: { id: true, email: true } },
               plan: { select: { name: true } },
             },
             take: LIMIT,
@@ -115,7 +116,7 @@ export async function GET(request: Request) {
               number: true,
               status: true,
               total: true,
-              user: { select: { email: true } },
+              user: { select: { id: true, email: true } },
             },
             take: LIMIT,
           })
@@ -131,7 +132,7 @@ export async function GET(request: Request) {
               status: true,
               amount: true,
               method: true,
-              user: { select: { email: true } },
+              user: { select: { id: true, email: true } },
             },
             take: LIMIT,
           })
@@ -146,7 +147,7 @@ export async function GET(request: Request) {
                   id: true,
                   status: true,
                   currentPeriodEnd: true,
-                  user: { select: { email: true } },
+                  user: { select: { id: true, email: true } },
                   plan: { select: { name: true } },
                 },
                 take: 1,
@@ -162,6 +163,7 @@ export async function GET(request: Request) {
         title: u.email,
         subtitle: `${u.name || 'No name'} · ${u.role}`,
         ownerEmail: u.email,
+        ownerId: u.id,
         status: u.status,
       })),
       ...projects.map((p) => ({
@@ -171,6 +173,7 @@ export async function GET(request: Request) {
         // Real domain only — never the internal platform subdomain.
         subtitle: p.customDomain || `${p.slug} · No domain connected`,
         ownerEmail: p.user?.email ?? null,
+        ownerId: p.user?.id ?? null,
         status: p.status,
       })),
       ...domains.map((d) => ({
@@ -179,6 +182,7 @@ export async function GET(request: Request) {
         title: d.name,
         subtitle: `Registrar: ${d.registrar}`,
         ownerEmail: d.user?.email ?? null,
+        ownerId: d.user?.id ?? null,
         status: d.status,
       })),
       ...emails.map((e) => ({
@@ -187,6 +191,7 @@ export async function GET(request: Request) {
         title: e.domain,
         subtitle: `Email hosting · ${e.plan?.name || 'no plan'}`,
         ownerEmail: e.user?.email ?? null,
+        ownerId: e.user?.id ?? null,
         status: e.status,
       })),
       ...invoices.map((i) => ({
@@ -195,6 +200,7 @@ export async function GET(request: Request) {
         title: i.number || i.id,
         subtitle: `Invoice · ${i.total}`,
         ownerEmail: i.user?.email ?? null,
+        ownerId: i.user?.id ?? null,
         status: i.status,
       })),
       ...payments.map((p) => ({
@@ -203,6 +209,7 @@ export async function GET(request: Request) {
         title: p.transactionId || p.id,
         subtitle: `${p.method} · ${p.amount}`,
         ownerEmail: p.user?.email ?? null,
+        ownerId: p.user?.id ?? null,
         status: p.status,
       })),
       ...subs.map((s) => ({
@@ -211,6 +218,7 @@ export async function GET(request: Request) {
         title: s.plan?.name || 'Subscription',
         subtitle: `Ends ${new Date(s.currentPeriodEnd).toDateString()}`,
         ownerEmail: s.user?.email ?? null,
+        ownerId: s.user?.id ?? null,
         status: s.status,
       })),
     ]

@@ -8,7 +8,7 @@
  * we send real email via nodemailer. Otherwise we log to console and return
  * success (demo mode) so the rest of the application keeps working.
  */
-import nodemailer from 'nodemailer'
+import nodemailer, { type Transporter } from 'nodemailer'
 import { FROM_NAME, FROM_EMAIL } from '@/lib/brand-config'
 import { isProduction } from '@/lib/demo-mode'
 
@@ -29,10 +29,10 @@ interface SendEmailResult {
 // FROM_NAME / FROM_EMAIL are imported from brand-config so existing deployments
 // can keep their DeployHub-branded sender identity via env vars.
 
-let transporter: nodemailer.Transporter | null = null
+let transporter: Transporter | null = null
 let transporterWarningLogged = false
 
-function getTransporter(): nodemailer.Transporter | null {
+function getTransporter(): Transporter | null {
   if (transporter) return transporter
   const { SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS } = process.env
   if (!SMTP_HOST || !SMTP_PORT || !SMTP_USER || !SMTP_PASS) {

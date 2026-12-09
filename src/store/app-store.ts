@@ -2,6 +2,8 @@ import { create } from 'zustand'
 
 export type AppView = 'landing' | 'auth' | 'dashboard'
 export type DashboardTab = 'overview' | 'hosting' | 'email' | 'domains' | 'deployments' | 'billing' | 'admin' | 'teams' | 'settings' | 'analytics' | 'pipelines' | 'templates' | 'webhooks' | 'github' | 'assistant' | 'monitoring' | 'provisioning' | 'support'
+  // Operator console sections (admins / super admins; see components/operator)
+  | 'dashboard' | 'customers' | 'websites' | 'infrastructure' | 'content' | 'security' | 'team'
 export type AuthMode = 'login' | 'register' | 'forgot-password' | 'reset-password' | 'two-factor'
 
 /**

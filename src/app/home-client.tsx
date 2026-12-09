@@ -9,7 +9,6 @@ import HostingPanel from '@/components/hosting/hosting-panel'
 import DomainsPanel from '@/components/domains/domains-panel'
 import { BillingPanel } from '@/components/billing/billing-panel'
 import { DeploymentsPanel } from '@/components/deployments/deployments-panel'
-import { AdminPanel } from '@/components/admin/admin-panel'
 import SettingsPanel from '@/components/settings/settings-panel'
 import TeamsPanel from '@/components/teams/teams-panel'
 import AnalyticsPanel from '@/components/analytics/analytics-panel'
@@ -50,7 +49,6 @@ import WebhooksPanel from '@/components/webhooks/webhooks-panel'
 import GithubPanel from '@/components/github/github-panel'
 import AssistantPanel from '@/components/assistant/assistant-panel'
 import UptimePanel from '@/components/monitoring/uptime-panel'
-import ProvisioningPanel from '@/components/provisioning/provisioning-panel'
 import SupportPanel from '@/components/support/support-panel'
 import { IncidentBanner } from '@/components/status/incident-banner'
 import { CommandPalette } from '@/components/command-palette'
@@ -63,11 +61,13 @@ import { LanguageSwitcher } from '@/components/ui/language-switcher'
 import { LinkNotice } from '@/components/auth/link-notice'
 import { useEmailLinks } from '@/components/auth/use-email-links'
 import { apiFetch } from '@/store/auth-store'
+import { OperatorShell } from '@/components/operator/operator-shell'
+import { isOperator } from '@/lib/roles'
 
 // ── Sidebar nav items ──────────────────────────────────────────────────
-const NAV_ITEMS: { id: DashboardTab; label: string; icon: React.ElementType; adminOnly?: boolean }[] = [
+// Customers only: operators get the operator console (components/operator).
+const NAV_ITEMS: { id: DashboardTab; label: string; icon: React.ElementType }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-  { id: 'provisioning', label: 'Provisioning', icon: Zap, adminOnly: true },
   { id: 'hosting', label: 'Hosting', icon: Server },
   { id: 'email', label: 'Email Hosting', icon: Mail },
   { id: 'domains', label: 'Domains', icon: Globe },
@@ -76,7 +76,6 @@ const NAV_ITEMS: { id: DashboardTab; label: string; icon: React.ElementType; adm
   { id: 'pipelines', label: 'Pipelines', icon: GitMerge },
   { id: 'billing', label: 'Billing', icon: CreditCard },
   { id: 'webhooks', label: 'Webhooks', icon: Webhook },
-  { id: 'admin', label: 'Admin', icon: Shield, adminOnly: true },
   { id: 'teams', label: 'Teams', icon: Users },
   { id: 'analytics', label: 'Analytics', icon: BarChart3 },
   { id: 'monitoring', label: 'Monitoring', icon: Activity },
@@ -104,14 +103,6 @@ function Dashboard() {
           switch (dashboardTab) {
             case 'overview':
               return <OverviewPanel />
-            case 'provisioning':
-              // Operator-only infra wizard (registers real domains / deploys).
-              // Customers get provisioned by paying, not by driving this.
-              return user?.role === 'admin' || user?.role === 'super_admin' ? (
-                <ProvisioningPanel />
-              ) : (
-                <OverviewPanel />
-              )
             case 'hosting':
               return <HostingPanel />
             case 'email':
@@ -128,8 +119,6 @@ function Dashboard() {
               return <WebhooksPanel />
             case 'github':
               return <GithubPanel />
-            case 'admin':
-              return user?.role === 'admin' || user?.role === 'super_admin' ? <AdminPanel /> : <OverviewPanel />
             case 'teams':
               return <TeamsPanel />
             case 'settings':
@@ -193,7 +182,7 @@ function Dashboard() {
 
         {/* Nav */}
         <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-          {NAV_ITEMS.filter(item => !item.adminOnly || user?.role === 'admin' || user?.role === 'super_admin').map((item) => {
+          {NAV_ITEMS.map((item) => {
             const Icon = item.icon
             const isActive = dashboardTab === item.id
             return (
@@ -562,12 +551,14 @@ export default function HomeClient({
     )
   }
 
-  // Authenticated → Dashboard
+  // Authenticated → Dashboard. Operators (admin / super admin) get the
+  // operator console; during support access the identity is the customer's,
+  // so the customer dashboard (with the support banner) is shown.
   if (isAuthenticated && view === 'dashboard') {
     return (
       <>
         {noticeEl}
-        <Dashboard />
+        {isOperator(user?.role) && !user?.supportSession ? <OperatorShell /> : <Dashboard />}
       </>
     )
   }

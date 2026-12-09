@@ -3,6 +3,7 @@ import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
 import { logAudit } from '@/lib/audit'
 import { getSiteContent } from '@/lib/cms'
+import { validateSiteContentUpdate } from '@/lib/content-schema'
 
 /**
  * Admin guard.
@@ -55,19 +56,25 @@ export async function PUT(request: Request) {
         { status: 400 }
       )
     }
-    const { content } = body
-    if (!content || typeof content !== 'object') {
-      return NextResponse.json({ error: 'content object is required' }, { status: 400 })
+    const { content } = body as { content?: unknown }
+    // Keys must be in the content schema (or an existing / well-formed custom
+    // key) and values are length-capped by field type; JSON fields must parse.
+    const existing = new Set(
+      (await db.siteContent.findMany({ select: { key: true } })).map((r) => r.key)
+    )
+    const checked = validateSiteContentUpdate(content, existing)
+    if (!checked.ok) {
+      return NextResponse.json({ error: checked.error, keys: checked.keys }, { status: 400 })
     }
 
-    const entries = Object.entries(content) as [string, string][]
+    const entries = checked.entries
     const updatedKeys: string[] = []
 
     for (const [key, value] of entries) {
       await db.siteContent.upsert({
         where: { key },
-        update: { value: String(value), updatedBy: user.userId },
-        create: { key, value: String(value), updatedBy: user.userId },
+        update: { value, updatedBy: user.userId },
+        create: { key, value, updatedBy: user.userId },
       })
       updatedKeys.push(key)
     }
@@ -76,6 +83,7 @@ export async function PUT(request: Request) {
       userId: user.userId,
       action: 'cms.site-content.update',
       resource: 'SiteContent',
+      req: request,
       metadata: { keys: updatedKeys },
     })
 

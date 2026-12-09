@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
+import { moneyForCurrency, currenciesIn } from '@/lib/revenue'
 
 export async function GET(request: Request) {
   try {
@@ -30,24 +31,38 @@ export async function GET(request: Request) {
       )
     }
 
+    const now = new Date()
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1)
+
     const [
       totalUsers,
       totalProjects,
       totalDomains,
       totalServers,
-      paymentStats,
       activeProjects,
+      completedPayments,
+      invoices,
+      transactions,
+      refunds,
     ] = await Promise.all([
       db.user.count(),
       db.project.count(),
       db.domain.count(),
       db.server.count(),
-      db.payment.aggregate({
-        _sum: { amount: true },
-        _count: true,
-        where: { status: 'completed' },
-      }),
       db.project.count({ where: { status: 'running' } }),
+      db.payment.count({ where: { status: 'completed' } }),
+      // Money comes from invoices (cash received, per currency) and the
+      // completed Transaction ledger — not only checkout Payment rows, which
+      // miss bank transfers recorded on invoices and renewals.
+      db.invoice.findMany({
+        where: { status: { in: ['paid', 'partially_paid', 'refunded'] } },
+        select: { status: true, type: true, currency: true, total: true, amountPaid: true, creditApplied: true },
+      }),
+      db.transaction.findMany({
+        where: { status: 'completed', createdAt: { gte: monthStart } },
+        select: { amount: true, currency: true, status: true, gateway: true, createdAt: true },
+      }),
+      db.refund.findMany({ select: { amount: true, currency: true, status: true, createdAt: true } }),
     ])
 
     // Get recent signups (last 30 days)
@@ -61,16 +76,24 @@ export async function GET(request: Request) {
       where: { status: 'active' },
     })
 
-    // Get monthly revenue (current month)
-    const now = new Date()
-    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1)
-    const monthlyRevenue = await db.payment.aggregate({
-      _sum: { amount: true },
-      where: {
-        status: 'completed',
-        createdAt: { gte: monthStart },
-      },
+    const currencies = currenciesIn([invoices, transactions])
+    const revenueByCurrency = (currencies.length ? currencies : ['USD']).map((currency) => {
+      const m = moneyForCurrency({
+        currency,
+        since: monthStart,
+        invoices,
+        transactions,
+        refunds,
+        subscriptions: [],
+      })
+      return {
+        currency,
+        // Net of refunds, cash only (wallet credit spent is not new revenue).
+        totalRevenue: m.netRevenueAllTime,
+        monthlyRevenue: m.revenuePeriod,
+      }
     })
+    const primary = revenueByCurrency[0]!
 
     return NextResponse.json({
       stats: {
@@ -81,9 +104,12 @@ export async function GET(request: Request) {
         totalDomains,
         totalServers,
         activeSubscriptions,
-        totalRevenue: paymentStats._sum.amount || 0,
-        totalPayments: paymentStats._count,
-        monthlyRevenue: monthlyRevenue._sum.amount || 0,
+        // Primary (most used) currency; every currency is in revenueByCurrency.
+        currency: primary.currency,
+        totalRevenue: primary.totalRevenue,
+        monthlyRevenue: primary.monthlyRevenue,
+        revenueByCurrency,
+        totalPayments: completedPayments,
       },
     })
   } catch (error) {

@@ -72,6 +72,8 @@ export async function PATCH(
     }
 
     const body = patchSchema.parse(await request.json())
+    // Support access may not take over a mailbox by setting its password.
+    if (body.password !== undefined && auth.impersonatedBy) return NextResponse.json({ error: 'Not available during support access', code: 'SUPPORT_ACCESS' }, { status: 403 })
     // Only a password change spends the budget; renaming or resizing does not.
     if (body.password !== undefined) {
       const limited = limitEmailMutation('mailboxPassword', auth.userId, address)

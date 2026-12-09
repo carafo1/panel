@@ -12,6 +12,9 @@ import {
 } from '@/lib/usage'
 
 /** Admin usage metering: current usage, history, limit checks, reset. */
+
+/** Rows in the overview (each costs a limit check). */
+const USAGE_OVERVIEW_LIMIT = 200
 async function requireAdmin(request: Request): Promise<{
   decoded: { userId: string; email: string; role: string }
 } | null> {
@@ -47,14 +50,19 @@ export async function GET(request: Request) {
       return NextResponse.json({ user, usage, history, limits })
     }
 
-    // Overview: one row per customer with an active subscription.
+    // Overview: one row per customer with an active subscription. Capped, and
+    // the response says so: a silently truncated list hid customers who were
+    // over their limits.
+    const where = { status: { in: ['active', 'trialing', 'past_due'] } }
+    const totalSubscriptions = await db.subscription.count({ where })
     const subs = await db.subscription.findMany({
-      where: { status: { in: ['active', 'trialing', 'past_due'] } },
+      where,
       include: {
         user: { select: { id: true, name: true, email: true } },
         plan: { select: { name: true } },
       },
-      take: 200,
+      orderBy: { createdAt: 'asc' },
+      take: USAGE_OVERVIEW_LIMIT,
     })
 
     const rows: Array<Record<string, unknown> & { overCount: number }> = []
@@ -79,6 +87,9 @@ export async function GET(request: Request) {
     return NextResponse.json({
       customers: rows,
       overLimitCount: rows.filter((r) => r.overCount > 0).length,
+      total: totalSubscriptions,
+      truncated: totalSubscriptions > rows.length,
+      limit: USAGE_OVERVIEW_LIMIT,
     })
   } catch (error) {
     console.error('[admin/usage] GET failed:', error)

@@ -5,7 +5,7 @@
  * price change (POST /api/admin/broadcast). Sending is irreversible, so the
  * flow is always: write → preview who it reaches → confirm.
  */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Megaphone, Loader2, Users, Send } from 'lucide-react'
 import { toast } from 'sonner'
 import { apiFetch } from '@/store/auth-store'
@@ -56,6 +56,30 @@ export function BroadcastPanel() {
   const [sendEmail, setSendEmail] = useState(false)
   const [preview, setPreview] = useState<Preview | null>(null)
   const [busy, setBusy] = useState<'preview' | 'send' | null>(null)
+  // One key per composed broadcast: a double-click or a retried request is
+  // recognised by the server and never sent twice.
+  const [idemKey, setIdemKey] = useState(() => crypto.randomUUID())
+  const [job, setJob] = useState<{
+    id: string
+    status: string
+    progress: { total: number; nextIndex: number; notified: number; emailed: number; failed: number; done: boolean }
+  } | null>(null)
+
+  // Background sending: poll progress until the job finishes.
+  useEffect(() => {
+    if (!job || job.status === 'completed' || job.status === 'failed') return
+    const t = setTimeout(async () => {
+      try {
+        const r = await apiFetch<{ status: string; progress: NonNullable<typeof job>['progress'] }>(
+          `/admin/broadcast?jobId=${encodeURIComponent(job.id)}`
+        )
+        setJob({ id: job.id, status: r.status, progress: r.progress })
+      } catch {
+        /* keep the last known progress; the next tick retries */
+      }
+    }, 2000)
+    return () => clearTimeout(t)
+  }, [job])
 
   const valid = title.trim().length >= 3 && message.trim().length >= 3
   const body = (confirm: boolean) =>
@@ -76,9 +100,18 @@ export function BroadcastPanel() {
   const doSend = async () => {
     setBusy('send')
     try {
-      const r = await apiFetch<{ message: string; failed: number }>('/admin/broadcast', { method: 'POST', body: body(true) })
-      if (r.failed) toast.warning(r.message)
+      const r = await apiFetch<{ message: string; jobId: string; duplicate: boolean; recipientCount: number }>(
+        '/admin/broadcast',
+        { method: 'POST', body: body(true), headers: { 'Idempotency-Key': idemKey } }
+      )
+      if (r.duplicate) toast.warning(r.message)
       else toast.success(r.message)
+      setJob({
+        id: r.jobId,
+        status: 'queued',
+        progress: { total: r.recipientCount, nextIndex: 0, notified: 0, emailed: 0, failed: 0, done: false },
+      })
+      setIdemKey(crypto.randomUUID())
       setPreview(null)
       setTitle('')
       setMessage('')
@@ -102,6 +135,15 @@ export function BroadcastPanel() {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
+        {job && (
+          <div role="status" aria-live="polite" className="rounded-md border p-3 text-sm">
+            {job.status === 'completed'
+              ? `Broadcast sent: ${job.progress.notified} notified${job.progress.emailed ? `, ${job.progress.emailed} emailed` : ''}${job.progress.failed ? `, ${job.progress.failed} failed` : ''}.`
+              : job.status === 'failed'
+                ? `Broadcast stopped after ${job.progress.nextIndex} of ${job.progress.total}. It will not be re-sent to those already reached; check Jobs to retry.`
+                : `Sending in the background: ${job.progress.nextIndex} of ${job.progress.total} processed…`}
+          </div>
+        )}
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-1.5">
             <Label htmlFor="bc-audience">Send to</Label>

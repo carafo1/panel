@@ -69,6 +69,8 @@ export async function POST(
     if (!address) {
       return NextResponse.json({ error: 'Mailbox not found' }, { status: 404 })
     }
+    // An app password is a mailbox credential: never minted during support access.
+    if (auth.impersonatedBy) return NextResponse.json({ error: 'Not available during support access', code: 'SUPPORT_ACCESS' }, { status: 403 })
     if (service.status !== 'active') {
       return NextResponse.json(
         { error: 'This email service is not active.' },

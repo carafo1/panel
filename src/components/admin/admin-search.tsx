@@ -17,6 +17,7 @@ interface Result {
   title: string
   subtitle?: string | null
   ownerEmail?: string | null
+  ownerId?: string | null
   status?: string | null
 }
 
@@ -39,7 +40,7 @@ const LABELS: Record<Result['type'], string> = {
   subscription: 'Subscription',
 }
 
-export function AdminSearch({ onOpenCustomer }: { onOpenCustomer: (email: string) => void }) {
+export function AdminSearch({ onOpenCustomer }: { onOpenCustomer: (email: string, ownerId: string | null) => void }) {
   const [q, setQ] = useState('')
   const [results, setResults] = useState<Result[] | null>(null)
   const [loading, setLoading] = useState(false)
@@ -79,7 +80,7 @@ export function AdminSearch({ onOpenCustomer }: { onOpenCustomer: (email: string
 
   const pick = (r: Result) => {
     const email = r.ownerEmail || (r.type === 'user' ? r.title : null)
-    if (email) onOpenCustomer(email)
+    if (email) onOpenCustomer(email, r.ownerId || (r.type === 'user' ? r.id : null))
     setOpen(false)
   }
 

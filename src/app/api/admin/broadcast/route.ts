@@ -15,14 +15,28 @@
  * opt-in per broadcast, because most announcements do not warrant landing in
  * everyone's inbox, and a mail server that suddenly emits hundreds of
  * identical messages is how a sending domain gets a reputation problem.
+ *
+ * **Sent in the background, exactly once.** Confirming enqueues a
+ * `send_broadcast` job (lib/broadcast) and returns 202 with its id; the job
+ * sends in chunks and saves its progress, so a crash resumes rather than
+ * re-sending. An idempotency key (Idempotency-Key header or `idempotencyKey`,
+ * or a digest of the content for 10 minutes) makes a retried request return
+ * the same broadcast instead of a second one.
+ *
+ * GET /api/admin/broadcast?jobId=…  → progress of one broadcast.
  */
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { db } from '@/lib/db'
 import { requireAdminRole } from '@/lib/auth'
 import { logAudit } from '@/lib/audit'
-import { createNotification } from '@/lib/notifications'
-import { sendEmail } from '@/lib/email'
+import {
+  resolveRecipients,
+  broadcastKey,
+  enqueueBroadcast,
+  readProgress,
+  BROADCAST_JOB_TYPE,
+} from '@/lib/broadcast'
 
 const schema = z.object({
   title: z.string().min(3).max(120),
@@ -35,45 +49,25 @@ const schema = z.object({
   sendEmail: z.boolean().default(false),
   /** Must be true to actually send. Absent = preview only. */
   confirm: z.boolean().default(false),
+  idempotencyKey: z.string().max(200).optional(),
 })
 
-type Audience = z.infer<typeof schema>['audience']
-
-/** Resolve an audience to real recipients. */
-async function resolveRecipients(audience: Audience) {
-  const select = { id: true, email: true, name: true, status: true }
-
-  switch (audience) {
-    case 'all':
-      return db.user.findMany({ select })
-    case 'suspended':
-      return db.user.findMany({
-        where: { status: { in: ['suspended', 'fraud'] } },
-        select,
-      })
-    case 'with-hosting':
-      return db.user.findMany({
-        where: { status: 'active', projects: { some: {} } },
-        select,
-      })
-    case 'with-email':
-      return db.user.findMany({
-        where: { status: 'active', emailServices: { some: {} } },
-        select,
-      })
-    case 'paying':
-      return db.user.findMany({
-        where: {
-          status: 'active',
-          subscriptions: { some: { status: { in: ['active', 'trialing'] } } },
-        },
-        select,
-      })
-    case 'active':
-    default:
-      // The sane default: people who can actually log in and read it.
-      return db.user.findMany({ where: { status: 'active' }, select })
+export async function GET(request: Request) {
+  const auth = await requireAdminRole(request)
+  if (!auth) return NextResponse.json({ error: 'Admin access required' }, { status: 403 })
+  const jobId = new URL(request.url).searchParams.get('jobId') || ''
+  if (!jobId) return NextResponse.json({ error: 'jobId is required' }, { status: 400 })
+  const job = await db.jobQueue.findUnique({ where: { id: jobId } })
+  if (!job || job.type !== BROADCAST_JOB_TYPE) {
+    return NextResponse.json({ error: 'Broadcast not found' }, { status: 404 })
   }
+  let total = 0
+  try {
+    total = (JSON.parse(job.payload).recipientIds || []).length
+  } catch {
+    /* unreadable payload: progress shows 0 */
+  }
+  return NextResponse.json({ jobId: job.id, status: job.status, error: job.error, progress: readProgress(job.result, total) })
 }
 
 export async function POST(request: Request) {
@@ -108,69 +102,64 @@ export async function POST(request: Request) {
       })
     }
 
-    // ── Send ──
-    let notified = 0
-    let emailed = 0
-    const failures: string[] = []
+    // ── Send (background job, once per idempotency key) ──
+    const { key, derived } = broadcastKey({
+      clientKey: request.headers.get('idempotency-key') || body.idempotencyKey || null,
+      adminUserId: auth.userId,
+      title: body.title,
+      message: body.message,
+      audience: body.audience,
+      sendEmail: body.sendEmail,
+    })
+    const { jobId, duplicate } = await enqueueBroadcast(
+      {
+        title: body.title,
+        message: body.message,
+        type: body.type,
+        audience: body.audience,
+        sendEmail: body.sendEmail,
+        recipientIds: recipients.map((r) => r.id),
+        adminUserId: auth.userId,
+        idempotencyKey: key,
+      },
+      derived
+    )
 
-    for (const r of recipients) {
-      try {
-        await createNotification({
-          userId: r.id,
+    if (!duplicate) {
+      await logAudit({
+        userId: auth.userId,
+        action: 'admin.broadcast',
+        resource: 'user',
+        resourceId: jobId,
+        req: request,
+        metadata: {
           title: body.title,
-          message: body.message,
-          type: body.type,
-        })
-        notified++
-      } catch {
-        failures.push(`notify ${r.email}`)
-      }
-
-      if (body.sendEmail && r.email) {
-        try {
-          await sendEmail({
-            to: r.email,
-            subject: body.title,
-            html: `<p>Hi ${r.name || 'there'},</p><p>${body.message
-              .replace(/&/g, '&amp;')
-              .replace(/</g, '&lt;')
-              .replace(/\n/g, '<br>')}</p><p>— Apsamo Technology</p>`,
-          })
-          emailed++
-        } catch {
-          failures.push(`email ${r.email}`)
-        }
-      }
+          audience: body.audience,
+          recipients: recipients.length,
+          sendEmail: body.sendEmail,
+          jobId,
+        },
+      }).catch(() => {})
+      // Start now rather than waiting for the worker's next tick. The job
+      // claim is atomic, so the worker picking it up too is harmless.
+      void import('@/lib/automation')
+        .then((m) => m.processJob(jobId, { enforceMaxAttempts: true }))
+        .catch((err) => console.error('[broadcast] immediate start failed; the worker will run it:', err))
     }
 
-    await logAudit({
-      userId: auth.userId,
-      action: 'admin.broadcast',
-      resource: 'user',
-      resourceId: 'broadcast',
-      req: request,
-      status: failures.length ? 'failure' : 'success',
-      metadata: {
-        title: body.title,
-        audience: body.audience,
-        recipients: recipients.length,
-        notified,
-        emailed,
-        failures: failures.slice(0, 20),
+    return NextResponse.json(
+      {
+        queued: true,
+        duplicate,
+        jobId,
+        recipientCount: recipients.length,
+        message: duplicate
+          ? 'This broadcast was already sent or is being sent — it was not queued again.'
+          : `Sending to ${recipients.length} customer(s) in the background` +
+            (body.sendEmail ? ' (panel and email).' : ' (panel only).'),
       },
-    }).catch(() => {})
-
-    return NextResponse.json({
-      sent: true,
-      recipientCount: recipients.length,
-      notified,
-      emailed,
-      failed: failures.length,
-      message:
-        `Notified ${notified} customer(s)` +
-        (body.sendEmail ? `, emailed ${emailed}` : '') +
-        (failures.length ? `. ${failures.length} failed — see the audit log.` : '.'),
-    })
+      { status: duplicate ? 200 : 202 }
+    )
   } catch (err) {
     if (err instanceof z.ZodError) {
       return NextResponse.json(
