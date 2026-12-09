@@ -17,10 +17,14 @@ import { runTransferPipeline } from '@/lib/domain-automation'
 import { createDomainOrder } from '@/lib/domain-checkout'
 import { withRateLimit } from '@/lib/rate-limit'
 import { requireVerifiedEmail } from '@/lib/require-verified'
+import { maintenanceBlock } from '@/lib/platform-settings'
 
 async function postHandler(request: Request) {
   const user = await authenticateRequest(request)
   if (!user) return apiError.unauthorized()
+  // Maintenance mode can pause new orders (Settings → Platform); operators are never blocked.
+  const paused = await maintenanceBlock('orders', user.role)
+  if (paused) return paused
 
   try {
     const body = await request.json().catch(() => null)

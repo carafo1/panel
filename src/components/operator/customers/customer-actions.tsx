@@ -69,6 +69,8 @@ export function CustomerActions({ data, reload, onOpenTab }: { data: Customer360
   const [busy, setBusy] = useState(false)
   const [roleOpen, setRoleOpen] = useState(false)
   const [role, setRole] = useState(c.role)
+  const [roleReason, setRoleReason] = useState('')
+  const operatorChange = isOperator(role) || isOperator(c.role)
 
   const run = async (fn: () => Promise<{ message?: string } | void>, fallback: string, after: 'reload' | 'leave' = 'reload') => {
     setBusy(true)
@@ -160,7 +162,10 @@ export function CustomerActions({ data, reload, onOpenTab }: { data: Customer360
   const saveRole = async () => {
     setRoleOpen(false)
     if (role === c.role) return
-    await run(() => apiFetch(`/admin/users/${c.id}/role`, { method: 'PATCH', body: JSON.stringify({ role }) }), `Role changed to ${roleLabel(role)}`)
+    await run(
+      () => apiFetch(`/admin/users/${c.id}/role`, { method: 'PATCH', body: JSON.stringify({ role, reason: roleReason.trim() || undefined }) }),
+      `Role changed to ${roleLabel(role)}`
+    )
   }
 
   const suspended = c.status !== 'active'
@@ -206,7 +211,7 @@ export function CustomerActions({ data, reload, onOpenTab }: { data: Customer360
             <LogOut className="size-4" /> Sign out all devices
           </DropdownMenuItem>
           {superAdmin && (
-            <DropdownMenuItem disabled={!canManage} onClick={() => { setRole(c.role); setRoleOpen(true) }}>
+            <DropdownMenuItem disabled={!canManage} onClick={() => { setRole(c.role); setRoleReason(''); setRoleOpen(true) }}>
               <UserCog className="size-4" /> Change role…
             </DropdownMenuItem>
           )}
@@ -256,11 +261,25 @@ export function CustomerActions({ data, reload, onOpenTab }: { data: Customer360
               ))}
             </select>
           </div>
+          {operatorChange && (
+            <div className="space-y-1.5">
+              <Label htmlFor="c360-role-reason">Reason (kept in the audit log)</Label>
+              <textarea
+                id="c360-role-reason"
+                rows={2}
+                maxLength={500}
+                className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                placeholder="e.g. Joining the support rota from Monday"
+                value={roleReason}
+                onChange={(e) => setRoleReason(e.target.value)}
+              />
+            </div>
+          )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setRoleOpen(false)}>
               Cancel
             </Button>
-            <Button onClick={() => void saveRole()} disabled={role === c.role}>
+            <Button onClick={() => void saveRole()} disabled={role === c.role || (operatorChange && roleReason.trim().length < 3)}>
               Save role
             </Button>
           </DialogFooter>

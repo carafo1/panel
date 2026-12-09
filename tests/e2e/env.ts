@@ -67,6 +67,14 @@ export function e2eEnv(): Record<string, string> {
     NO_REPLY_EMAIL: 'no-reply@apsamo.test',
     ALERT_EMAIL: '',
     LE_EMAIL: 'admin@apsamo.test',
+    // Belt and braces for the registrar: even if a Dynadot key reaches this
+    // process some other way (a key saved in Admin, an inherited shell
+    // variable, Prisma refilling an unset variable from .env), the panel
+    // treats the registrar as not configured and sends nothing to it.
+    // (The leak seen before: applyDynadotSettings() deleted the blanked
+    // DYNADOT_API_KEY at startup and the next PrismaClient refilled it from
+    // the developer's .env — fixed in lib/dynadot-settings setEnv.)
+    REGISTRAR_OFFLINE: '1',
     // Every server operation is simulated: no Docker, no SSH, no VPS.
     VPS_DEMO_MODE: '1',
     STORAGE_ROOT: join(E2E_DIR, 'storage'),

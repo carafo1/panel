@@ -142,7 +142,7 @@ describe('API keys and admin routes', () => {
 
     // Role change → keys revoked.
     const res = await roleRoute.PATCH(
-      authed(superAdmin.token, `/api/admin/users/${owner.id}/role`, { method: 'PATCH', body: JSON.stringify({ role: 'admin' }) }),
+      authed(superAdmin.token, `/api/admin/users/${owner.id}/role`, { method: 'PATCH', body: JSON.stringify({ role: 'admin', reason: 'Joining the operator team' }) }),
       params({ userId: owner.id })
     )
     expect(res.status).toBe(200)

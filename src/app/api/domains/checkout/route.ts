@@ -17,6 +17,7 @@
  */
 import { NextResponse } from 'next/server'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
+import { maintenanceBlock } from '@/lib/platform-settings'
 import { db } from '@/lib/db'
 import {
   createDomainOrder,
@@ -144,6 +145,10 @@ async function postHandler(request: Request) {
         { status: 401 }
       )
     }
+
+    // Maintenance mode can pause new orders (Settings → Platform); operators are never blocked.
+    const paused = await maintenanceBlock('orders', decoded.role)
+    if (paused) return paused
 
     const user = await db.user.findUnique({ where: { id: decoded.userId } })
     if (!user) {

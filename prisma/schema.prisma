@@ -515,6 +515,13 @@ model Project {
   stagingSyncedAt    DateTime?
   stagingPushedAt    DateTime?
 
+  /// Who suspended this site, when status is "suspended": "operator" (an
+  /// operator suspended this one site, e.g. abuse) or "account" (the account
+  /// or billing cascade). Account / billing reinstatement only brings back
+  /// sites it took down itself; an operator suspension needs an operator
+  /// unsuspend. Null on sites suspended before this existed (= account).
+  suspendedBy        String?
+
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
@@ -2148,4 +2155,31 @@ model AdminNote {
   author User? @relation("AdminNoteAuthor", fields: [authorId], references: [id], onDelete: SetNull)
 
   @@index([userId, createdAt])
+}
+
+/// An invitation to join the operator team (admin / super admin). The token
+/// is single-use and only its SHA-256 is stored. Accepting creates the account
+/// with role "user"; the invited role is granted only once the invitee has
+/// turned on two-factor authentication (lib/operator-team.ts).
+model OperatorInvitation {
+  id           String    @id @default(cuid())
+  /// Lower-cased address the invitation was sent to.
+  email        String
+  /// admin | super_admin
+  role         String
+  tokenHash    String
+  /// pending | awaiting_2fa | active | revoked | expired
+  status       String    @default("pending")
+  invitedById  String?
+  /// The account created when the invitation was accepted.
+  userId       String?
+  expiresAt    DateTime
+  acceptedAt   DateTime?
+  activatedAt  DateTime?
+  revokedAt    DateTime?
+  createdAt    DateTime  @default(now())
+
+  @@index([tokenHash])
+  @@index([email, status])
+  @@index([userId, status])
 }

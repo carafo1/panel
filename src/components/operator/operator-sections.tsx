@@ -1,18 +1,16 @@
 'use client'
 
 /**
- * Renders one operator-console section. Dashboard and Customers are the new
- * operator screens; the other sections host the existing admin panels, grouped
+ * Renders one operator-console section. Dashboard, Customers, Websites,
+ * Domains, Security & audit, Admin team and Settings → Platform are operator
+ * screens; the other sections host the existing admin panels, grouped
  * by job, with their own sub-tabs (kept in the URL as ?sub=…). Panels load on
  * demand so the console does not ship every admin screen up front.
  */
 import dynamic from 'next/dynamic'
 import type { ReactNode } from 'react'
-import { Clock } from 'lucide-react'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { Button } from '@/components/ui/button'
-import { LoadingRows, PageHeader, useOperatorNav } from './ui'
+import { LoadingRows, PageHeader } from './ui'
 import type { OperatorSection } from './operator-nav'
 
 const loading = () => <LoadingRows rows={6} label="Loading section" />
@@ -56,6 +54,14 @@ const CloudflareAdminCard = lazy(() => import('@/components/admin/cloudflare-adm
 
 const SettingsPanel = lazy(() => import('@/components/settings/settings-panel'))
 
+const AuditLog = lazy(() => import('./security/audit-log').then((m) => m.AuditLog))
+const SignInSecurity = lazy(() => import('./security/sign-in-security').then((m) => m.SignInSecurity))
+const OperatorSessions = lazy(() => import('./security/operator-sessions').then((m) => m.OperatorSessions))
+const SupportAccessLog = lazy(() => import('./security/support-access-log').then((m) => m.SupportAccessLog))
+const ApiKeysOverview = lazy(() => import('./security/api-keys-overview').then((m) => m.ApiKeysOverview))
+const TeamSection = lazy(() => import('./team/team-section').then((m) => m.TeamSection))
+const PlatformSettings = lazy(() => import('./platform/platform-settings').then((m) => m.PlatformSettings))
+
 interface SubTab {
   id: string
   label: string
@@ -86,23 +92,6 @@ function SectionTabs({ label, tabs, sub, onSub }: { label: string; tabs: SubTab[
   )
 }
 
-/** For sections that are planned but not built yet. Says so plainly. */
-function ComingNext({ title, body, children }: { title: string; body: string; children?: ReactNode }) {
-  return (
-    <Card>
-      <CardHeader>
-        <div className="flex items-center gap-2 text-muted-foreground">
-          <Clock className="size-4" aria-hidden />
-          <span className="text-xs font-medium uppercase tracking-wide">Coming next</span>
-        </div>
-        <CardTitle className="text-base">{title}</CardTitle>
-        <CardDescription>{body}</CardDescription>
-      </CardHeader>
-      {children && <CardContent className="flex flex-wrap gap-2">{children}</CardContent>}
-    </Card>
-  )
-}
-
 export function OperatorSectionView({
   section,
   sub,
@@ -124,8 +113,6 @@ export function OperatorSectionView({
   isSuperAdmin: boolean
   onSub: (sub: string) => void
 }) {
-  const navigate = useOperatorNav()
-
   switch (section) {
     case 'dashboard':
       return <OperatorDashboard />
@@ -267,32 +254,24 @@ export function OperatorSectionView({
     case 'security':
       return (
         <div className="space-y-4">
-          <PageHeader title="Security & audit" description="Who did what, sign-in activity and security events." />
-          <ComingNext
-            title="Platform audit log and security events"
-            body="A searchable, filterable audit log across all accounts is being built. The latest events already show on the Dashboard, and each customer's audit trail is in Customer 360 → Audit."
-          >
-            <Button variant="outline" size="sm" onClick={() => navigate({ section: 'dashboard' })}>
-              Recent activity
-            </Button>
-          </ComingNext>
+          <PageHeader title="Security & audit" description="Who did what, sign-in activity, operator and support sessions, and API keys." />
+          <SectionTabs
+            label="Security"
+            sub={sub}
+            onSub={onSub}
+            tabs={[
+              { id: 'audit', label: 'Audit log', render: () => <AuditLog isSuperAdmin={isSuperAdmin} /> },
+              { id: 'sign-ins', label: 'Sign-ins', render: () => <SignInSecurity /> },
+              { id: 'sessions', label: 'Operator sessions', render: () => <OperatorSessions /> },
+              { id: 'support', label: 'Support access', render: () => <SupportAccessLog /> },
+              { id: 'api-keys', label: 'API keys', render: () => <ApiKeysOverview /> },
+            ]}
+          />
         </div>
       )
 
     case 'team':
-      return (
-        <div className="space-y-4">
-          <PageHeader title="Admin team" description="Operator accounts, roles and their two-factor status." />
-          <ComingNext
-            title="Team management"
-            body="Inviting operators and managing roles from here is being built. Operator accounts can already be listed and opened from Customers with the Operators filter."
-          >
-            <Button variant="outline" size="sm" onClick={() => navigate({ section: 'customers', sub: 'operators' })}>
-              Show operator accounts
-            </Button>
-          </ComingNext>
-        </div>
-      )
+      return <TeamSection />
 
     case 'settings':
       return (
@@ -306,16 +285,7 @@ export function OperatorSectionView({
               {
                 id: 'platform',
                 label: 'Platform',
-                render: () => (
-                  <ComingNext
-                    title="Platform settings"
-                    body="Brand, email delivery and security policy settings in one place are being built. Registrar and Cloudflare settings are under Domains → Registrar & DNS; payment settings under Billing."
-                  >
-                    <Button variant="outline" size="sm" onClick={() => navigate({ section: 'domains', sub: 'registrar' })}>
-                      Registrar & DNS
-                    </Button>
-                  </ComingNext>
-                ),
+                render: () => <PlatformSettings />,
               },
             ]}
           />

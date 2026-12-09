@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
 import { db } from '@/lib/db'
 import { renderInvoicePdf } from '@/lib/pdf'
-import { FROM_NAME, BRAND_DOMAIN, BILLING_EMAIL } from '@/lib/brand-config'
+import { invoiceSeller } from '@/lib/platform-settings'
 
 /**
  * GET /api/invoices/:id/pdf
@@ -93,11 +93,8 @@ export async function GET(
       notes: invoice.notes,
       items,
       customer: { name: invoice.user?.name, email: invoice.user?.email || '' },
-      brand: {
-        name: FROM_NAME,
-        domain: BRAND_DOMAIN,
-        email: BILLING_EMAIL,
-      },
+      // Seller details: Settings → Platform, falling back to the env values.
+      brand: await invoiceSeller(),
       periodStart: invoice.periodStart,
       periodEnd: invoice.periodEnd,
       isCreditNote: invoice.type === 'credit_note',

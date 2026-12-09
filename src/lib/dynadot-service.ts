@@ -32,6 +32,7 @@
 import {
   isDynadotDemoMode,
   isDynadotSimulated,
+  dynadotApiKey,
   RegistrarNotConfiguredError,
   RegistrarUnknownOutcomeError,
   isRegistrarUnknownOutcome,
@@ -249,7 +250,7 @@ class DynadotService {
   // Read on every call, not once at startup: keys saved in Admin
   // (lib/dynadot-settings) replace process.env while the server runs.
   private get apiKey(): string | null {
-    return process.env.DYNADOT_API_KEY || null
+    return dynadotApiKey()
   }
 
   /**

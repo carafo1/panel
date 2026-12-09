@@ -85,7 +85,7 @@ export async function stopUserWebsites(
     // unreachable): the status is what stops the customer redeploying it and
     // what tells reinstatement to bring it back. The failure is reported.
     await db.project
-      .update({ where: { id: p.id }, data: { status: SUSPENDED_PROJECT_STATUS } })
+      .update({ where: { id: p.id }, data: { status: SUSPENDED_PROJECT_STATUS, suspendedBy: 'account' } })
       .catch(() => {})
   }
   return result
@@ -198,7 +198,15 @@ export async function restoreUserWebsites(
   // Only projects that actually have something deployed are worth rebuilding.
   const projects = await db.project
     .findMany({
-      where: { userId, status: { in: statuses }, deployPath: { not: null } },
+      where: {
+        userId,
+        status: { in: statuses },
+        deployPath: { not: null },
+        // A site an operator suspended on its own (abuse) stays down until an
+        // operator unsuspends it; reinstating the account or the plan must not
+        // bring it back. (OR with null: NOT 'operator' alone drops NULL rows.)
+        OR: [{ suspendedBy: null }, { suspendedBy: { not: 'operator' } }],
+      },
       select: { id: true, name: true, sourceBranch: true },
     })
     .catch(() => [])

@@ -22,9 +22,18 @@ const API_BASE = 'https://api.dynadot.com/api3.json'
 /** Abort a registrar request that has not answered in this long. */
 export const DYNADOT_REQUEST_TIMEOUT_MS = 30_000
 
-function getApiKey(): string | null {
+/**
+ * The registrar key in effect, or null. REGISTRAR_OFFLINE=1 forces null no
+ * matter where a key came from (.env, a key saved in Admin, an inherited
+ * shell variable): the e2e server sets it so a test run can never reach the
+ * real registrar, whatever the developer's machine has configured.
+ */
+export function dynadotApiKey(): string | null {
+  if ((process.env.REGISTRAR_OFFLINE || '').trim() === '1') return null
   return process.env.DYNADOT_API_KEY || null
 }
+
+const getApiKey = dynadotApiKey
 
 // ─── Registrar safety primitives (shared with lib/dynadot-service) ───────────
 

@@ -128,7 +128,8 @@ export interface InvoicePdfData {
     total: number
   }>
   customer: { name?: string | null; email: string }
-  brand: { name: string; domain: string; email?: string | null }
+  /** lines: legal address / tax id under the seller (Settings → Platform). */
+  brand: { name: string; domain: string; email?: string | null; lines?: string[] }
   periodStart?: Date | null
   periodEnd?: Date | null
   isCreditNote?: boolean
@@ -159,6 +160,10 @@ export function renderInvoicePdf(d: InvoicePdfData): Buffer {
   y += 12
   if (d.brand.email) p.text(L, y, d.brand.email, { size: 9, gray: 0.45 })
   p.textRight(R, y, `Status: ${d.status.toUpperCase()}`, { size: 9, gray: 0.45 })
+  for (const line of (d.brand.lines ?? []).slice(0, 6)) {
+    y += 11
+    p.text(L, y, line.slice(0, 90), { size: 9, gray: 0.45 })
+  }
 
   y += 24
   p.line(L, y, R, y)
