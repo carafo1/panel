@@ -30,9 +30,17 @@ function envOriginal() {
   return g.__dynadotEnvOriginal
 }
 
+/**
+ * Restore exactly what was there. An EMPTY original stays empty rather than
+ * being deleted: Prisma fills every UNSET variable from the project's .env
+ * whenever a client is constructed, so deleting a deliberately blanked key
+ * (the e2e server and the scenario tests blank DYNADOT_API_KEY) let the next
+ * PrismaClient bring the developer's real key back, and the e2e run reached
+ * the live registrar.
+ */
 function setEnv(name: string, value: string | undefined) {
-  if (value) process.env[name] = value
-  else delete process.env[name]
+  if (value === undefined) delete process.env[name]
+  else process.env[name] = value
 }
 
 async function readSaved(): Promise<{ key: string | null; secret: string | null }> {
@@ -108,8 +116,8 @@ export async function clearDynadotSettings() {
  * knows exactly what to add to Dynadot's API allow-list.
  */
 export async function testDynadot(): Promise<{ ok: boolean; message: string; blockedIp: string | null }> {
-  if (!process.env.DYNADOT_API_KEY) return { ok: false, message: 'No Dynadot API key is set.', blockedIp: null }
-  const { searchDomains } = await import('@/lib/dynadot')
+  const { searchDomains, dynadotApiKey } = await import('@/lib/dynadot')
+  if (!dynadotApiKey()) return { ok: false, message: 'No Dynadot API key is set.', blockedIp: null }
   try {
     await searchDomains([`apsamo-connection-check-${crypto.randomBytes(3).toString('hex')}.com`])
     return { ok: true, message: 'Dynadot accepted the key from this server.', blockedIp: null }

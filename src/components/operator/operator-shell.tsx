@@ -27,6 +27,7 @@ import { NotificationCenter } from '@/components/notifications/notification-cent
 import { CommandPalette } from '@/components/command-palette'
 import { ErrorBoundary } from '@/components/error-boundary'
 import { IncidentBanner } from '@/components/status/incident-banner'
+import { MaintenanceBanner } from '@/components/status/maintenance-banner'
 import { EmailVerificationBanner } from '@/components/auth/email-verification-banner'
 import { cn } from '@/lib/utils'
 import { isSuperAdmin, roleLabel } from '@/lib/roles'
@@ -275,6 +276,7 @@ export function OperatorShell() {
             </div>
           </header>
 
+          <MaintenanceBanner operator onOpenSettings={() => navigate({ section: 'settings', sub: 'platform' })} />
           <IncidentBanner />
 
           <div id="operator-content" className="flex-1 overflow-y-auto pb-20 lg:pb-0">

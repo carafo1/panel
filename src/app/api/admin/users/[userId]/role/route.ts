@@ -7,6 +7,9 @@ import {
   revokeApiKeys,
 } from '@/lib/auth'
 import { logAudit } from '@/lib/audit'
+import { isOperator, roleLabel } from '@/lib/roles'
+import { assertSuperAdminRemains, TeamError } from '@/lib/operator-team'
+import { createNotification } from '@/lib/notifications'
 
 /**
  * Authorisation helper: super admin only. The `admin` role is NOT allowed
@@ -38,12 +41,15 @@ interface RouteContext {
 /**
  * PATCH /api/admin/users/[userId]/role
  *
- * Update a user's role. Body: { role: "super_admin" | "admin" | "client" | "user" }
+ * Update a user's role. Body: { role: "super_admin" | "admin" | "client" | "user", reason }
  *
  * Rules:
  *  - Only `super_admin` callers may change roles (not `admin`).
  *  - A user cannot change their OWN role (prevents self-lockout).
  *  - The requested role must be in the VALID_ROLES list.
+ *  - A change that grants or takes away an operator role (admin /
+ *    super_admin) needs a written reason, kept in the audit log.
+ *  - The last super admin can never be demoted.
  *
  * Returns the refreshed user record (id, name, email, role).
  */
@@ -75,6 +81,7 @@ export async function PATCH(request: Request, context: RouteContext) {
 
     const body = await request.json().catch(() => ({}))
     const { role } = body as { role?: string }
+    const reason = typeof (body as { reason?: unknown }).reason === 'string' ? ((body as { reason: string }).reason).trim().slice(0, 500) : ''
 
     if (!role || typeof role !== 'string') {
       return NextResponse.json(
@@ -115,6 +122,21 @@ export async function PATCH(request: Request, context: RouteContext) {
       })
     }
 
+    if ((isOperator(previousRole) || isOperator(role)) && reason.length < 3) {
+      return NextResponse.json(
+        { error: 'A reason is required to grant or change operator access.' },
+        { status: 400 }
+      )
+    }
+    if (previousRole === 'super_admin') {
+      try {
+        await assertSuperAdminRemains(userId)
+      } catch (e) {
+        if (e instanceof TeamError) return NextResponse.json({ error: e.message, code: e.code }, { status: e.status })
+        throw e
+      }
+    }
+
     const updated = await db.user.update({
       where: { id: userId },
       data: { role: role as ValidRole },
@@ -140,8 +162,18 @@ export async function PATCH(request: Request, context: RouteContext) {
         previousRole,
         newRole: role,
         apiKeysRevoked,
+        ...(reason ? { reason } : {}),
       },
     })
+    if (isOperator(previousRole) || isOperator(role)) {
+      await createNotification({
+        userId,
+        title: 'Your role changed',
+        message: `Your role is now ${roleLabel(role)} (was ${roleLabel(previousRole)}).${reason ? ` Reason: ${reason}` : ''}`,
+        type: 'info',
+        category: 'security',
+      }).catch(() => {})
+    }
 
     return NextResponse.json({
       success: true,

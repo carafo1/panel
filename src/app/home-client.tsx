@@ -51,6 +51,8 @@ import AssistantPanel from '@/components/assistant/assistant-panel'
 import UptimePanel from '@/components/monitoring/uptime-panel'
 import SupportPanel from '@/components/support/support-panel'
 import { IncidentBanner } from '@/components/status/incident-banner'
+import { MaintenanceBanner } from '@/components/status/maintenance-banner'
+import { OperatorSetupBanner } from '@/components/auth/operator-setup-banner'
 import { CommandPalette } from '@/components/command-palette'
 import { Search, Zap } from 'lucide-react'
 import { LogoMark } from '@/components/ui/logo'
@@ -282,6 +284,8 @@ function Dashboard() {
         <SupportSessionBanner />
         {/* Admin without 2FA: admin powers paused until it's turned on */}
         <AdminTwoFactorBanner onOpenSettings={() => setDashboardTab('settings')} />
+        <OperatorSetupBanner onOpenSettings={() => setDashboardTab('settings')} />
+        <MaintenanceBanner />
         <IncidentBanner />
 
         {/* Scrollable content area */}

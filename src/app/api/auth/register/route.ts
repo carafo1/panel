@@ -4,6 +4,7 @@ import { hashPassword } from '@/lib/auth'
 import { sendWelcomeEmail } from '@/lib/email'
 import { logAudit } from '@/lib/audit'
 import { withRateLimit } from '@/lib/rate-limit'
+import { maintenanceBlock } from '@/lib/platform-settings'
 import { newVerificationToken, verificationUrl as buildVerificationUrl } from '@/lib/email-verification'
 import { attachReferral } from '@/lib/referrals'
 import { cleanName, isValidEmail, normalizeEmail, passwordProblem } from '@/lib/password-policy'
@@ -14,6 +15,10 @@ export const POST = withRateLimit(registerHandler, { limit: 5, windowMs: 60_000 
 
 async function registerHandler(request: Request) {
   try {
+    // Maintenance mode can pause sign-ups (Settings → Platform).
+    const paused = await maintenanceBlock('signups')
+    if (paused) return paused
+
     const body = await request.json().catch(() => null)
     if (!body || typeof body !== 'object') {
       return NextResponse.json(

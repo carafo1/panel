@@ -77,7 +77,7 @@ const globalForPrisma = globalThis as unknown as {
  * even if the dev server's Turbopack has cached an older copy from
  * before `prisma db push` regenerated the client.
  */
-const SCHEMA_VERSION = '2026-11-18-billing-integrity'
+const SCHEMA_VERSION = '2026-12-09-operator-b3'
 
 // Bust the require cache for the generated Prisma client so the latest
 // schema (e.g. the new `stripeCustomerId` column on Subscription) is

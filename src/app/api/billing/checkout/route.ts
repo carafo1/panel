@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { withRateLimit } from '@/lib/rate-limit'
 import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
+import { maintenanceBlock } from '@/lib/platform-settings'
 import { processEvent } from '@/lib/automation'
 import { isStripeDemoMode } from '@/lib/stripe'
 import { NS1_HOSTNAME, NS2_HOSTNAME } from '@/lib/brand-config'
@@ -56,6 +57,10 @@ async function postHandler(request: Request) {
         { status: 401 }
       )
     }
+
+    // Maintenance mode can pause new orders (Settings → Platform); operators are never blocked.
+    const paused = await maintenanceBlock('orders', decoded.role)
+    if (paused) return paused
 
     const body = await request.json()
     const {

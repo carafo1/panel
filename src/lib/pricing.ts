@@ -451,7 +451,7 @@ export async function syncPrices(
   const candidates = buildCandidateTlds()
 
   // DEMO MODE — just re-seed (curated active, catalog inactive).
-  if (!process.env.DYNADOT_API_KEY) {
+  if (!(await import('@/lib/dynadot')).dynadotApiKey()) {
     const n = await seedPricing(updatedById)
     return {
       synced: n,

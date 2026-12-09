@@ -110,14 +110,19 @@ export async function runWebsiteAction(input: {
   const project = await db.project.findUnique({
     where: { id: projectId },
     select: {
-      id: true, userId: true, name: true, status: true, containerName: true, deployPath: true, serverId: true, sourceBranch: true,
+      id: true, userId: true, name: true, status: true, suspendedBy: true, containerName: true, deployPath: true, serverId: true, sourceBranch: true,
       user: { select: { email: true, status: true } },
     },
   })
   if (!project) return refuse(404, 'Website not found')
 
   const suspended = project.status === SUSPENDED_PROJECT_STATUS
-  if (suspended && action !== 'unsuspend' && action !== 'backup') {
+  const operatorSuspended = suspended && project.suspendedBy === 'operator'
+  // A site the account / billing cascade took down may still be suspended by
+  // an operator on top (abuse): that marks it so reinstatement leaves it off.
+  const markOnly = suspended && !operatorSuspended && action === 'suspend'
+  if (operatorSuspended && action === 'suspend') return refuse(409, 'This website is already suspended by an operator.', 'suspended')
+  if (suspended && !markOnly && action !== 'unsuspend' && action !== 'backup') {
     return refuse(409, 'This website is suspended. Unsuspend it first.', 'suspended')
   }
 
@@ -192,13 +197,16 @@ export async function runWebsiteAction(input: {
 
       case 'suspend': {
         let stopNote = ''
-        if (project!.containerName && project!.status !== 'stopped') {
+        if (project!.containerName && project!.status !== 'stopped' && !suspended) {
           const r = await stopProject(project!.id).catch((e) => ({ ok: false, message: e instanceof Error ? e.message : 'stop failed' }))
           // Marked suspended even when the stop failed (server unreachable):
           // the status is what blocks redeploys. The failure is reported.
           if (!r.ok) stopNote = ` The container could not be stopped (${r.message}); check the server.`
         }
-        await db.project.update({ where: { id: project!.id }, data: { status: SUSPENDED_PROJECT_STATUS } })
+        // suspendedBy 'operator': account or billing reinstatement leaves this
+        // site off (lib/account-suspension restoreUserWebsites); only an
+        // operator unsuspend brings it back.
+        await db.project.update({ where: { id: project!.id }, data: { status: SUSPENDED_PROJECT_STATUS, suspendedBy: 'operator' } })
         await tellOwner(
           project!.userId,
           project!.user.email,
@@ -226,7 +234,7 @@ export async function runWebsiteAction(input: {
             'billing_suspended'
           )
         }
-        await db.project.update({ where: { id: project!.id }, data: { status: 'stopped' } })
+        await db.project.update({ where: { id: project!.id }, data: { status: 'stopped', suspendedBy: null } })
         let message = 'Website unsuspended. It was never deployed, so it stays stopped until the customer deploys it.'
         let deploymentId: string | undefined
         if (project!.serverId && project!.deployPath) {

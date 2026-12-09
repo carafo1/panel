@@ -9,6 +9,7 @@ import {
 } from '@/lib/totp'
 import { logAudit } from '@/lib/audit'
 import { createNotification } from '@/lib/notifications'
+import { activateOperatorInvitation } from '@/lib/operator-team'
 
 /**
  * POST /api/auth/2fa/verify
@@ -126,10 +127,27 @@ async function postHandler(request: Request) {
     // Admin powers wait for 2FA (lib/auth effectiveRole) — grant them now.
     invalidateUserAuthCache(user.id)
 
+    // An accepted operator invitation waits for exactly this: grant the role.
+    const operator = await activateOperatorInvitation(user.id).catch((err) => {
+      console.error('[2fa/verify] operator activation failed:', err)
+      return null
+    })
+    if (operator) {
+      await logAudit({
+        userId: user.id,
+        action: 'user.operator_role_activated',
+        resource: 'user',
+        resourceId: user.id,
+        req: request,
+        metadata: { role: operator.role, invitedBy: operator.invitedById },
+      })
+    }
+
     return NextResponse.json({
       success: true,
       twoFactorEnabled: true,
       backupCodes,
+      ...(operator ? { operatorRole: operator.role } : {}),
     })
   } catch (error) {
     console.error('2FA verify error:', error)

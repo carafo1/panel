@@ -4,7 +4,7 @@
  * the real API, and the place survives a reload.
  */
 import { test, expect, signInOperator, consoleNav, SIGNED_OUT_ALLOW } from './support'
-import { ADMIN, CUSTOMER, SITE } from './fixtures'
+import { ADMIN, CUSTOMER, PLAIN_ADMIN, SITE } from './fixtures'
 
 test.use({ storageState: { cookies: [], origins: [] } })
 
@@ -128,4 +128,131 @@ test('mobile: websites and domains lists fit 390 px as cards', async ({ page }) 
   await expect(page.getByRole('button', { name: new RegExp(SITE.customDomain) }).first()).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1)
   await page.screenshot({ path: 'test-results/operator-domains-mobile.png', fullPage: true })
+})
+
+test('security & audit: filter the audit log, open an entry, other tabs load', async ({ page }) => {
+  await signInOperator(page, ADMIN)
+  await consoleNav(page, 'Security & audit').click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Security & audit' })).toBeVisible()
+  await expect(page.getByRole('tab', { name: 'Audit log' })).toHaveAttribute('aria-selected', 'true')
+
+  // The operator's own two-factor sign-in is in the log.
+  const listed = page.waitForResponse((r) => r.url().includes('/api/admin/audit?') && r.url().includes('action=user.login'))
+  await page.getByLabel('Action', { exact: true }).selectOption('user.login')
+  expect((await listed).status()).toBe(200)
+  await page.getByLabel('Actor', { exact: true }).fill(ADMIN.email)
+  const row = page.getByRole('row').filter({ hasText: ADMIN.email }).first()
+  await expect(row).toBeVisible()
+  await expect(row.getByRole('button', { name: /^user\.login/ })).toBeVisible()
+  await page.screenshot({ path: 'test-results/operator-audit-log.png', fullPage: true })
+
+  await row.getByRole('button', { name: /^user\.login/ }).click()
+  const detail = page.getByRole('dialog')
+  await expect(detail.getByRole('heading', { name: /^user\.login/ })).toBeVisible()
+  await expect(detail.getByText('Passwords, tokens and keys are never shown.')).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  // A filter nothing matches shows the empty state, not an error.
+  await page.getByLabel('Search details').fill('no-such-entry-e2e-zz')
+  await expect(page.getByText('No entries match these filters')).toBeVisible()
+
+  // The super admin can export; the link carries the filters.
+  await expect(page.getByRole('link', { name: 'Export CSV' })).toHaveAttribute('href', /\/api\/admin\/audit\/export\?.*action=user\.login/)
+
+  for (const [tab, check] of [
+    ['Sign-ins', 'Failed sign-ins'],
+    ['Operator sessions', ADMIN.email],
+    ['Support access', 'Support access lasts at most one hour'],
+    ['API keys', 'Keys have no scopes'],
+  ] as const) {
+    await page.getByRole('tab', { name: tab }).click()
+    await expect(page.getByText(check).first()).toBeVisible()
+  }
+  await page.getByRole('tab', { name: 'Sign-ins' }).click()
+  await page.screenshot({ path: 'test-results/operator-sign-ins.png', fullPage: true })
+})
+
+test('admin team: operators with role and 2FA; the invite dialog validates', async ({ page, health }) => {
+  health.allow(/^http: 409 POST \/api\/admin\/team\/actions$/,'inviting an address that already has an account is refused')
+  await signInOperator(page, ADMIN)
+  await consoleNav(page, 'Admin team').click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Admin team' })).toBeVisible()
+  const me = page.getByRole('row').filter({ hasText: ADMIN.email })
+  await expect(me).toContainText('Super admin')
+  await expect(me).toContainText('2FA on')
+  await expect(me).toContainText('Use Settings')
+  const plain = page.getByRole('row').filter({ hasText: PLAIN_ADMIN.email })
+  await expect(plain).toContainText('Admin')
+  await expect(plain.getByRole('button', { name: `Actions for ${PLAIN_ADMIN.email}` })).toBeVisible()
+  await expect(page.getByRole('row').filter({ hasText: CUSTOMER.email })).toHaveCount(0)
+  await page.screenshot({ path: 'test-results/operator-team.png', fullPage: true })
+
+  // The manage menu opens the reason dialog; cancelling changes nothing.
+  await plain.getByRole('button', { name: `Actions for ${PLAIN_ADMIN.email}` }).click()
+  await page.getByRole('menuitem', { name: 'Make super admin…' }).click()
+  const reason = page.getByRole('alertdialog')
+  await expect(reason.getByRole('button', { name: 'Make super admin' })).toBeDisabled()
+  await reason.getByRole('button', { name: 'Cancel' }).click()
+  await expect(plain).toContainText('Admin')
+
+  await page.getByRole('button', { name: 'Invite operator' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Invite an operator' })
+  await dialog.getByLabel('Email address').fill('not-an-email')
+  await dialog.getByRole('button', { name: 'Send invitation' }).click()
+  await expect(dialog.getByRole('alert')).toHaveText('Enter a valid email address.')
+  await dialog.getByLabel('Email address').fill(CUSTOMER.email)
+  await dialog.getByRole('button', { name: 'Send invitation' }).click()
+  await expect(dialog.getByRole('alert')).toContainText('already has an account')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+})
+
+test('settings → platform: identity, maintenance banner on and off, integrations', async ({ page }) => {
+  await signInOperator(page, ADMIN)
+  await page.goto('/?tab=settings&sub=platform')
+  await expect(page.getByRole('tab', { name: 'Platform' })).toHaveAttribute('aria-selected', 'true')
+  for (const h of ['Maintenance mode', 'Platform identity', 'Integrations', 'Feature flags', 'Set by the environment']) {
+    await expect(page.getByText(h, { exact: true }).first()).toBeVisible()
+  }
+  await expect(page.getByLabel('Billing email (on invoices)')).toHaveAttribute('placeholder', 'Default: billing@apsamo.test')
+  await expect(page.getByText('Domain registrar (Dynadot)')).toBeVisible()
+  await page.screenshot({ path: 'test-results/operator-platform-settings.png', fullPage: true })
+
+  // Banner only (no blocking), then off again.
+  await page.getByLabel(/^Maintenance mode/).check()
+  await page.getByLabel('Message for customers').fill('E2E maintenance window')
+  await page.getByRole('button', { name: 'Save maintenance settings' }).click()
+  const ask = page.getByRole('alertdialog')
+  await ask.getByRole('textbox').fill('E2E check of the banner')
+  await ask.getByRole('button', { name: 'Save' }).click()
+  await expect(page.getByText('Maintenance mode is on.').first()).toBeVisible()
+  await page.reload()
+  await expect(page.getByRole('status').filter({ hasText: 'E2E maintenance window' })).toBeVisible()
+
+  await page.getByLabel(/^Maintenance mode/).uncheck()
+  await page.getByRole('button', { name: 'Save maintenance settings' }).click()
+  await page.getByRole('alertdialog').getByRole('textbox').fill('E2E done')
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Save' }).click()
+  await expect(page.getByText('Maintenance mode is off.').first()).toBeVisible()
+})
+
+test('mobile: security, team and platform settings fit 390 px', async ({ page }) => {
+  await signInOperator(page, ADMIN)
+  await page.setViewportSize({ width: 390, height: 844 })
+  for (const [url, heading] of [
+    ['/?tab=security', 'Security & audit'],
+    ['/?tab=team', 'Admin team'],
+  ] as const) {
+    await page.goto(url)
+    await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible()
+    await expect(page.getByRole('status', { name: /^Loading/ })).toHaveCount(0)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1)
+  }
+  await page.screenshot({ path: 'test-results/operator-team-mobile.png', fullPage: true })
+  await page.goto('/?tab=security')
+  await expect(page.getByText(ADMIN.email).first()).toBeVisible()
+  await page.screenshot({ path: 'test-results/operator-audit-mobile.png', fullPage: true })
+  await page.goto('/?tab=settings&sub=platform')
+  await expect(page.getByText('Integrations', { exact: true })).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1)
+  await page.screenshot({ path: 'test-results/operator-platform-mobile.png', fullPage: true })
 })
