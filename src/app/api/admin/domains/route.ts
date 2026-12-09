@@ -20,10 +20,24 @@
  * Fake / demo domains (externalId starting with "demo-order-" or registrar
  * "openprovider") are PURGED during sync so the list only ever shows real,
  * Dynadot data.
+ *
+ * ?view=console — the operator console's platform-wide list instead. Database
+ * only (no registrar calls, no sync), paginated:
+ *   q          domain name or owner email
+ *   kind       registrar | external
+ *   status     active | verified | pending_verification | pending | expired |
+ *              transferring | suspended | deleted (deleted rows only when asked)
+ *   expiring=1 expires within 30 days
+ *   autoRenew  on | off      hasWebsite  yes | no      hasEmail  yes | no
+ *   ownerId    one customer's domains
+ *   sort       created_desc (default) | expiry_asc | name_asc | owner_asc
+ *   page, pageSize (max 100)
  */
+import { NextResponse } from 'next/server'
 import { requireAdminRole } from '@/lib/auth'
 import { db } from '@/lib/db'
 import { ok, apiError } from '@/lib/api-response'
+import { listOperatorDomains, DOMAIN_SORTS, type DomainSort } from '@/lib/operator-domains'
 import {
   listDomains,
   listTransferOrders,
@@ -75,6 +89,8 @@ function mapTransferStatus(t: TransferOrder): {
 export async function GET(request: Request) {
   const user = await requireAdminRole(request)
   if (!user) return apiError.forbidden('Admin access required')
+
+  if (new URL(request.url).searchParams.get('view') === 'console') return consoleList(request)
 
   try {
     const { searchParams } = new URL(request.url)
@@ -339,5 +355,34 @@ export async function GET(request: Request) {
   } catch (error) {
     console.error('[admin/domains GET] error:', error)
     return apiError.serverError()
+  }
+}
+
+/** The operator console's list (see ?view=console above). */
+async function consoleList(request: Request) {
+  try {
+    const sp = new URL(request.url).searchParams
+    const pick = <T extends string>(key: string, allowed: readonly T[]): T | undefined => {
+      const v = sp.get(key) as T | null
+      return v && allowed.includes(v) ? v : undefined
+    }
+    const sort = sp.get('sort') as DomainSort | null
+    const result = await listOperatorDomains({
+      q: sp.get('q') || undefined,
+      kind: pick('kind', ['registrar', 'external'] as const),
+      status: sp.get('status') || undefined,
+      expiring: sp.get('expiring') === '1',
+      autoRenew: pick('autoRenew', ['on', 'off'] as const),
+      hasWebsite: pick('hasWebsite', ['yes', 'no'] as const),
+      hasEmail: pick('hasEmail', ['yes', 'no'] as const),
+      ownerId: sp.get('ownerId') || undefined,
+      sort: sort && DOMAIN_SORTS.includes(sort) ? sort : 'created_desc',
+      page: Number(sp.get('page')) || 1,
+      pageSize: Number(sp.get('pageSize')) || 25,
+    })
+    return NextResponse.json(result)
+  } catch (error) {
+    console.error('[admin/domains] console list failed:', error)
+    return NextResponse.json({ error: 'Could not load domains' }, { status: 500 })
   }
 }

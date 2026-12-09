@@ -22,6 +22,12 @@ export interface ConsoleTarget {
   sub?: string
   customerId?: string
   customerTab?: string
+  /** Websites: one site's page. */
+  siteId?: string
+  /** Domains: one domain's page. */
+  domainId?: string
+  /** Websites / Domains: only this customer's. */
+  ownerId?: string
 }
 
 export const OperatorNavContext = createContext<(target: ConsoleTarget) => void>(() => {})
@@ -206,5 +212,59 @@ export function PageHeader({ title, description, actions }: { title: string; des
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
+  )
+}
+
+// ── Lists ────────────────────────────────────────────────────────────────
+
+export const selectClass =
+  'h-9 w-full rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+
+/** A labelled native select for list filters. */
+export function FilterSelect({
+  id,
+  label,
+  value,
+  onChange,
+  options,
+}: {
+  id: string
+  label: string
+  value: string
+  onChange: (v: string) => void
+  options: Array<{ value: string; label: string }>
+}) {
+  return (
+    <div className="min-w-0 space-y-1">
+      <label htmlFor={id} className="text-xs font-medium">
+        {label}
+      </label>
+      <select id={id} className={selectClass} value={value} onChange={(e) => onChange(e.target.value)}>
+        {options.map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    </div>
+  )
+}
+
+/** Previous / next pagination under a list. */
+export function Pager({ page, pages, busy, onPage }: { page: number; pages: number; busy?: boolean; onPage: (p: number) => void }) {
+  return (
+    <nav className="mt-3 flex items-center justify-between gap-2" aria-label="Pagination">
+      <span className="text-xs text-muted-foreground tabular-nums">
+        Page {page} of {pages}
+      </span>
+      <div className="flex gap-2">
+        <Button variant="outline" size="sm" disabled={page <= 1 || busy} onClick={() => onPage(page - 1)}>
+          Previous
+        </Button>
+        <Button variant="outline" size="sm" disabled={page >= pages || busy} onClick={() => onPage(page + 1)}>
+          Next
+        </Button>
+      </div>
+    </nav>
   )
 }

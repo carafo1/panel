@@ -10,6 +10,8 @@
  *
  * Location lives in the URL so a reload or a shared link lands in the same
  * place:  /?tab=<section>[&sub=<sub-tab>][&customer=<id>[&ctab=<360 tab>]]
+ *         /?tab=websites[&site=<id>][&owner=<user id>]
+ *         /?tab=domains[&domain=<id>][&owner=<user id>]
  * Back/forward move between places. The app store's dashboardTab mirrors the
  * section, so the command palette and "/?tab=billing" links keep working.
  */
@@ -37,9 +39,12 @@ interface NavState {
   sub?: string
   customerId?: string
   customerTab?: string
+  siteId?: string
+  domainId?: string
+  ownerId?: string
 }
 
-const URL_KEYS = ['tab', 'sub', 'customer', 'ctab']
+const URL_KEYS = ['tab', 'sub', 'customer', 'ctab', 'site', 'domain', 'owner']
 
 function readUrl(fallbackTab: string): NavState {
   const sp = new URLSearchParams(window.location.search)
@@ -51,6 +56,9 @@ function readUrl(fallbackTab: string): NavState {
     sub: sp.get('sub') || mapped.sub || undefined,
     customerId: mapped.section === 'customers' ? sp.get('customer') || undefined : undefined,
     customerTab: mapped.section === 'customers' ? sp.get('ctab') || undefined : undefined,
+    siteId: mapped.section === 'websites' ? sp.get('site') || undefined : undefined,
+    domainId: mapped.section === 'domains' ? sp.get('domain') || undefined : undefined,
+    ownerId: mapped.section === 'websites' || mapped.section === 'domains' ? sp.get('owner') || undefined : undefined,
   }
 }
 
@@ -61,6 +69,9 @@ function writeUrl(nav: NavState, mode: 'push' | 'replace', keepOthers: boolean) 
   if (nav.sub) sp.set('sub', nav.sub)
   if (nav.customerId) sp.set('customer', nav.customerId)
   if (nav.customerId && nav.customerTab) sp.set('ctab', nav.customerTab)
+  if (nav.siteId) sp.set('site', nav.siteId)
+  if (nav.domainId) sp.set('domain', nav.domainId)
+  if (nav.ownerId) sp.set('owner', nav.ownerId)
   const url = `${window.location.pathname}?${sp.toString()}${window.location.hash}`
   if (url === `${window.location.pathname}${window.location.search}${window.location.hash}`) return
   if (mode === 'push') window.history.pushState({ operator: true }, '', url)
@@ -68,7 +79,13 @@ function writeUrl(nav: NavState, mode: 'push' | 'replace', keepOthers: boolean) 
 }
 
 const sameNav = (a: NavState, b: NavState) =>
-  a.section === b.section && a.sub === b.sub && a.customerId === b.customerId && a.customerTab === b.customerTab
+  a.section === b.section &&
+  a.sub === b.sub &&
+  a.customerId === b.customerId &&
+  a.customerTab === b.customerTab &&
+  a.siteId === b.siteId &&
+  a.domainId === b.domainId &&
+  a.ownerId === b.ownerId
 
 export function OperatorShell() {
   const { dashboardTab, setDashboardTab, sidebarOpen, setSidebarOpen } = useAppStore()
@@ -97,6 +114,9 @@ export function OperatorShell() {
         sub: target.sub,
         customerId: target.customerId,
         customerTab: target.customerId ? target.customerTab : undefined,
+        siteId: target.siteId,
+        domainId: target.domainId,
+        ownerId: target.ownerId,
       }
       if (sameNav(next, navRef.current)) return
       const prev = navRef.current
@@ -105,7 +125,7 @@ export function OperatorShell() {
       writeUrl(next, 'push', false)
       if (useAppStore.getState().dashboardTab !== next.section) setDashboardTab(next.section)
       setSidebarOpen(false)
-      if (next.section !== prev.section || next.customerId !== prev.customerId) {
+      if (next.section !== prev.section || next.customerId !== prev.customerId || next.siteId !== prev.siteId || next.domainId !== prev.domainId) {
         document.getElementById('operator-content')?.scrollTo({ top: 0 })
       }
     },
@@ -260,12 +280,15 @@ export function OperatorShell() {
           <div id="operator-content" className="flex-1 overflow-y-auto pb-20 lg:pb-0">
             <div className="mx-auto max-w-7xl p-4 md:p-6">
               {user && !user.emailVerified && <EmailVerificationBanner email={user.email} onVerified={markEmailVerified} />}
-              <ErrorBoundary key={`${nav.section}:${nav.customerId ?? ''}`}>
+              <ErrorBoundary key={`${nav.section}:${nav.customerId ?? ''}:${nav.siteId ?? ''}:${nav.domainId ?? ''}`}>
                 <OperatorSectionView
                   section={nav.section}
                   sub={nav.sub}
                   customerId={nav.customerId}
                   customerTab={nav.customerTab}
+                  siteId={nav.siteId}
+                  domainId={nav.domainId}
+                  ownerId={nav.ownerId}
                   isSuperAdmin={superAdmin}
                   onSub={(sub) => navigate({ ...navRef.current, sub })}
                 />

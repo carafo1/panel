@@ -1,0 +1,302 @@
+/**
+ * Operator actions on a customer's website, for the console's website page.
+ *
+ * Each one goes through the same library function the customer's own button
+ * uses (deployer, backups); nothing here impersonates the customer. Every
+ * action needs a written reason and is audited with the acting operator as
+ * the actor and the site owner in the metadata.
+ *
+ *   redeploy    rebuild from source (refused while suspended / no server)
+ *   restart     docker compose restart
+ *   stop        docker compose down (status 'stopped'; the customer can start it)
+ *   start       a stopped site is rebuilt (stop removed its container)
+ *   backup      a manual backup, attributed to the operator in its note
+ *   suspend     stop + status 'suspended' + owner notified. Reversible; the
+ *               customer cannot redeploy or restart a suspended site
+ *   unsuspend   status 'stopped' and, when it was deployed, rebuilt; owner notified
+ *
+ * Deleting a site is deliberately not offered: customers delete their own
+ * sites, and an operator who must can do it through support access.
+ */
+import { db } from '@/lib/db'
+import { logAudit } from '@/lib/audit'
+import { createNotification } from '@/lib/notifications'
+import { sendEmail } from '@/lib/email'
+import { claimDeploySlot } from '@/lib/deploy-guard'
+import { recordDeployCrash } from '@/lib/deploy-crash'
+import { isSuspendingStatus, SUSPENDED_PROJECT_STATUS } from '@/lib/account-suspension'
+import { deployProject, getContainerStatus, restartProject, stopProject, type ContainerStatus } from '@/lib/vps/deployer'
+import { createBackup } from '@/lib/vps/backups'
+import { getProjectResourceUsage, type ResourceUsage } from '@/lib/vps/resources'
+import { isServerInDemoMode } from '@/lib/vps/ssh'
+
+export const WEBSITE_ACTIONS = ['redeploy', 'restart', 'stop', 'start', 'backup', 'suspend', 'unsuspend'] as const
+export type WebsiteAction = (typeof WEBSITE_ACTIONS)[number]
+
+export const REASON_MIN = 3
+export const REASON_MAX = 500
+
+export interface Actor {
+  userId: string
+  email: string
+  role: string
+}
+
+export interface ActionOutcome {
+  status: number
+  body: { success: boolean; message?: string; error?: string; code?: string; deploymentId?: string; backupId?: string }
+}
+
+const done = (message: string, extra: Partial<ActionOutcome['body']> = {}): ActionOutcome => ({
+  status: 200,
+  body: { success: true, message, ...extra },
+})
+const refuse = (status: number, error: string, code?: string): ActionOutcome => ({
+  status,
+  body: { success: false, error, ...(code ? { code } : {}) },
+})
+
+const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
+
+/** Plan statuses that keep a customer entitled to hosting. */
+const GOOD_STANDING = ['active', 'trialing', 'past_due']
+
+async function tellOwner(userId: string, email: string, title: string, message: string, type: 'warning' | 'success' | 'error') {
+  await createNotification({ userId, title, message, type, link: '/?tab=hosting' }).catch(() => {})
+  await sendEmail({ to: email, subject: title, html: `<p>${escapeHtml(message)}</p>` }).catch(() => {})
+}
+
+/** Start a rebuild the way the customer's Deploy button does. */
+async function startRebuild(
+  project: { id: string; userId: string; name: string; status: string; sourceBranch: string | null },
+  actor: Actor,
+  reason: string,
+  label: string
+): Promise<ActionOutcome> {
+  const branch = project.sourceBranch || 'main'
+  const claim = await claimDeploySlot({
+    projectId: project.id,
+    // Deployment.userId is read as the project OWNER everywhere; the operator
+    // is the actor in the audit log and named in the build log.
+    userId: project.userId,
+    branch,
+    triggeredBy: 'admin',
+    buildLog: `🛠️ ${label} by operator ${actor.email}\nReason: ${reason}\nBranch: ${branch}\n\nConnecting to VPS…`,
+  })
+  if (!claim.ok) {
+    return refuse(409, 'A deployment is already running for this website. Wait for it to finish.', 'deploy_in_progress')
+  }
+  void deployProject({
+    projectId: project.id,
+    deploymentId: claim.deploymentId,
+    onLog: (m) => console.log(`[operator-deploy ${claim.deploymentId.slice(0, 8)}] ${m}`),
+  }).catch((error) =>
+    recordDeployCrash({ projectId: project.id, deploymentId: claim.deploymentId, previousStatus: project.status, error })
+  )
+  return done(`${label} started. Follow it under Recent deployments.`, { deploymentId: claim.deploymentId })
+}
+
+export async function runWebsiteAction(input: {
+  projectId: string
+  action: WebsiteAction
+  reason: string
+  actor: Actor
+  req: Request
+}): Promise<ActionOutcome> {
+  const { projectId, action, actor, req } = input
+  const reason = input.reason.trim().slice(0, REASON_MAX)
+  if (reason.length < REASON_MIN) return refuse(400, 'A reason is required for every operator action on a website.')
+
+  const project = await db.project.findUnique({
+    where: { id: projectId },
+    select: {
+      id: true, userId: true, name: true, status: true, containerName: true, deployPath: true, serverId: true, sourceBranch: true,
+      user: { select: { email: true, status: true } },
+    },
+  })
+  if (!project) return refuse(404, 'Website not found')
+
+  const suspended = project.status === SUSPENDED_PROJECT_STATUS
+  if (suspended && action !== 'unsuspend' && action !== 'backup') {
+    return refuse(409, 'This website is suspended. Unsuspend it first.', 'suspended')
+  }
+
+  let outcome: ActionOutcome
+  try {
+    outcome = await perform()
+  } catch (error) {
+    console.error(`[operator-website] ${action} ${projectId} failed:`, error)
+    outcome = refuse(500, 'The action failed on the server. Nothing else was changed.')
+  }
+
+  await logAudit({
+    userId: actor.userId,
+    action: `admin.website.${action}`,
+    resource: 'project',
+    resourceId: project.id,
+    req,
+    status: outcome.body.success ? 'success' : 'failure',
+    metadata: {
+      reason,
+      name: project.name,
+      owner: project.userId,
+      ownerEmail: project.user.email,
+      from: project.status,
+      result: outcome.body.message ?? outcome.body.error,
+    },
+  }).catch(() => {})
+
+  return outcome
+
+  async function perform(): Promise<ActionOutcome> {
+    switch (action) {
+      case 'redeploy': {
+        if (!project!.serverId) return refuse(409, 'This website has no server yet, so there is nothing to deploy to.', 'NO_SERVER')
+        return startRebuild(project!, actor, reason, 'Redeploy')
+      }
+
+      case 'start': {
+        if (project!.status !== 'stopped') return refuse(409, `Only a stopped website can be started (this one is ${project!.status}).`)
+        if (!project!.serverId || !project!.deployPath) {
+          return refuse(409, 'This website was never deployed, so there is nothing to start. Ask the customer to deploy it.', 'NOT_DEPLOYED')
+        }
+        // stop runs `docker compose down`: the container is gone, so starting
+        // means rebuilding it, exactly as account reinstatement does.
+        return startRebuild(project!, actor, reason, 'Start')
+      }
+
+      case 'restart': {
+        if (!project!.containerName) return refuse(409, 'This website has no container to restart.')
+        const r = await restartProject(project!.id)
+        return r.ok ? done(r.message || 'Container restarted') : refuse(502, r.message)
+      }
+
+      case 'stop': {
+        if (!project!.containerName) return refuse(409, 'This website has no container to stop.')
+        if (project!.status === 'stopped') return refuse(409, 'This website is already stopped.')
+        const r = await stopProject(project!.id)
+        return r.ok ? done(r.message || 'Container stopped') : refuse(502, r.message)
+      }
+
+      case 'backup': {
+        // lockWaitMs 0: answer "busy" now rather than hold the request open.
+        const r = await createBackup(project!.id, {
+          type: 'manual',
+          note: `Operator backup by ${actor.email}: ${reason}`.slice(0, 500),
+          lockWaitMs: 0,
+        })
+        if (r.busy) return refuse(409, r.message, 'backup_running')
+        if (r.status === 'failed') return refuse(r.insufficientSpace ? 507 : 502, r.message)
+        return done(r.status === 'partial' ? `Backup created with warnings: ${r.message}` : 'Backup created', { backupId: r.id })
+      }
+
+      case 'suspend': {
+        let stopNote = ''
+        if (project!.containerName && project!.status !== 'stopped') {
+          const r = await stopProject(project!.id).catch((e) => ({ ok: false, message: e instanceof Error ? e.message : 'stop failed' }))
+          // Marked suspended even when the stop failed (server unreachable):
+          // the status is what blocks redeploys. The failure is reported.
+          if (!r.ok) stopNote = ` The container could not be stopped (${r.message}); check the server.`
+        }
+        await db.project.update({ where: { id: project!.id }, data: { status: SUSPENDED_PROJECT_STATUS } })
+        await tellOwner(
+          project!.userId,
+          project!.user.email,
+          `Your website ${project!.name} has been suspended`,
+          `Our team suspended your website ${project!.name}. Reason: ${reason}. It is offline but nothing has been deleted. Contact support to have it restored.`,
+          'error'
+        )
+        return done(`Website suspended and the owner notified.${stopNote}`)
+      }
+
+      case 'unsuspend': {
+        if (!suspended) return refuse(409, 'This website is not suspended.')
+        if (isSuspendingStatus(project!.user.status || 'active')) {
+          return refuse(409, 'The owner’s account is suspended. Restore the account from Customer 360; its websites come back with it.', 'account_suspended')
+        }
+        const subs = await db.subscription.findMany({
+          where: { userId: project!.userId },
+          select: { status: true, plan: { select: { planType: true } } },
+        })
+        const hosting = subs.filter((s) => s.plan?.planType !== 'email')
+        if (hosting.some((s) => s.status === 'suspended') && !hosting.some((s) => GOOD_STANDING.includes(s.status))) {
+          return refuse(
+            409,
+            'The owner’s hosting plan is suspended for non-payment. Settle or waive the invoice in Billing; the site comes back with the plan.',
+            'billing_suspended'
+          )
+        }
+        await db.project.update({ where: { id: project!.id }, data: { status: 'stopped' } })
+        let message = 'Website unsuspended. It was never deployed, so it stays stopped until the customer deploys it.'
+        let deploymentId: string | undefined
+        if (project!.serverId && project!.deployPath) {
+          const rebuilt = await startRebuild({ ...project!, status: 'stopped' }, actor, reason, 'Unsuspend')
+          deploymentId = rebuilt.body.deploymentId
+          message = rebuilt.body.success
+            ? 'Website unsuspended and rebuilding. It is back online when the deployment finishes.'
+            : `Website unsuspended but the rebuild did not start: ${rebuilt.body.error}`
+        }
+        await tellOwner(
+          project!.userId,
+          project!.user.email,
+          `Your website ${project!.name} has been restored`,
+          `Your website ${project!.name} is no longer suspended.${deploymentId ? ' It is being rebuilt and will be online again in a few minutes.' : ''}`,
+          'success'
+        )
+        return done(message, deploymentId ? { deploymentId } : {})
+      }
+    }
+  }
+}
+
+// ── Live state (server calls, bounded) ──────────────────────────────────
+
+function within<T>(p: Promise<T>, ms: number): Promise<T | 'timeout'> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([
+    p.finally(() => clearTimeout(timer)),
+    new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), ms)
+    }),
+  ])
+}
+
+export interface LiveWebsiteState {
+  /** The server is simulated (demo mode): container state is not real. */
+  simulated: boolean
+  container: ContainerStatus | null
+  containerError: string | null
+  /** Measured usage; null when unmeasured (no container, demo, timeout). */
+  usage: Pick<ResourceUsage, 'ramUsedMB' | 'storageUsedGB' | 'cpuPercent' | 'uptimeSeconds'> | null
+}
+
+/**
+ * The container's real state and resource use, each bounded by a timeout so a
+ * slow or unreachable server cannot hang the operator's page. Demo servers
+ * report no usage: their numbers are random, and the console shows real data
+ * only.
+ */
+export async function liveWebsiteState(projectId: string, timeoutMs = 8000): Promise<LiveWebsiteState> {
+  const project = await db.project.findUnique({
+    where: { id: projectId },
+    select: { containerName: true, server: { select: { sshHost: true, sshPrivateKey: true, sshPassword: true } } },
+  })
+  const simulated = isServerInDemoMode(project?.server ?? null)
+  if (!project?.containerName) {
+    return { simulated, container: null, containerError: 'This website has no container yet.', usage: null }
+  }
+  const [container, usage] = await Promise.all([
+    within(getContainerStatus(projectId).catch(() => null), timeoutMs),
+    simulated ? Promise.resolve(null) : within(getProjectResourceUsage(projectId).catch(() => null), timeoutMs),
+  ])
+  return {
+    simulated,
+    container: container === 'timeout' ? null : container,
+    containerError:
+      container === 'timeout' ? 'The server did not answer in time.' : container === null ? 'Could not read the container status from the server.' : null,
+    usage:
+      usage && usage !== 'timeout' && usage.status !== 'error'
+        ? { ramUsedMB: usage.ramUsedMB, storageUsedGB: usage.storageUsedGB, cpuPercent: usage.cpuPercent, uptimeSeconds: usage.uptimeSeconds }
+        : null,
+  }
+}

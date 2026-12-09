@@ -46,7 +46,7 @@ export const OPERATOR_SECTIONS: SectionDef[] = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, group: 'Operations', hint: 'Alerts, KPIs and recent activity' },
   { id: 'customers', label: 'Customers', icon: Users, group: 'Operations', hint: 'Find a customer, Customer 360' },
   { id: 'websites', label: 'Websites', icon: Server, group: 'Operations', hint: 'All hosted websites' },
-  { id: 'domains', label: 'Domains', icon: Globe, group: 'Operations', hint: 'Domain pricing and registrar' },
+  { id: 'domains', label: 'Domains', icon: Globe, group: 'Operations', hint: 'All domains, pricing and registrar' },
   { id: 'email', label: 'Email', icon: Mail, group: 'Operations', hint: 'Mail server, mailboxes, queue' },
   { id: 'billing', label: 'Billing', icon: CreditCard, group: 'Business', hint: 'Payments, invoices, plans, reports' },
   { id: 'infrastructure', label: 'Infrastructure', icon: HardDrive, group: 'Platform', hint: 'Servers, capacity, backups, jobs' },

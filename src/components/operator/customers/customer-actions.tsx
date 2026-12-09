@@ -175,7 +175,8 @@ export function CustomerActions({ data, reload, onOpenTab }: { data: Customer360
       <Button variant="outline" size="sm" onClick={() => onOpenTab('credit')}>
         <Wallet className="size-4" /> Adjust credit
       </Button>
-      <DropdownMenu>
+      {/* Non-modal: the menu opens a dialog; a modal menu left the page unclickable after that dialog closed. */}
+      <DropdownMenu modal={false}>
         <DropdownMenuTrigger asChild>
           <Button size="sm" disabled={busy || self} title={self ? 'Use Settings for your own account' : undefined}>
             {busy ? <Loader2 className="size-4 animate-spin" /> : null}
