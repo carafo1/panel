@@ -6,6 +6,7 @@ import {
   hashPassword,
   verifyPassword,
   revokeAllSessions,
+  revokeApiKeys,
   issueSession,
 } from '@/lib/auth'
 import { attachSession } from '@/lib/session'
@@ -86,6 +87,9 @@ export async function PATCH(request: Request) {
     // every other login (any device, any copied token) and keep only this one,
     // on a fresh session.
     await revokeAllSessions(user.id, 'password_change')
+    // API keys too: a key created by whoever knew the old password must not
+    // survive the change that was meant to lock them out.
+    await revokeApiKeys(user.id)
     const fresh = await issueSession({ userId: user.id, email: decoded.email, role: decoded.role }, request)
 
     await logAudit({ userId: user.id, action: 'user.password_changed', resource: 'user', resourceId: user.id, req: request })

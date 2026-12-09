@@ -15,6 +15,7 @@
  * the call silently fails - it MUST NEVER break the main operation.
  */
 import { db } from '@/lib/db'
+import { extractTokenFromHeader, verifyToken } from '@/lib/auth'
 
 export interface AuditLogOptions {
   userId?: string
@@ -24,6 +25,28 @@ export interface AuditLogOptions {
   req?: Request
   metadata?: unknown // any JSON-serialisable extra context
   status?: string // success | failure | pending (default: success)
+  /**
+   * The super admin really acting, during support access. Read from the
+   * request's session token automatically when `req` is given.
+   */
+  impersonatedBy?: string | null
+}
+
+/**
+ * Who is really behind a request: during support access the session belongs
+ * to the customer, but a super admin is acting. Signature-checked only (no
+ * database read): the route already authorised the request; this just
+ * attributes it. Never throws.
+ */
+export function impersonatorOf(req: Request | undefined): string | null {
+  if (!req) return null
+  try {
+    const token = extractTokenFromHeader(req.headers.get('Authorization'))
+    if (!token) return null
+    return verifyToken(token)?.impersonatedBy ?? null
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -56,6 +79,18 @@ export async function logAudit(opts: AuditLogOptions): Promise<void> {
   try {
     const ip = opts.req ? extractIp(opts.req) : undefined
     const userAgent = opts.req ? extractUserAgent(opts.req) : undefined
+    // Support access: the row's userId is the customer whose session it is;
+    // the admin actually doing it is recorded alongside, on every entry.
+    const impersonatedBy = opts.impersonatedBy ?? impersonatorOf(opts.req)
+    const baseMeta =
+      opts.metadata && typeof opts.metadata === 'object' && !Array.isArray(opts.metadata)
+        ? (opts.metadata as Record<string, unknown>)
+        : opts.metadata === undefined || opts.metadata === null
+          ? {}
+          : { value: opts.metadata }
+    const metadata = impersonatedBy
+      ? { ...baseMeta, impersonatedBy, actorId: impersonatedBy, supportAccess: true }
+      : (opts.metadata ?? {})
 
     const data = {
       userId: opts.userId || null,
@@ -67,7 +102,7 @@ export async function logAudit(opts: AuditLogOptions): Promise<void> {
       // AuditLog.metadata is a required column. Writing null made Prisma
       // reject the whole row (with a misleading "Unknown argument userId"),
       // so every audit entry logged without metadata was silently lost.
-      metadata: JSON.stringify(opts.metadata ?? {}),
+      metadata: JSON.stringify(metadata),
       status: opts.status || 'success',
     }
 

@@ -12,11 +12,11 @@
  * customer's renewal date stays predictable.
  */
 import { db } from '@/lib/db'
-import { createSubscriptionInvoice, cycleDays } from '@/lib/invoices'
+import { createSubscriptionInvoice } from '@/lib/invoices'
 import { createNotification } from '@/lib/notifications'
 import { adjustCredit } from '@/lib/credit'
 import { notifyPlanChanged } from '@/lib/billing-notifications'
-import { planChangeBlocker, productTypeOf, conflictIfActivated } from '@/lib/subscription-rules'
+import { planChangeBlocker, productTypeOf, conflictIfActivated, findSlotHolder, slotOf } from '@/lib/subscription-rules'
 import { paidSlices, remainingPaidValue } from '@/lib/plan-change'
 
 export interface ProrationResult {
@@ -195,6 +195,7 @@ export async function changeSubscriptionPlan(opts: {
       type: 'adjustment',
       description: `Unused portion of ${sub.plan?.name || 'previous plan'} after downgrade to ${newPlan.name} (${proration.daysRemaining} day(s) remaining)`,
       adminUserId: opts.adminUserId,
+      currency: newPlan.currency || 'USD',
       // The plan-change notification below covers this.
       notify: false,
     }).catch(() => null)
@@ -235,69 +236,131 @@ export async function changeSubscriptionPlan(opts: {
   }
 }
 
-/**
- * Switch billing cycle (e.g. monthly → annual). Re-bases the current period
- * from today using the new cycle length; the next invoice reflects it.
+/*
+ * Billing-cycle changes: there is deliberately no admin "change cycle" action.
+ * It used to re-base the period from today with the new cycle's length and
+ * raise no invoice, so switching monthly → annual gave the customer up to a
+ * year of free service. A different cycle is a different plan (Plan carries
+ * its own billingCycle and price): use changeSubscriptionPlan, which validates
+ * the target plan and invoices the difference.
  */
-export async function changeBillingCycle(opts: {
-  subscriptionId: string
-  billingCycle: string
-}): Promise<{ success: boolean; error?: string; newPeriodEnd?: Date }> {
-  const sub = await db.subscription.findUnique({
-    where: { id: opts.subscriptionId },
-  })
-  if (!sub) return { success: false, error: 'Subscription not found' }
-  // Same rule as a plan change: re-basing the period of a cancelled or lapsed
-  // subscription used to revive it as active.
-  const blocked = planChangeBlocker(sub)
-  if (blocked) return { success: false, error: blocked }
 
-  const days = cycleDays(opts.billingCycle)
-  const now = new Date()
-  const newPeriodEnd = days
-    ? new Date(now.getTime() + days * 24 * 60 * 60 * 1000)
-    : new Date(now.getFullYear() + 100, now.getMonth(), now.getDate())
-
-  await db.subscription.update({
-    where: { id: sub.id },
-    data: {
-      currentPeriodStart: now,
-      currentPeriodEnd: newPeriodEnd,
-    },
-  })
-  return { success: true, newPeriodEnd }
+export interface TransferResult {
+  success: boolean
+  error?: string
+  /** HTTP-ish code for the route: 400 invalid, 404 missing, 409 conflict. */
+  status?: number
+  fromUserId?: string
+  toUserId?: string
 }
 
-/** Move a subscription to a different customer. */
+/**
+ * Move a subscription to a different customer.
+ *
+ * Rules (each one is a way a transfer used to lose money or break service):
+ *   - only an ACTIVE subscription moves — a cancelled/pending one revived on
+ *     the new account, a past_due one moved the debt;
+ *   - the new owner must not already hold the slot (one subscription per
+ *     product per customer — see subscription-rules);
+ *   - nothing may still run on it: the old owner's sites (hosting) or the
+ *     mail services it pays for (email) would keep using a plan someone else
+ *     now pays for. Refused until they are moved or removed;
+ *   - a reason is required; both customers are told.
+ * The ownership write is conditional on the row being unchanged since it was
+ * checked, so two concurrent transfers cannot both succeed.
+ */
 export async function transferSubscription(opts: {
   subscriptionId: string
   newUserId: string
-}): Promise<{ success: boolean; error?: string }> {
+  reason: string
+}): Promise<TransferResult> {
+  const reason = (opts.reason || '').trim()
+  if (reason.length < 3) {
+    return { success: false, status: 400, error: 'A reason is required to transfer a subscription.' }
+  }
   const sub = await db.subscription.findUnique({
     where: { id: opts.subscriptionId },
+    include: { plan: { select: { name: true, slug: true, planType: true } } },
   })
-  if (!sub) return { success: false, error: 'Subscription not found' }
-
-  const target = await db.user.findUnique({ where: { id: opts.newUserId } })
-  if (!target) return { success: false, error: 'Target user not found' }
-  if (target.id === sub.userId) {
-    return { success: false, error: 'Subscription already belongs to that user' }
+  if (!sub) return { success: false, status: 404, error: 'Subscription not found' }
+  if (sub.status !== 'active') {
+    return { success: false, status: 409, error: `Only an active subscription can be transferred (this one is ${sub.status}).` }
   }
 
-  await db.subscription.update({
-    where: { id: sub.id },
+  const target = await db.user.findUnique({
+    where: { id: opts.newUserId },
+    select: { id: true, status: true },
+  })
+  if (!target) return { success: false, status: 404, error: 'Target user not found' }
+  if (target.id === sub.userId) {
+    return { success: false, status: 400, error: 'Subscription already belongs to that user' }
+  }
+  if (target.status !== 'active') {
+    return { success: false, status: 409, error: 'The receiving account is not active.' }
+  }
+
+  const slot = await slotOf(sub)
+  const holder = await findSlotHolder({
+    userId: target.id,
+    type: slot.type,
+    mailDomain: slot.mailDomain,
+  })
+  if (holder) {
+    return {
+      success: false,
+      status: 409,
+      error: `The receiving customer already has a ${holder.planName} subscription (${holder.status}) for this product. Cancel or change that one instead.`,
+    }
+  }
+
+  const linkedMail = await db.emailService.count({
+    where: { subscriptionId: sub.id, status: { not: 'cancelled' } },
+  })
+  if (linkedMail > 0) {
+    return {
+      success: false,
+      status: 409,
+      error: `${linkedMail} email service(s) still run on this subscription. Move or terminate them first.`,
+    }
+  }
+  if (slot.type === 'hosting') {
+    const sites = await db.project.count({ where: { userId: sub.userId } })
+    if (sites > 0) {
+      return {
+        success: false,
+        status: 409,
+        error: `The current owner still has ${sites} website(s) running on this hosting plan. Move or remove them first.`,
+      }
+    }
+  }
+
+  const moved = await db.subscription.updateMany({
+    where: { id: sub.id, userId: sub.userId, status: 'active' },
     data: { userId: target.id },
   })
+  if (moved.count !== 1) {
+    return { success: false, status: 409, error: 'The subscription changed while this was being applied. Reload and retry.' }
+  }
 
+  const planName = sub.plan?.name || 'subscription'
   await createNotification({
     userId: target.id,
     title: 'Subscription transferred to you',
-    message: 'A subscription has been transferred to your account.',
+    message: `A ${planName} subscription has been transferred to your account. Reason: ${reason.slice(0, 300)}`,
     type: 'info',
     link: '/?tab=billing',
+    category: 'account',
+  }).catch(() => {})
+  await createNotification({
+    userId: sub.userId,
+    title: 'Subscription transferred',
+    message: `Your ${planName} subscription has been transferred to another account by an administrator. Reason: ${reason.slice(0, 300)}`,
+    type: 'warning',
+    link: '/?tab=billing',
+    category: 'account',
   }).catch(() => {})
 
-  return { success: true }
+  return { success: true, fromUserId: sub.userId, toUserId: target.id }
 }
 
 /**

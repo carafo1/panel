@@ -4,6 +4,7 @@ import {
   verifyTokenFresh,
   extractTokenFromHeader,
   invalidateUserAuthCache,
+  revokeApiKeys,
 } from '@/lib/auth'
 import { logAudit } from '@/lib/audit'
 
@@ -124,6 +125,8 @@ export async function PATCH(request: Request, context: RouteContext) {
     // concurrent request re-cache the OLD role and keep it alive for the
     // full TTL. Doing it here means the new role applies to the next request.
     invalidateUserAuthCache(userId)
+    // Keys minted under the old role go with it.
+    const apiKeysRevoked = await revokeApiKeys(userId)
 
     await logAudit({
       userId: auth.decoded.userId,
@@ -136,6 +139,7 @@ export async function PATCH(request: Request, context: RouteContext) {
         targetEmail: targetUser.email,
         previousRole,
         newRole: role,
+        apiKeysRevoked,
       },
     })
 

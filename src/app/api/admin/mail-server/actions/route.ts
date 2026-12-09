@@ -17,6 +17,9 @@ import { z } from 'zod'
 import { requireAdminRole } from '@/lib/auth'
 import { logAudit } from '@/lib/audit'
 import { isMailcowConfigured } from '@/lib/mailcow-manage'
+import { db } from '@/lib/db'
+import { createNotification } from '@/lib/notifications'
+import { sendSecurityNoticeEmail } from '@/lib/security-notices'
 import {
   queueAction,
   quarantineAdminAction,
@@ -44,6 +47,8 @@ const bodySchema = z.discriminatedUnion('type', [
     type: z.literal('mailbox'),
     action: z.enum(['suspend', 'activate', 'reset-password']),
     address: z.string().email().max(254),
+    /** Required for reset-password: stored in the audit log and sent to the owner. */
+    reason: z.string().trim().max(500).optional(),
   }),
 ])
 
@@ -67,6 +72,17 @@ export async function POST(request: Request) {
       },
       { status: 400 }
     )
+  }
+
+  // Resetting a customer's mailbox password hands an operator their mail:
+  // super admins only, with a written reason the owner is told about.
+  if (body.type === 'mailbox' && body.action === 'reset-password') {
+    if (decoded.role !== 'super_admin') {
+      return NextResponse.json({ error: 'Super admin access required to reset a mailbox password' }, { status: 403 })
+    }
+    if (!body.reason || body.reason.length < 3) {
+      return NextResponse.json({ error: 'A reason is required to reset a mailbox password.' }, { status: 400 })
+    }
   }
 
   let result: { success: boolean; error?: string; temporaryPassword?: string }
@@ -96,7 +112,7 @@ export async function POST(request: Request) {
         const address = body.address.trim().toLowerCase()
         resourceId = address
         auditAction = `admin.mail.mailbox.${body.action}`
-        metadata = { address }
+        metadata = { address, ...(body.reason ? { reason: body.reason } : {}) }
         result =
           body.action === 'reset-password'
             ? await resetMailboxPassword(address)
@@ -123,6 +139,10 @@ export async function POST(request: Request) {
     metadata: { ...metadata, error: result.error },
   })
 
+  if (result.success && body.type === 'mailbox' && body.action === 'reset-password') {
+    await notifyMailboxOwnerOfReset(body.address.trim().toLowerCase(), body.reason || '')
+  }
+
   if (!result.success) {
     // 502 when the mail server could not be reached (same as the GET views),
     // 400 when it answered and refused the request.
@@ -138,4 +158,30 @@ export async function POST(request: Request) {
     },
     { headers: { 'Cache-Control': 'no-store' } }
   )
+}
+
+/** Tell the customer who owns the mail domain that an operator reset a mailbox password. */
+async function notifyMailboxOwnerOfReset(address: string, reason: string): Promise<void> {
+  try {
+    const domain = address.split('@')[1] || ''
+    const service = await db.emailService.findUnique({
+      where: { domain },
+      select: { userId: true, user: { select: { email: true, name: true } } },
+    })
+    if (!service) return
+    const body = `An administrator reset the password of the mailbox ${address}. Reason: ${reason.slice(0, 300)}. Every signed-in mail app was disconnected; set a new password at the next sign-in.`
+    await createNotification({
+      userId: service.userId,
+      title: 'Mailbox password reset by support',
+      message: body,
+      type: 'warning',
+      link: '/?tab=email',
+      category: 'security',
+    }).catch(() => {})
+    if (service.user?.email) {
+      await sendSecurityNoticeEmail(service.user.email, service.user.name, 'Mailbox password reset by support', body)
+    }
+  } catch (err) {
+    console.error('[admin/mail-server/actions] owner notice failed:', err instanceof Error ? err.message : err)
+  }
 }

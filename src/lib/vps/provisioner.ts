@@ -121,6 +121,8 @@ export async function getServerCredentials(serverId: string): Promise<ServerCred
     privateKey,
     password,
     readyTimeout: 20000,
+    // Pinned host key (null = trust on first use, recorded by ssh.ts).
+    hostFingerprint: server.sshFingerprint,
   }
 }
 
@@ -621,3 +623,44 @@ function sleep(ms: number): Promise<void> {
 
 export { shellQuote, encrypt, decrypt }
 export type { ExecResult, SshCredentials }
+
+// ─── Scheduled health sweep ──────────────────────────────────────────────
+
+/** A server checked more recently than this is skipped by the sweep. */
+export const SERVER_HEALTH_MIN_INTERVAL_MS = 5 * 60 * 1000
+
+/**
+ * Check every server that is in service. checkServerHealth's comment said it
+ * was "called by the worker every few minutes", but nothing scheduled it: the
+ * only caller was the admin's manual button, so `lastHealthCheckAt` (and the
+ * status page and capacity view built on it) went weeks stale. The worker
+ * now calls POST /api/cron/server-health, which runs this.
+ *
+ * Sequential on purpose (one SSH session at a time); each check is bounded
+ * by the SSH ready timeout and the exec timeouts inside checkServerHealth.
+ */
+export async function runServerHealthSweep(now = Date.now()): Promise<{
+  checked: number
+  skipped: number
+  results: Array<{ serverId: string; name: string; status: string; details: string }>
+}> {
+  const servers = await db.server.findMany({
+    where: { status: { in: ['active', 'maintenance', 'offline'] } },
+    select: { id: true, name: true, lastHealthCheckAt: true },
+    orderBy: { lastHealthCheckAt: 'asc' },
+  })
+  const results: Array<{ serverId: string; name: string; status: string; details: string }> = []
+  let skipped = 0
+  for (const s of servers) {
+    if (s.lastHealthCheckAt && now - s.lastHealthCheckAt.getTime() < SERVER_HEALTH_MIN_INTERVAL_MS) {
+      skipped++
+      continue
+    }
+    const r = await checkServerHealth(s.id).catch((err: unknown) => ({
+      status: 'down' as const,
+      details: err instanceof Error ? err.message : String(err),
+    }))
+    results.push({ serverId: s.id, name: s.name, status: r.status, details: r.details.slice(0, 300) })
+  }
+  return { checked: results.length, skipped, results }
+}

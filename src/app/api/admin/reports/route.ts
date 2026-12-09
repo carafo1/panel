@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
-import { verifyToken, extractTokenFromHeader, requireAdminRole } from '@/lib/auth'
+import { requireAdminRole } from '@/lib/auth'
 import { db } from '@/lib/db'
+import { moneyForCurrency, currenciesIn, cashReceived, cur } from '@/lib/revenue'
 
 /**
  * Billing reports: financial, subscription and customer metrics.
@@ -22,25 +23,12 @@ function round2(n: number) {
   return Math.round(n * 100) / 100
 }
 
-/** How many months one billing cycle represents (for MRR normalisation). */
-function cycleMonths(billingCycle: string): number | null {
-  switch ((billingCycle || 'monthly').toLowerCase()) {
-    case 'monthly':
-      return 1
-    case 'quarterly':
-      return 3
-    case 'annual':
-      return 12
-    case 'biennial':
-      return 24
-    case 'lifetime':
-      return null // excluded from recurring revenue
-    default:
-      return 1
-  }
-}
-
-/** GET /api/admin/reports?days=30 */
+/**
+ * GET /api/admin/reports?days=30&currency=USD
+ *
+ * Every money figure is for ONE currency (`currency`, default: the most used
+ * one); `currencies` lists the others. Counts are across all currencies.
+ */
 export async function GET(request: Request) {
   try {
     const auth = await requireAdmin(request)
@@ -53,9 +41,9 @@ export async function GET(request: Request) {
     const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000)
     const now = new Date()
 
-    const [subs, invoices, payments, refunds, planChangeLogs] = await Promise.all([
+    const [subs, invoices, payments, refunds, planChangeLogs, transactions] = await Promise.all([
       db.subscription.findMany({
-        include: { plan: { select: { price: true, billingCycle: true, name: true } } },
+        include: { plan: { select: { price: true, billingCycle: true, name: true, currency: true } } },
       }),
       db.invoice.findMany({
         select: {
@@ -63,10 +51,14 @@ export async function GET(request: Request) {
           tax: true,
           discount: true,
           status: true,
+          type: true,
           paidAt: true,
+          dueDate: true,
           createdAt: true,
           currency: true,
           userId: true,
+          amountPaid: true,
+          creditApplied: true,
         },
       }),
       db.payment.findMany({
@@ -113,48 +105,24 @@ export async function GET(request: Request) {
           createdAt: true,
         },
       }),
+      db.transaction.findMany({
+        where: { status: 'completed', createdAt: { gte: since } },
+        select: { amount: true, currency: true, status: true, gateway: true, createdAt: true },
+      }),
     ])
 
-    // ── Recurring revenue ────────────────────────────────────────────
-    // MRR = sum of each ACTIVE subscription's price normalised to a month.
-    // Lifetime plans are excluded — they aren't recurring revenue.
-    let mrr = 0
-    let lifetimeExcluded = 0
-    for (const s of subs) {
-      if (s.status !== 'active' && s.status !== 'trialing') continue
-      const months = cycleMonths(
-        (s.plan as { billingCycle?: string })?.billingCycle || 'monthly'
-      )
-      if (months === null) {
-        lifetimeExcluded++
-        continue
-      }
-      mrr += (s.plan?.price || 0) / months
-    }
-    mrr = round2(mrr)
-
-    // ── Invoice-derived money ────────────────────────────────────────
-    const paidInvoices = invoices.filter((i) => i.status === 'paid')
-    const paidInPeriod = paidInvoices.filter(
-      (i) => i.paidAt && new Date(i.paidAt) >= since
-    )
-    const revenueAllTime = round2(
-      paidInvoices.reduce((s, i) => s + (i.total || 0), 0)
-    )
-    const revenuePeriod = round2(
-      paidInPeriod.reduce((s, i) => s + (i.total || 0), 0)
-    )
-    const taxCollected = round2(
-      paidInvoices.reduce((s, i) => s + (i.tax || 0), 0)
-    )
-    const discountsGiven = round2(
-      paidInvoices.reduce((s, i) => s + (i.discount || 0), 0)
-    )
-    const unpaid = invoices.filter((i) => i.status === 'unpaid')
-    const outstanding = round2(unpaid.reduce((s, i) => s + (i.total || 0), 0))
-    const overdue = unpaid.filter(
-      (i) => i.createdAt && new Date(i.createdAt) < since
-    ).length
+    const currencies = currenciesIn([invoices, payments, refunds, subs.map((x) => ({ currency: x.plan?.currency }))])
+    const requested = (searchParams.get('currency') || '').trim().toUpperCase()
+    const currency = requested && /^[A-Z]{3}$/.test(requested) ? requested : currencies[0] || 'USD'
+    const money = moneyForCurrency({
+      currency,
+      since,
+      now,
+      invoices,
+      transactions,
+      refunds,
+      subscriptions: subs,
+    })
 
     // ── Subscription health ──────────────────────────────────────────
     const byStatus: Record<string, number> = {}
@@ -189,7 +157,7 @@ export async function GET(request: Request) {
       gateways[g].total++
       if (p.status === 'completed') {
         gateways[g].completed++
-        gateways[g].volume = round2(gateways[g].volume + (p.amount || 0))
+        if (cur(p.currency) === currency) gateways[g].volume = round2(gateways[g].volume + (p.amount || 0))
       } else if (p.status === 'failed') gateways[g].failed++
       else if (p.status === 'pending') gateways[g].pending++
     }
@@ -202,17 +170,12 @@ export async function GET(request: Request) {
     // ── Refunds ──────────────────────────────────────────────────────
     // Refunds reduce net revenue, so reporting gross revenue alone overstates
     // what the business actually kept.
-    const refundsInPeriod = refunds.filter(
+    const refundsInCurrency = refunds.filter((r) => cur(r.currency) === currency)
+    const refundsInPeriod = refundsInCurrency.filter(
       (r) => new Date(r.createdAt) >= since
     )
-    const refundedAllTime = round2(
-      refunds.reduce((s, r) => s + (r.amount || 0), 0)
-    )
-    const refundedPeriod = round2(
-      refundsInPeriod.reduce((s, r) => s + (r.amount || 0), 0)
-    )
     const refundsByDestination: Record<string, { count: number; amount: number }> = {}
-    for (const r of refunds) {
+    for (const r of refundsInCurrency) {
       const d = r.destination || 'unknown'
       refundsByDestination[d] ||= { count: 0, amount: 0 }
       refundsByDestination[d].count++
@@ -227,7 +190,7 @@ export async function GET(request: Request) {
       (p) => new Date(p.createdAt) >= since
     )
     const failedValuePeriod = round2(
-      failedInPeriod.reduce((s, p) => s + (p.amount || 0), 0)
+      failedInPeriod.filter((p) => cur(p.currency) === currency).reduce((s, p) => s + (p.amount || 0), 0)
     )
     const attemptedInPeriod = payments.filter(
       (p) => new Date(p.createdAt) >= since
@@ -294,8 +257,10 @@ export async function GET(request: Request) {
 
     // ── Top customers by lifetime value ──────────────────────────────
     const ltvByUser: Record<string, number> = {}
-    for (const i of paidInvoices) {
-      ltvByUser[i.userId] = round2((ltvByUser[i.userId] || 0) + (i.total || 0))
+    for (const i of invoices) {
+      if (cur(i.currency) !== currency) continue
+      const cash = cashReceived(i)
+      if (cash > 0) ltvByUser[i.userId] = round2((ltvByUser[i.userId] || 0) + cash)
     }
     const topIds = Object.entries(ltvByUser)
       .sort((a, b) => b[1] - a[1])
@@ -313,32 +278,35 @@ export async function GET(request: Request) {
 
     return NextResponse.json({
       periodDays: days,
+      currency,
+      currencies,
+      // Cash received (amountPaid), never wallet credit; gross includes
+      // refunded invoices and each refund is subtracted once (net).
       financial: {
-        mrr,
-        arr: round2(mrr * 12),
-        revenueAllTime,
-        revenuePeriod,
-        taxCollected,
-        discountsGiven,
-        outstanding,
-        outstandingCount: unpaid.length,
-        overdueCount: overdue,
-        lifetimeSubsExcludedFromMrr: lifetimeExcluded,
-        // Gross revenue less refunds — what the business actually kept.
-        refundedAllTime,
-        refundedPeriod,
-        netRevenueAllTime: round2(revenueAllTime - refundedAllTime),
-        netRevenuePeriod: round2(revenuePeriod - refundedPeriod),
+        mrr: money.mrr,
+        arr: money.arr,
+        revenueAllTime: money.revenueAllTime,
+        revenuePeriod: money.revenuePeriod,
+        taxCollected: money.taxCollected,
+        discountsGiven: money.discountsGiven,
+        outstanding: money.outstanding,
+        outstandingCount: money.outstandingCount,
+        overdueCount: money.overdueCount,
+        lifetimeSubsExcludedFromMrr: money.lifetimeSubsExcludedFromMrr,
+        refundedAllTime: money.refundedAllTime,
+        refundedPeriod: money.refundedPeriod,
+        netRevenueAllTime: money.netRevenueAllTime,
+        netRevenuePeriod: money.netRevenuePeriod,
       },
       refunds: {
-        countAllTime: refunds.length,
+        countAllTime: refundsInCurrency.length,
         countInPeriod: refundsInPeriod.length,
-        amountAllTime: refundedAllTime,
-        amountInPeriod: refundedPeriod,
+        amountAllTime: money.refundedAllTime,
+        amountInPeriod: money.refundedPeriod,
         byDestination: Object.entries(refundsByDestination).map(
           ([destination, v]) => ({ destination, ...v })
         ),
-        recent: refunds.slice(0, 20),
+        recent: refundsInCurrency.slice(0, 20),
       },
       failedPayments: {
         countAllTime: failedPayments.length,

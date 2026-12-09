@@ -13,6 +13,7 @@ import { Badge } from '@/components/ui/badge'
 import { toast } from 'sonner'
 import { apiFetch as baseApiFetch } from '@/store/auth-store'
 import { Loader2, RefreshCw } from 'lucide-react'
+import { formatMoney } from '@/lib/currency'
 
 // Delegate to the shared client — see billing-admin-panel for why.
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
@@ -21,6 +22,9 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
 
 interface ReportData {
   periodDays: number
+  /** Every money figure below is in this currency. */
+  currency: string
+  currencies: string[]
   financial: {
     mrr: number
     arr: number
@@ -125,24 +129,30 @@ function Stat({
 export function ReportsAdminPanel() {
   const [data, setData] = useState<ReportData | null>(null)
   const [days, setDays] = useState(30)
+  const [currency, setCurrency] = useState('')
   const [loading, setLoading] = useState(false)
 
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      setData(await apiFetch<ReportData>(`/admin/reports?days=${days}`))
+      setData(
+        await apiFetch<ReportData>(
+          `/admin/reports?days=${days}${currency ? `&currency=${encodeURIComponent(currency)}` : ''}`
+        )
+      )
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to load reports')
     } finally {
       setLoading(false)
     }
-  }, [days])
+  }, [days, currency])
 
   useEffect(() => {
     load()
   }, [load])
 
-  const money = (n: number) => `$${Number(n || 0).toFixed(2)}`
+  // Figures are per currency (never summed across currencies).
+  const money = (n: number) => formatMoney(Number(n || 0), data?.currency || 'USD')
 
   return (
     <div className="space-y-4">
@@ -154,6 +164,20 @@ export function ReportsAdminPanel() {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          {data && data.currencies.length > 1 && (
+            <select
+              aria-label="Currency"
+              className="h-8 rounded-md border bg-background px-2 text-sm"
+              value={data.currency}
+              onChange={(e) => setCurrency(e.target.value)}
+            >
+              {data.currencies.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          )}
           {[7, 30, 90, 365].map((d) => (
             <Button
               key={d}

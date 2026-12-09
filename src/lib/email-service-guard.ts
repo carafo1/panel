@@ -23,7 +23,7 @@ export class EmailServiceError extends Error {
 }
 
 export interface ResolvedEmailService {
-  auth: { userId: string; email: string; role: string }
+  auth: { userId: string; email: string; role: string; impersonatedBy?: string }
   service: {
     id: string
     userId: string

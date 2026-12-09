@@ -35,6 +35,11 @@ export async function POST(request: Request) {
         { status: 401 }
       )
     }
+    // Support access must not enrol 2FA or mint API keys: either would give the
+    // operator a credential that outlives the 1-hour support session.
+    if (decoded.impersonatedBy) {
+      return NextResponse.json({ error: 'Not available during support access', code: 'SUPPORT_ACCESS' }, { status: 403 })
+    }
 
     const user = await db.user.findUnique({
       where: { id: decoded.userId },

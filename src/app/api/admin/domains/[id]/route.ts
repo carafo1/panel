@@ -1,12 +1,35 @@
 /**
  * GET    /api/admin/domains/:id   — admin view of a single domain
  * POST   /api/admin/domains/:id/suspend  — suspend a domain
- * DELETE /api/admin/domains/:id   — delete a domain (soft: marks status=deleted)
+ * DELETE /api/admin/domains/:id   — remove the domain from the PANEL (soft: status=deleted).
+ *                                    Never touches the registration or DNS; refused for
+ *                                    a domain registered through our registrar account.
+ * PATCH  /api/admin/domains/:id   — { status } from ADMIN_DOMAIN_STATUSES, audited
  */
 import { requireAdminRole } from '@/lib/auth'
 import { db } from '@/lib/db'
 import { ok, apiError } from '@/lib/api-response'
 import { dynadotService } from '@/lib/dynadot-service'
+import { logAudit } from '@/lib/audit'
+
+/**
+ * Statuses an operator may set by hand. `deleted` goes through DELETE (with
+ * its own rules); anything else used to be accepted verbatim, so a typo left
+ * a domain in a state no screen or sweep understands.
+ */
+const ADMIN_DOMAIN_STATUSES = [
+  'pending',
+  'pending_verification',
+  'active',
+  'expired',
+  'transferring',
+  'suspended',
+] as const
+
+/** True when the domain is registered in OUR registrar account. */
+function registrarManaged(d: { registrar?: string | null; provider?: string | null }): boolean {
+  return d.registrar === 'dynadot' || d.provider === 'dynadot'
+}
 
 export async function GET(
   request: Request,
@@ -55,7 +78,16 @@ export async function DELETE(
   const domain = await db.domain.findUnique({ where: { id } })
   if (!domain) return apiError.notFound('Domain not found')
 
-  // Soft delete - mark as deleted (do not actually remove DB record for audit)
+  // This only ever removed the PANEL record, while the button read as
+  // "delete the domain": the registration kept running (and renewing) in our
+  // registrar account with nobody watching it. A registrar-managed domain
+  // that is still live must be expired or transferred out first.
+  if (registrarManaged(domain) && !['expired', 'deleted'].includes(domain.status)) {
+    return apiError.conflict(
+      'This domain is registered through our registrar account. Removing it here would only hide it from the panel while the registration (and its renewals) continue. Let it expire or transfer it out first.'
+    )
+  }
+
   await db.domain.update({ where: { id }, data: { status: 'deleted' } })
   await db.domainLog.create({
     data: {
@@ -63,11 +95,22 @@ export async function DELETE(
       userId: user.userId,
       action: 'delete',
       status: 'success',
-      message: `Domain deleted by admin ${user.email}`,
+      message: `Domain removed from the panel by admin ${user.email} (registration and DNS unchanged)`,
     },
   })
+  await logAudit({
+    userId: user.userId,
+    action: 'admin.domain.remove_record',
+    resource: 'domain',
+    resourceId: id,
+    req: request,
+    metadata: { name: domain.name, from: domain.status, registrar: domain.registrar, owner: domain.userId },
+  })
 
-  return ok({ id, status: 'deleted' }, 'Domain deleted (soft delete)')
+  return ok(
+    { id, status: 'deleted', panelRecordOnly: true },
+    'Removed from the panel only. The registration at its registrar and the DNS records were NOT changed.'
+  )
 }
 
 export async function PATCH(
@@ -78,12 +121,16 @@ export async function PATCH(
   if (!user) return apiError.forbidden('Admin access required')
 
   const { id } = await params
-  const body = await request.json()
-  const { status } = body
+  const body = (await request.json().catch(() => ({}))) as { status?: unknown; reason?: unknown }
+  const status = typeof body.status === 'string' ? body.status.trim().toLowerCase() : ''
+  if (!(ADMIN_DOMAIN_STATUSES as readonly string[]).includes(status)) {
+    return apiError.badRequest(`status must be one of: ${ADMIN_DOMAIN_STATUSES.join(', ')}`)
+  }
 
   const domain = await db.domain.findUnique({ where: { id } })
   if (!domain) return apiError.notFound('Domain not found')
 
+  const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 500) : null
   await db.domain.update({ where: { id }, data: { status } })
   await db.domainLog.create({
     data: {
@@ -91,8 +138,16 @@ export async function PATCH(
       userId: user.userId,
       action: 'status_change',
       status: 'success',
-      message: `Status changed to ${status} by admin`,
+      message: `Status changed from ${domain.status} to ${status} by admin ${user.email}${reason ? `: ${reason}` : ''}`,
     },
+  })
+  await logAudit({
+    userId: user.userId,
+    action: 'admin.domain.set_status',
+    resource: 'domain',
+    resourceId: id,
+    req: request,
+    metadata: { name: domain.name, from: domain.status, to: status, reason, owner: domain.userId },
   })
 
   return ok({ id, status }, `Domain status updated to ${status}`)

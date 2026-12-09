@@ -91,6 +91,9 @@ model User {
   // Balance is denormalised for fast reads; CreditTransaction is the
   // authoritative append-only history.
   creditBalance      Float    @default(0)
+  /// ISO currency the wallet holds. A wallet holds ONE currency; null on
+  /// wallets funded before this was recorded (= USD, the default then).
+  creditCurrency     String?
   taxExempt          Boolean  @default(false)
   taxCountry         String?
   creditTransactions CreditTransaction[]
@@ -1060,6 +1063,8 @@ model Session {
   userAgent      String?
   /// Set when a super admin is acting as this user (support impersonation).
   impersonatedBy String?
+  /// Why the support session was opened (required, shown to the customer).
+  impersonationReason String?
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -1598,6 +1603,8 @@ model CreditTransaction {
   description  String?
   invoiceId    String?
   adminUserId  String?
+  /// ISO currency of `amount` (null on rows written before wallets recorded one = USD).
+  currency     String?
   createdAt    DateTime @default(now())
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)

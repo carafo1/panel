@@ -13,6 +13,7 @@
  *   auto-deploy    3m   POST /api/cron/auto-deploy     redeploy when a branch moves,
  *                                                       reap stuck deployments
  *   health         5m   POST /api/health/check         email/in-app admin alerts
+ *   server-health 10m   POST /api/cron/server-health   SSH/Docker/Caddy per server
  *                                                       when a system check breaks
  *   migrations    30m   POST /api/migrations/sweep     import housekeeping
  *   billing        1h   POST /api/billing/sweep        renewals, overdue → suspension,
@@ -114,6 +115,19 @@ const TASKS: TaskDef[] = [
     everyMs: 5 * MINUTE,
     timeoutMs: 2 * MINUTE,
     summarize: (b) => (b.alerted ? `alerted: ${JSON.stringify(b.failing ?? '')}` : null),
+  },
+  {
+    // Server health (SSH, Docker, Caddy) → Server.healthStatus /
+    // lastHealthCheckAt. Nothing scheduled it before, so it only ran when an
+    // admin pressed the button and went weeks stale.
+    name: 'server-health',
+    path: '/api/cron/server-health',
+    everyMs: 10 * MINUTE,
+    timeoutMs: 5 * MINUTE,
+    summarize: (b) => {
+      const bad = Array.isArray(b.unhealthy) ? b.unhealthy.length : 0
+      return bad ? `checked=${n(b.checked)} unhealthy=${bad}` : null
+    },
   },
   {
     name: 'migrations',

@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server'
 import { verifyToken, extractTokenFromHeader, requireAdminRole } from '@/lib/auth'
 import { logAudit } from '@/lib/audit'
 import { db } from '@/lib/db'
+import { parseCurrency } from '@/lib/currency'
+import { OCCUPYING_STATUSES } from '@/lib/subscription-rules'
 
 /**
  * Update / archive / delete a single plan.
@@ -93,8 +95,38 @@ export async function PATCH(
       }
       data.billingCycle = bc
     }
-    if (body.currency !== undefined)
-      data.currency = String(body.currency).toUpperCase()
+    if (body.currency !== undefined) {
+      const currency = parseCurrency(body.currency)
+      if (!currency) {
+        return NextResponse.json(
+          { error: 'currency must be an ISO 4217 code such as USD or EUR' },
+          { status: 400 }
+        )
+      }
+      data.currency = currency
+    }
+
+    // Subscribers that are still running on this plan. Their invoices and
+    // proration assume the plan's currency and cycle: changing either under
+    // them re-priced live subscriptions in another currency, or turned a
+    // monthly price into a yearly one at the next renewal. Those changes need
+    // a NEW plan and a plan change for the customers who should move.
+    const liveSubscriptions = await db.subscription.count({
+      where: { planId: id, status: { in: [...OCCUPYING_STATUSES] } },
+    })
+    const changesCurrency =
+      data.currency !== undefined && data.currency !== (existing.currency || 'USD').toUpperCase()
+    const changesCycle = data.billingCycle !== undefined && data.billingCycle !== existing.billingCycle
+    if (liveSubscriptions > 0 && (changesCurrency || changesCycle)) {
+      return NextResponse.json(
+        {
+          error: `${liveSubscriptions} live subscription(s) use this plan, so its ${changesCurrency ? 'currency' : 'billing cycle'} cannot change. Create a new plan and move customers with a plan change instead.`,
+          code: 'PLAN_IN_USE',
+          liveSubscriptions,
+        },
+        { status: 409 }
+      )
+    }
     if (body.trialDays !== undefined) data.trialDays = toLimit(body.trialDays) ?? 0
     if (body.setupFee !== undefined)
       data.setupFee = toFloatLimit(body.setupFee) ?? 0
@@ -190,6 +222,15 @@ export async function PATCH(
         : null
     }
 
+    // A price change is allowed, but it re-prices every running subscription
+    // at its next renewal: say how many, so the operator sees the impact.
+    const priceChanged = data.price !== undefined && data.price !== existing.price
+    const renewalsAffected = priceChanged
+      ? await db.subscription.count({
+          where: { planId: id, status: { in: [...OCCUPYING_STATUSES] }, cancelAtPeriodEnd: false },
+        })
+      : 0
+
     const updated = await db.plan.update({ where: { id }, data: data as never })
 
     await logAudit({
@@ -198,7 +239,10 @@ export async function PATCH(
       resource: 'plan',
       resourceId: id,
       req: request,
-      metadata: { fields: Object.keys(data) },
+      metadata: {
+        fields: Object.keys(data),
+        ...(priceChanged ? { priceFrom: existing.price, priceTo: data.price, renewalsAffected } : {}),
+      },
     }).catch(() => {})
 
     // Return the same shape the list endpoint does — allowedApps and
@@ -221,6 +265,15 @@ export async function PATCH(
         allowedApps: parseArray(updated.allowedApps),
         highlights: parseArray(updated.highlights),
       },
+      ...(priceChanged
+        ? {
+            renewalsAffected,
+            warning:
+              renewalsAffected > 0
+                ? `Price changed: ${renewalsAffected} running subscription(s) will renew at the new price from their next renewal.`
+                : 'Price changed. No running subscriptions are affected.',
+          }
+        : {}),
     })
   } catch (error) {
     console.error('[admin/plans/:id] PATCH failed:', error)

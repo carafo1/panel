@@ -47,6 +47,8 @@ export type ActionType =
   | 'deployment_status_check'
   // Retry of an outbound webhook delivery that failed (see emitWebhookEvent).
   | 'deliver_webhook'
+  // Admin broadcast, sent in chunks with saved progress (lib/broadcast).
+  | 'send_broadcast'
   // Legacy: no longer produced, but already-queued jobs may still carry it
   // and executeAction still handles it as a no-op.
   | 'create_coolify_project'
@@ -147,6 +149,11 @@ async function executeAction(
   const purchaseType = (payload.purchaseType as string) || 'hosting'
 
   switch (action.type) {
+    case 'send_broadcast': {
+      const { runBroadcastJob } = await import('@/lib/broadcast')
+      return runBroadcastJob(String(payload.__jobId || ''), payload)
+    }
+
     case 'deliver_webhook': {
       // Throwing hands the job back to the queue, which retries with backoff
       // until maxAttempts; a skipped delivery (webhook deleted, disabled or
@@ -290,7 +297,8 @@ export async function processJob(
       {
         type: (payload.eventType as EventType) || 'payment_success',
         userId: (payload.userId as string) || '',
-        payload,
+        // The job id lets a long-running handler save its progress.
+        payload: { ...payload, __jobId: job.id },
       }
     )
   } catch (error) {

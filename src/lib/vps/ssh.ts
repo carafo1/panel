@@ -19,6 +19,7 @@
  * so the platform still works end-to-end in development and demos.
  */
 import { Client, type ClientChannel } from 'ssh2'
+import { createHash } from 'crypto'
 import { readFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
@@ -39,6 +40,57 @@ export interface SshCredentials {
   password?: string
   passphrase?: string
   readyTimeout?: number // ms
+  /** Server row id: lets a first connection record the host key (TOFU). */
+  serverId?: string
+  /**
+   * Pinned host key, `SHA256:<base64>` as `ssh-keygen -lf` prints it (an
+   * older MD5 `aa:bb:…` value is also understood). Null/absent = trust on
+   * first use: the key seen on the first successful connection is stored.
+   */
+  hostFingerprint?: string | null
+}
+
+/** What the host-key check saw on a connection. */
+export interface HostKeyInfo {
+  fingerprint?: string
+  /** True when this connection recorded the key for the first time. */
+  trustedOnFirstUse?: boolean
+}
+
+/** Refused because the server presented a different host key than the pinned one. */
+export class HostKeyMismatchError extends Error {
+  constructor(
+    readonly host: string,
+    readonly expected: string,
+    readonly actual: string
+  ) {
+    super(
+      `SSH host key for ${host} does not match the stored fingerprint (expected ${expected}, got ${actual}). ` +
+        'The connection was refused: the server was reinstalled, or someone is intercepting the connection. ' +
+        'If the server really was rebuilt, verify the new key on the server console (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub) and update the fingerprint in Admin → Servers.'
+    )
+    this.name = 'HostKeyMismatchError'
+  }
+}
+
+/** OpenSSH-style fingerprint of a raw host key blob: `SHA256:<base64, no padding>`. */
+export function hostKeyFingerprint(key: Buffer): string {
+  return 'SHA256:' + createHash('sha256').update(key).digest('base64').replace(/=+$/, '')
+}
+
+/**
+ * Does the raw host key match the stored fingerprint? Accepts the SHA256 form
+ * (with or without the `SHA256:` prefix and base64 padding) and the legacy
+ * MD5 colon-hex form.
+ */
+export function hostKeyMatches(key: Buffer, stored: string): boolean {
+  const s = stored.trim()
+  if (/^(MD5:)?([0-9a-f]{2}:){15}[0-9a-f]{2}$/i.test(s)) {
+    const md5 = createHash('md5').update(key).digest('hex').match(/../g)!.join(':')
+    return s.replace(/^MD5:/i, '').toLowerCase() === md5
+  }
+  const want = s.replace(/^SHA256:/i, '').replace(/=+$/, '')
+  return want === hostKeyFingerprint(key).slice('SHA256:'.length)
 }
 
 export interface ExecResult {
@@ -80,7 +132,9 @@ export interface SshConnectionInfo {
  */
 export async function withConnection<T>(
   creds: SshCredentials,
-  fn: (client: AnyClient) => Promise<T>
+  fn: (client: AnyClient) => Promise<T>,
+  /** Filled with what the host-key check saw (for the admin test dialog). */
+  hostKey?: HostKeyInfo
 ): Promise<T> {
   // ── Local execution path ────────────────────────────────────────────
   if (isLocalHost(creds.host)) {
@@ -96,7 +150,8 @@ export async function withConnection<T>(
   // ── Remote SSH path ─────────────────────────────────────────────────
   const client = new Client()
   try {
-    await connectAsync(client, creds)
+    const seen = await connectAsync(client, creds)
+    if (hostKey) Object.assign(hostKey, seen)
     return await fn(client)
   } finally {
     client.end()
@@ -104,16 +159,37 @@ export async function withConnection<T>(
   }
 }
 
-function connectAsync(client: Client, creds: SshCredentials): Promise<void> {
-  return new Promise((resolve, reject) => {
+/**
+ * Connect with host-key verification.
+ *
+ * SECURITY: every host key used to be accepted, so anyone able to intercept
+ * the panel's connection (DNS, routing, a hijacked IP) received the root
+ * password or key session and could run anything as the panel. Now:
+ *   - a stored fingerprint is enforced; a different key refuses the
+ *     connection with HostKeyMismatchError;
+ *   - with none stored, the key of the first successful connection is
+ *     recorded (trust on first use) and audited, and shown to the admin.
+ */
+async function connectAsync(client: Client, creds: SshCredentials): Promise<HostKeyInfo> {
+  const pinned = creds.hostFingerprint?.trim() || null
+  let seen: string | undefined
+  let mismatch = false
+
+  await new Promise<void>((resolve, reject) => {
     const opts: Record<string, unknown> = {
       host: creds.host,
       port: creds.port || 22,
       username: creds.username,
       readyTimeout: creds.readyTimeout ?? 15000,
-      // Be permissive about host key verification in this automation context.
-      // Real production deployments should pin sshFingerprint and verify.
       keepaliveInterval: 0,
+      hostVerifier: (key: Buffer) => {
+        seen = hostKeyFingerprint(key)
+        if (pinned && !hostKeyMatches(key, pinned)) {
+          mismatch = true
+          return false
+        }
+        return true
+      },
     }
     if (creds.privateKey) {
       opts.privateKey = creds.privateKey
@@ -136,11 +212,45 @@ function connectAsync(client: Client, creds: SshCredentials): Promise<void> {
     })
     client.once('error', (err) => {
       clearTimeout(timer)
-      reject(err)
+      reject(mismatch && pinned ? new HostKeyMismatchError(creds.host, pinned, seen || 'unknown') : err)
     })
 
     client.connect(opts as Parameters<Client['connect']>[0])
   })
+
+  if (!pinned && seen && creds.serverId) {
+    const recorded = await recordFirstHostKey(creds.serverId, creds.host, seen)
+    return { fingerprint: seen, trustedOnFirstUse: recorded }
+  }
+  return { fingerprint: seen, trustedOnFirstUse: false }
+}
+
+/**
+ * Trust on first use: store the host key of the first successful connection,
+ * only if none is stored yet (conditional update, so two concurrent first
+ * connections cannot overwrite each other), and audit it. Never throws.
+ */
+async function recordFirstHostKey(serverId: string, host: string, fingerprint: string): Promise<boolean> {
+  try {
+    const { db } = await import('@/lib/db')
+    const r = await db.server.updateMany({
+      where: { id: serverId, OR: [{ sshFingerprint: null }, { sshFingerprint: '' }] },
+      data: { sshFingerprint: fingerprint },
+    })
+    if (r.count !== 1) return false
+    const { logAudit } = await import('@/lib/audit')
+    await logAudit({
+      action: 'server.ssh_hostkey.trusted_first_use',
+      resource: 'server',
+      resourceId: serverId,
+      metadata: { host, fingerprint },
+    })
+    console.warn(`[ssh] recorded host key for ${host} on first use: ${fingerprint}`)
+    return true
+  } catch (err) {
+    console.error('[ssh] could not record the host key:', err instanceof Error ? err.message : err)
+    return false
+  }
 }
 
 // ─── exec (buffered) ─────────────────────────────────────────────────────
@@ -385,8 +495,15 @@ export async function testConnection(creds: SshCredentials): Promise<{
     osInfo?: string
     dockerVersion?: string
     caddyVersion?: string
+    /** Host key seen on this connection (SHA256). */
+    hostFingerprint?: string
+    /** True when this test recorded the key for the first time (TOFU). */
+    hostKeyTrustedOnFirstUse?: boolean
   }
+  /** Set when the connection was refused because the host key changed. */
+  hostKeyMismatch?: boolean
 }> {
+  const hostKey: HostKeyInfo = {}
   try {
     const result = await withConnection(creds, async (client) => {
       const authMethod: SshConnectionInfo['authMethod'] = creds.privateKey
@@ -423,11 +540,18 @@ export async function testConnection(creds: SshCredentials): Promise<{
         dockerVersion,
         caddyVersion,
       }
-    })
-    return { ok: true, info: result }
+    }, hostKey)
+    return {
+      ok: true,
+      info: {
+        ...result,
+        ...(hostKey.fingerprint ? { hostFingerprint: hostKey.fingerprint } : {}),
+        ...(hostKey.trustedOnFirstUse ? { hostKeyTrustedOnFirstUse: true } : {}),
+      },
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
-    return { ok: false, error: message }
+    return { ok: false, error: message, ...(err instanceof HostKeyMismatchError ? { hostKeyMismatch: true } : {}) }
   }
 }
 

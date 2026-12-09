@@ -71,3 +71,84 @@ export function useConfirmDialog(): [(opts: ConfirmOptions) => Promise<boolean>,
 
   return [confirm, dialog]
 }
+
+export interface ReasonOptions extends ConfirmOptions {
+  /** Label above the reason box. */
+  label?: string
+  placeholder?: string
+  /** Shortest reason accepted (default 3 characters, as the server requires). */
+  minLength?: number
+}
+
+/**
+ * Like useConfirmDialog, but the action needs a written reason (support
+ * access, mailbox password resets, transfers). Resolves with the trimmed
+ * reason, or null when cancelled.
+ */
+export function useReasonDialog(): [(opts: ReasonOptions) => Promise<string | null>, ReactNode] {
+  const [opts, setOpts] = useState<ReasonOptions | null>(null)
+  const [reason, setReason] = useState('')
+  const resolver = useRef<((v: string | null) => void) | null>(null)
+
+  const settle = useCallback((value: string | null) => {
+    resolver.current?.(value)
+    resolver.current = null
+    setOpts(null)
+    setReason('')
+  }, [])
+
+  const ask = useCallback((next: ReasonOptions) => {
+    resolver.current?.(null)
+    setReason('')
+    setOpts(next)
+    return new Promise<string | null>((resolve) => {
+      resolver.current = resolve
+    })
+  }, [])
+
+  const min = opts?.minLength ?? 3
+  const valid = reason.trim().length >= min
+
+  const dialog = (
+    <AlertDialog open={opts !== null} onOpenChange={(open) => !open && settle(null)}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{opts?.title}</AlertDialogTitle>
+          {opts?.body && <AlertDialogDescription>{opts.body}</AlertDialogDescription>}
+        </AlertDialogHeader>
+        <div className="space-y-1.5">
+          <label htmlFor="reason-dialog-input" className="text-sm font-medium">
+            {opts?.label ?? 'Reason (required)'}
+          </label>
+          <textarea
+            id="reason-dialog-input"
+            className="min-h-20 w-full rounded-md border bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            placeholder={opts?.placeholder}
+            value={reason}
+            maxLength={500}
+            onChange={(e) => setReason(e.target.value)}
+            aria-required="true"
+          />
+        </div>
+        <AlertDialogFooter>
+          <AlertDialogCancel onClick={() => settle(null)}>{opts?.cancel ?? 'Cancel'}</AlertDialogCancel>
+          <AlertDialogAction
+            disabled={!valid}
+            onClick={(e) => {
+              if (!valid) {
+                e.preventDefault()
+                return
+              }
+              settle(reason.trim())
+            }}
+            className={cn(opts?.destructive && 'bg-red-600 text-white hover:bg-red-700 focus-visible:ring-red-600/40')}
+          >
+            {opts?.cta ?? 'Continue'}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+
+  return [ask, dialog]
+}

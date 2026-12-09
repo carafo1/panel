@@ -77,6 +77,7 @@ import { InfrastructurePanel } from '@/components/admin/infrastructure-panel'
 import { CapacityPanel } from '@/components/admin/capacity-panel'
 import { ServersPanel } from '@/components/admin/servers-panel'
 import { CmsPanel } from '@/components/admin/cms-panel'
+import { formatMoney } from '@/lib/currency'
 
 // ── Types ──────────────────────────────────────────────────────────────
 interface Stats {
@@ -90,6 +91,9 @@ interface Stats {
   totalRevenue: number
   totalPayments: number
   monthlyRevenue: number
+  /** Currency of totalRevenue / monthlyRevenue (the most used one). */
+  currency?: string
+  revenueByCurrency?: Array<{ currency: string; totalRevenue: number; monthlyRevenue: number }>
 }
 
 interface AdminUser {
@@ -258,6 +262,11 @@ export function AdminPanel() {
   const [jobs, setJobs] = useState<Job[]>([])
   const [loading, setLoading] = useState(true)
   const [userSearch, setUserSearch] = useState('')
+  // Server-side pagination: the list is no longer loaded whole.
+  const [userPage, setUserPage] = useState(1)
+  const [userTotal, setUserTotal] = useState(0)
+  const [userPages, setUserPages] = useState(1)
+  const [usersLoading, setUsersLoading] = useState(false)
   const [adminTab, setAdminTab] = useState(() =>
     typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('ticket') ? 'support' : 'content'
   )
@@ -275,13 +284,11 @@ export function AdminPanel() {
   const fetchAll = useCallback(async () => {
     setLoading(true)
     try {
-      const [statsRes, usersRes, jobsRes] = await Promise.all([
+      const [statsRes, jobsRes] = await Promise.all([
         apiFetch<{ stats: Stats }>('/admin/stats').catch(() => ({ stats: null as Stats | null })),
-        apiFetch<{ users: AdminUser[] }>('/admin/users').catch(() => ({ users: [] as AdminUser[] })),
         apiFetch<{ jobs: Job[] }>('/admin/jobs').catch(() => ({ jobs: [] as Job[] })),
       ])
       setStats(statsRes.stats)
-      setUsers(usersRes.users)
       setJobs(jobsRes.jobs)
     } catch {
       toast.error('Failed to load admin data. Make sure you have admin access.')
@@ -293,6 +300,28 @@ export function AdminPanel() {
   useEffect(() => {
     fetchAll()
   }, [fetchAll])
+
+  const fetchUsers = useCallback(async (page: number, q: string) => {
+    setUsersLoading(true)
+    try {
+      const params = new URLSearchParams({ page: String(page), pageSize: '50' })
+      if (q.trim()) params.set('q', q.trim())
+      const res = await apiFetch<{ users: AdminUser[]; total: number; pages: number }>(`/admin/users?${params}`)
+      setUsers(res.users)
+      setUserTotal(res.total)
+      setUserPages(res.pages)
+    } catch {
+      setUsers([])
+    } finally {
+      setUsersLoading(false)
+    }
+  }, [])
+
+  // Debounced: search runs on the server across every account.
+  useEffect(() => {
+    const t = setTimeout(() => fetchUsers(userPage, userSearch), 250)
+    return () => clearTimeout(t)
+  }, [fetchUsers, userPage, userSearch])
 
   const handleRetryJob = async (id: string) => {
     setRetryLoading(id)
@@ -412,12 +441,8 @@ export function AdminPanel() {
   }
 
   // ── Filtered data ───────────────────────────────────────────────────
-  const filteredUsers = users.filter(
-    (u) =>
-      u.name.toLowerCase().includes(userSearch.toLowerCase()) ||
-      u.email.toLowerCase().includes(userSearch.toLowerCase()) ||
-      u.role.toLowerCase().includes(userSearch.toLowerCase())
-  )
+  // Filtering happens on the server (name / email search, paginated).
+  const filteredUsers = users
 
   const filteredJobs =
     jobFilter === 'all' ? jobs : jobs.filter((j) => j.status === jobFilter)
@@ -434,8 +459,12 @@ export function AdminPanel() {
     },
     {
       title: 'Monthly Revenue',
-      value: `$${(stats?.monthlyRevenue ?? 0).toLocaleString()}`,
-      subtitle: `Total: $${(stats?.totalRevenue ?? 0).toLocaleString()}`,
+      value: formatMoney(stats?.monthlyRevenue ?? 0, stats?.currency || 'USD'),
+      subtitle:
+        `Total: ${formatMoney(stats?.totalRevenue ?? 0, stats?.currency || 'USD')}` +
+        ((stats?.revenueByCurrency?.length ?? 0) > 1
+          ? ` · also ${stats!.revenueByCurrency!.slice(1).map((r) => formatMoney(r.monthlyRevenue, r.currency)).join(', ')} this month`
+          : ''),
       icon: DollarSign,
       color: 'text-indigo-600',
       bg: 'bg-indigo-50',
@@ -563,7 +592,7 @@ export function AdminPanel() {
                 <div>
                   <CardTitle>Users</CardTitle>
                   <CardDescription>
-                    {users.length} registered users
+                    {usersLoading ? 'Loading…' : `${userTotal} user${userTotal === 1 ? '' : 's'}${userSearch.trim() ? ' match' : ' registered'} · page ${userPage} of ${userPages}`}
                   </CardDescription>
                 </div>
                 <div className="relative w-full sm:w-64">
@@ -572,7 +601,11 @@ export function AdminPanel() {
                     placeholder="Search users..."
                     className="ps-9"
                     value={userSearch}
-                    onChange={(e) => setUserSearch(e.target.value)}
+                    aria-label="Search users by name or email"
+                    onChange={(e) => {
+                      setUserSearch(e.target.value)
+                      setUserPage(1)
+                    }}
                   />
                 </div>
               </div>
@@ -720,6 +753,29 @@ export function AdminPanel() {
                   </TableBody>
                 </Table>
               </div>
+              {userPages > 1 && (
+                <div className="flex items-center justify-end gap-2 border-t p-3">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={userPage <= 1 || usersLoading}
+                    onClick={() => setUserPage((p) => Math.max(1, p - 1))}
+                  >
+                    Previous
+                  </Button>
+                  <span className="text-xs text-muted-foreground tabular-nums">
+                    {userPage} / {userPages}
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={userPage >= userPages || usersLoading}
+                    onClick={() => setUserPage((p) => Math.min(userPages, p + 1))}
+                  >
+                    Next
+                  </Button>
+                </div>
+              )}
             </CardContent>
           </Card>
         </TabsContent>

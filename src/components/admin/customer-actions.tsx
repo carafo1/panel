@@ -20,6 +20,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { apiFetch } from '@/store/auth-store'
+import { useReasonDialog } from '@/components/hosting/confirm-dialog'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
@@ -235,7 +236,11 @@ function CreditDialog({ customer, onClose }: { customer: CustomerRef; onClose: (
   useEffect(load, [load])
 
   const value = Number(amount)
-  const valid = amount.trim() !== '' && Number.isFinite(value) && value !== 0 && Math.abs(value) <= 100000
+  // Mirrors the server rules (lib/credit-rules): capped per adjustment, reason required.
+  const valid =
+    amount.trim() !== '' && Number.isFinite(value) && value !== 0 && Math.abs(value) <= 1000 && note.trim().length >= 3
+  // One key per intended adjustment, so a double-click or retry is not applied twice.
+  const [idemKey, setIdemKey] = useState(() => crypto.randomUUID())
 
   const submit = async () => {
     if (!valid) return
@@ -243,8 +248,10 @@ function CreditDialog({ customer, onClose }: { customer: CustomerRef; onClose: (
     try {
       const res = await apiFetch<{ message?: string }>('/admin/credit', {
         method: 'POST',
-        body: JSON.stringify({ userId: customer.id, amount: value, description: note.trim() || undefined }),
+        headers: { 'Idempotency-Key': idemKey },
+        body: JSON.stringify({ userId: customer.id, amount: value, reason: note.trim() }),
       })
+      setIdemKey(crypto.randomUUID())
       toast.success(res.message || (value > 0 ? 'Credit added' : 'Credit removed'))
       setAmount('')
       setNote('')
@@ -288,7 +295,7 @@ function CreditDialog({ customer, onClose }: { customer: CustomerRef; onClose: (
                 />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="credit-note">Reason (shown in the customer&apos;s history)</Label>
+                <Label htmlFor="credit-note">Reason (required, shown in the customer&apos;s history)</Label>
                 <Input id="credit-note" placeholder="Goodwill for the outage on 12 Nov" value={note} onChange={(e) => setNote(e.target.value)} maxLength={200} />
               </div>
             </div>
@@ -429,22 +436,23 @@ export function CustomerActionsMenu({
 }) {
   const [panel, setPanel] = useState<Panel>(null)
   const [starting, setStarting] = useState(false)
+  const [askReason, reasonDialog] = useReasonDialog()
   const targetIsAdmin = customer.role === 'admin' || customer.role === 'super_admin'
   const canSupport = isSuperAdmin && !isSelf && !targetIsAdmin
 
   const startSupport = async () => {
-    if (
-      !window.confirm(
-        `Log in as ${customer.email}?\n\nYou will see the panel exactly as they do for up to 1 hour. ` +
-          'Everything you do is logged against your admin account. Use "Return to admin" to come back.'
-      )
-    )
-      return
+    const reason = await askReason({
+      title: `Log in as ${customer.email}?`,
+      body: 'You will see the panel exactly as they do for up to 1 hour. Everything you do is logged against your admin account, and the customer is notified with your reason. Use "Return to admin" to come back.',
+      cta: 'Start support access',
+      placeholder: 'e.g. Ticket #1234: customer cannot see their invoices',
+    })
+    if (!reason) return
     setStarting(true)
     try {
       await apiFetch('/admin/impersonate', {
         method: 'POST',
-        body: JSON.stringify({ userId: customer.id, switchSession: true }),
+        body: JSON.stringify({ userId: customer.id, switchSession: true, reason }),
       })
       window.location.assign('/')
     } catch (e) {
@@ -494,6 +502,7 @@ export function CustomerActionsMenu({
       {panel === 'billing' && <BillingDialog customer={customer} onClose={() => setPanel(null)} />}
       {panel === 'credit' && <CreditDialog customer={customer} onClose={() => setPanel(null)} />}
       {panel === 'usage' && <UsageDialog customer={customer} onClose={() => setPanel(null)} />}
+      {reasonDialog}
     </>
   )
 }

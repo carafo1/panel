@@ -62,7 +62,7 @@ describe('CDN', () => {
   it('admin connects Cloudflare; the token is stored encrypted and never returned', async () => {
     const cf = mockCloudflare()
     try {
-      const admin = await makeUser('cf-admin', 'admin')
+      const admin = await makeUser('cf-admin', 'super_admin')
       const res = await adminCf.PUT(authed(admin.token, '/api/admin/cloudflare', { method: 'PUT', body: JSON.stringify({ token: 'cf-token-abcdefghijklmnopqrstuvwxyz' }) }))
       expect(res.status).toBe(200)
       const stored = await db.appSetting.findUnique({ where: { key: 'cloudflare.apiToken' } })
@@ -78,7 +78,7 @@ describe('CDN', () => {
   })
 
   it('protects a site domain: imports DNS, proxies only the site hostnames, SSL full, no forced HTTPS', async () => {
-    const admin = await makeUser('cf-admin2', 'admin')
+    const admin = await makeUser('cf-admin2', 'super_admin')
     const cf = mockCloudflare()
     try {
       await adminCf.PUT(authed(admin.token, '/api/admin/cloudflare', { method: 'PUT', body: JSON.stringify({ token: 'cf-token-abcdefghijklmnopqrstuvwxyz' }) }))

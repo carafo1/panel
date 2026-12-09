@@ -32,7 +32,7 @@ describe('Dynadot keys in Admin', () => {
   })
 
   it('saves encrypted, takes effect at once, never returns the key, and can be removed', async () => {
-    const admin = await makeUser('dyn-admin', 'admin')
+    const admin = await makeUser('dyn-admin', 'super_admin')
     const before = process.env.DYNADOT_API_KEY
     const dyn = mockDynadot(() => ({ SearchResponse: { ResponseCode: 0, SearchResults: [{ DomainName: 'x.com', Available: 'yes' }] } }))
     try {
@@ -63,7 +63,7 @@ describe('Dynadot keys in Admin', () => {
   })
 
   it('test reports the IP Dynadot refused', async () => {
-    const admin = await makeUser('dyn-ip', 'admin')
+    const admin = await makeUser('dyn-ip', 'super_admin')
     const dyn = mockDynadot(() => ({ Response: { ResponseCode: -1, Status: 'error', Error: 'unauthorized ip address: 203.0.113.7' } }))
     try {
       const r = await (await route.PUT(authed(admin.token, '/api/admin/dynadot', { method: 'PUT', body: JSON.stringify({ apiKey: KEY }) }))).json()
@@ -76,7 +76,7 @@ describe('Dynadot keys in Admin', () => {
   })
 
   it('rejects keys that are not plain letters and numbers', async () => {
-    const admin = await makeUser('dyn-bad', 'admin')
+    const admin = await makeUser('dyn-bad', 'super_admin')
     const r = await route.PUT(authed(admin.token, '/api/admin/dynadot', { method: 'PUT', body: JSON.stringify({ apiKey: 'short' }) }))
     expect(r.status).toBe(400)
     const r2 = await route.PUT(authed(admin.token, '/api/admin/dynadot', { method: 'PUT', body: JSON.stringify({ apiKey: KEY, secretKey: 'has spaces and !' }) }))

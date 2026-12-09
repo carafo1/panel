@@ -18,9 +18,13 @@ import {
   resumeEmailService,
   terminateEmailService,
   applyPlanToService,
+  emailPlanFitRefusal,
   syncMailcowLimits,
 } from '@/lib/email-hosting'
 import { createNotification } from '@/lib/notifications'
+import { changeSubscriptionPlan, forceCancelSubscription } from '@/lib/subscription-changes'
+import { productTypeOf, OCCUPYING_STATUSES } from '@/lib/subscription-rules'
+import { sendSecurityNoticeEmail } from '@/lib/security-notices'
 
 const bodySchema = z.object({
   action: z.enum(['suspend', 'resume', 'terminate', 'set-plan', 'set-addons']),
@@ -107,14 +111,62 @@ export async function POST(
       }
       result = await terminateEmailService(serviceId)
       note = 'terminated'
+      if (result.success) {
+        const ended = await endSubscriptionForTerminatedService(service, body.reason)
+        if (ended) note = 'terminated; subscription cancelled'
+        const owner = await db.user.findUnique({ where: { id: service.userId }, select: { email: true, name: true } })
+        const msg = `Email hosting for ${service.domain} has been terminated by an administrator and its mailboxes deleted.${body.reason ? ` Reason: ${body.reason}` : ''}${ended ? ' The subscription that paid for it has been cancelled, so you will not be billed for it again.' : ''}`
+        await createNotification({
+          userId: service.userId,
+          title: 'Email hosting terminated',
+          message: msg,
+          type: 'error',
+          link: '/?tab=email',
+          category: 'account',
+        }).catch(() => {})
+        if (owner?.email) {
+          await sendSecurityNoticeEmail(owner.email, owner.name, 'Email hosting terminated', msg)
+        }
+      }
       break
 
     case 'set-plan': {
       if (!body.planId) {
         return NextResponse.json({ error: 'planId is required' }, { status: 400 })
       }
-      result = await applyPlanToService(serviceId, body.planId)
-      note = 'plan changed'
+      // Through the same rules as every plan change: email plans only, no
+      // archived/disabled plans, same currency, invoice/credit for the
+      // difference on a paid subscription.
+      const plan = await db.plan.findUnique({ where: { id: body.planId } })
+      if (!plan) {
+        return NextResponse.json({ error: 'Plan not found' }, { status: 404 })
+      }
+      if (productTypeOf(plan) !== 'email') {
+        return NextResponse.json({ error: 'That plan is not an email plan.' }, { status: 400 })
+      }
+      if (plan.archived || !plan.active) {
+        return NextResponse.json({ error: 'Cannot move a service onto an archived or disabled plan.' }, { status: 400 })
+      }
+      const fit = await emailPlanFitRefusal(serviceId, plan.id)
+      if (fit) {
+        return NextResponse.json({ error: fit }, { status: 409 })
+      }
+      if (service.subscriptionId) {
+        const changed = await changeSubscriptionPlan({
+          subscriptionId: service.subscriptionId,
+          newPlanId: plan.id,
+          adminUserId: decoded.userId,
+        })
+        if (!changed.success) {
+          return NextResponse.json({ error: changed.error }, { status: 409 })
+        }
+        note = changed.invoiceNumber
+          ? `plan changed; invoice ${changed.invoiceNumber} raised for the difference`
+          : changed.creditNote || 'plan changed'
+      } else {
+        note = 'plan changed'
+      }
+      result = await applyPlanToService(serviceId, plan.id)
       break
     }
 
@@ -164,4 +216,30 @@ export async function POST(
 
   const fresh = await db.emailService.findUnique({ where: { id: serviceId } })
   return NextResponse.json({ ok: true, note, status: fresh?.status })
+}
+
+/**
+ * A terminated service must stop being billed: force-cancel the subscription
+ * that paid for it, unless it still pays for another live mail service.
+ * Returns true when a subscription was cancelled.
+ */
+async function endSubscriptionForTerminatedService(
+  service: { id: string; subscriptionId: string | null },
+  reason?: string
+): Promise<boolean> {
+  if (!service.subscriptionId) return false
+  const sub = await db.subscription.findUnique({
+    where: { id: service.subscriptionId },
+    select: { id: true, status: true },
+  })
+  if (!sub || !(OCCUPYING_STATUSES as readonly string[]).includes(sub.status)) return false
+  const others = await db.emailService.count({
+    where: { subscriptionId: sub.id, id: { not: service.id }, status: { not: 'cancelled' } },
+  })
+  if (others > 0) return false
+  const res = await forceCancelSubscription({
+    subscriptionId: sub.id,
+    reason: `Your email hosting was terminated by an administrator${reason ? `: ${reason}` : ''}. The subscription has been cancelled.`,
+  })
+  return res.success
 }

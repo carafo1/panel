@@ -208,7 +208,22 @@ export async function PATCH(
     if (typeof sshHost === 'string') updateData.sshHost = sshHost
     if (typeof sshPort === 'number') updateData.sshPort = sshPort
     if (typeof sshUser === 'string') updateData.sshUser = sshUser
-    if (typeof sshFingerprint === 'string') updateData.sshFingerprint = sshFingerprint || null
+    if (typeof sshFingerprint === 'string') {
+      const fp = sshFingerprint.trim()
+      // The pinned host key every connection is verified against (lib/vps/ssh).
+      // SHA256 as printed by ssh-keygen -lf, or the legacy MD5 colon form;
+      // empty = trust the key of the next successful connection.
+      if (fp && !/^SHA256:[A-Za-z0-9+/]{43}=?$/.test(fp) && !/^(MD5:)?([0-9a-f]{2}:){15}[0-9a-f]{2}$/i.test(fp)) {
+        return NextResponse.json(
+          { error: 'sshFingerprint must look like SHA256:… (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub)' },
+          { status: 400 }
+        )
+      }
+      updateData.sshFingerprint = fp || null
+    } else if (typeof sshHost === 'string' && sshHost !== (server.sshHost || server.ip)) {
+      // A different host has a different key: re-learn it on first use.
+      updateData.sshFingerprint = null
+    }
     if (typeof cpuCores === 'number' && cpuCores > 0) updateData.cpuCores = cpuCores
     if (typeof ramGB === 'number' && ramGB > 0) updateData.ramGB = ramGB
     if (typeof storageGB === 'number' && storageGB > 0) updateData.storageGB = storageGB

@@ -36,11 +36,15 @@ export function UsageAdminPanel() {
   const [error, setError] = useState<string | null>(null)
   const [collecting, setCollecting] = useState(false)
   const [onlyOver, setOnlyOver] = useState(false)
+  const [truncated, setTruncated] = useState<{ shown: number; total: number } | null>(null)
 
   const load = useCallback(() => {
     setError(null)
-    apiFetch<{ customers: Row[] }>('/admin/usage')
-      .then((d) => setRows(d.customers || []))
+    apiFetch<{ customers: Row[]; truncated?: boolean; total?: number }>('/admin/usage')
+      .then((d) => {
+        setRows(d.customers || [])
+        setTruncated(d.truncated ? { shown: (d.customers || []).length, total: d.total ?? 0 } : null)
+      })
       .catch((e) => setError(e instanceof Error ? e.message : 'Could not load usage'))
   }, [])
   useEffect(load, [load])
@@ -75,6 +79,12 @@ export function UsageAdminPanel() {
             <CardDescription className="mt-1.5">
               Measured consumption of customers with a plan. {rows ? `${overTotal} over a limit.` : ''}
             </CardDescription>
+            {truncated && (
+              <p role="status" className="mt-1.5 text-sm text-amber-700 dark:text-amber-400">
+                Showing the first {truncated.shown} of {truncated.total} subscriptions. Customers beyond that are not
+                checked here; open a customer from Users to see their usage.
+              </p>
+            )}
           </div>
           <div className="flex gap-2">
             <Button size="sm" variant={onlyOver ? 'default' : 'outline'} className={onlyOver ? 'bg-indigo-600 text-white hover:bg-indigo-700' : ''} onClick={() => setOnlyOver((v) => !v)}>

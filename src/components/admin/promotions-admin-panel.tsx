@@ -63,6 +63,7 @@ interface CreditUser {
   name: string | null
   email: string
   creditBalance: number
+  creditCurrency?: string | null
 }
 
 // ── Coupon dialog ──────────────────────────────────────────────────────
@@ -377,7 +378,7 @@ export function PromotionsAdminPanel() {
   const [coupons, setCoupons] = useState<Coupon[]>([])
   const [rates, setRates] = useState<TaxRate[]>([])
   const [creditUsers, setCreditUsers] = useState<CreditUser[]>([])
-  const [totalCredit, setTotalCredit] = useState(0)
+  const [totalCredit, setTotalCredit] = useState<Record<string, number>>({})
   const [loading, setLoading] = useState(false)
   const [couponOpen, setCouponOpen] = useState(false)
   const [taxOpen, setTaxOpen] = useState(false)
@@ -388,14 +389,14 @@ export function PromotionsAdminPanel() {
       const [c, t, cr] = await Promise.all([
         apiFetch<{ coupons: Coupon[] }>('/admin/coupons'),
         apiFetch<{ rates: TaxRate[] }>('/admin/tax-rates'),
-        apiFetch<{ users: CreditUser[]; totalOutstandingCredit: number }>(
+        apiFetch<{ users: CreditUser[]; outstandingCreditByCurrency?: Record<string, number> }>(
           '/admin/credit'
         ),
       ])
       setCoupons(c.coupons || [])
       setRates(t.rates || [])
       setCreditUsers(cr.users || [])
-      setTotalCredit(cr.totalOutstandingCredit || 0)
+      setTotalCredit(cr.outstandingCreditByCurrency || {})
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to load')
     } finally {
@@ -443,11 +444,13 @@ export function PromotionsAdminPanel() {
           <TabsTrigger value="tax">Tax rates</TabsTrigger>
           <TabsTrigger value="credit">
             Credit
-            {totalCredit > 0 && (
-              <Badge variant="secondary" className="ms-1.5">
-                ${totalCredit.toFixed(2)}
-              </Badge>
-            )}
+            {Object.entries(totalCredit)
+              .filter(([, v]) => v > 0)
+              .map(([cur, v]) => (
+                <Badge key={cur} variant="secondary" className="ms-1.5">
+                  {cur} {v.toFixed(2)}
+                </Badge>
+              ))}
           </TabsTrigger>
         </TabsList>
 
@@ -603,7 +606,7 @@ export function PromotionsAdminPanel() {
                         </div>
                       </td>
                       <td className="p-2 font-medium">
-                        {u.creditBalance.toFixed(2)}
+                        {(u.creditCurrency || 'USD').toUpperCase()} {u.creditBalance.toFixed(2)}
                       </td>
                     </tr>
                   ))}

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
-import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
+import { requireSuperAdminRole } from '@/lib/auth'
 import { logAudit } from '@/lib/audit'
+import { notifySuperAdmins } from '@/lib/admin-alerts'
 import {
   getAllPaymentMethods,
   togglePaymentMethod,
@@ -8,22 +9,16 @@ import {
 } from '@/lib/payment-methods'
 
 /**
- * Authorisation helper: super admin only (with a permissive fallback to
- * `admin` during the role-transition window).
- *
- * Returns a NextResponse on failure, or null when the caller is allowed.
+ * Authorisation: super admin only. Payment-method config holds where customer
+ * money is paid to (bank account, merchant ids), so a plain `admin` — whose
+ * "transition window" fallback used to be accepted here — must not change or
+ * even read it. Session login only (no API keys), role re-read from the DB.
  */
 async function requireSuperAdmin(request: Request): Promise<{
   decoded: { userId: string; email: string; role: string }
 } | null> {
-  const authHeader = request.headers.get('Authorization')
-  const token = extractTokenFromHeader(authHeader)
-  if (!token) return null
-  const decoded = await verifyTokenFresh(token)
-  if (!decoded) return null
-  // Allow `super_admin` always; allow `admin` during the transition.
-  if (decoded.role !== 'super_admin' && decoded.role !== 'admin') return null
-  return { decoded }
+  const decoded = await requireSuperAdminRole(request)
+  return decoded ? { decoded } : null
 }
 
 /**
@@ -165,6 +160,17 @@ export async function PATCH(request: Request) {
         updatedSortOrder: sortOrder !== undefined,
       },
     })
+
+    if (config !== undefined || typeof active === 'boolean') {
+      await notifySuperAdmins({
+        title: 'Payment method changed',
+        message: `${auth.decoded.email} changed the "${method}" payment method (${[
+          config !== undefined ? 'payout/config details' : null,
+          typeof active === 'boolean' ? (active ? 'enabled' : 'disabled') : null,
+        ].filter(Boolean).join(', ')}). If this was not expected, review it in Admin → Payment methods now.`,
+        link: '/admin',
+      })
+    }
 
     return NextResponse.json({
       success: true,

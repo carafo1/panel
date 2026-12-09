@@ -287,3 +287,61 @@ export async function findDuplicateSubscriptions(): Promise<DuplicateGroup[]> {
   }
   return out
 }
+
+// ── Atomic activation ─────────────────────────────────────────────────────
+
+/**
+ * Per-customer lock around "is the slot free?" + "activate". The panel runs as
+ * one process (see lib/rate-limit), and SQLite interactive transactions that
+ * read-then-write deadlock on the lock upgrade (see lib/credit), so the check
+ * and the conditional write are serialised per customer here instead. Two
+ * payments for two subscriptions in the same slot arriving together can no
+ * longer both see a free slot and both activate.
+ */
+const slotLocks = new Map<string, Promise<unknown>>()
+
+export async function withSlotLock<T>(userId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = slotLocks.get(userId) ?? Promise.resolve()
+  const run = prev.catch(() => {}).then(fn)
+  const tail = run.catch(() => {})
+  slotLocks.set(userId, tail)
+  try {
+    return await run
+  } finally {
+    if (slotLocks.get(userId) === tail) slotLocks.delete(userId)
+  }
+}
+
+export type ActivationOutcome =
+  | { activated: true }
+  | { activated: false; conflict: SlotHolder }
+  | { activated: false; conflict: null; reason: 'status_changed' | 'not_found' }
+
+/**
+ * Set a subscription to active (with `data`) only when (a) it is still in one
+ * of `fromStatuses` and (b) the customer holds no OTHER live subscription in
+ * the same slot. Both conditions are checked and written under the slot lock,
+ * the status condition in the UPDATE itself.
+ */
+export async function activateIfSlotFree(opts: {
+  subscriptionId: string
+  fromStatuses: readonly string[]
+  data?: Record<string, unknown>
+}): Promise<ActivationOutcome> {
+  const sub = await db.subscription.findUnique({
+    where: { id: opts.subscriptionId },
+    select: { userId: true },
+  })
+  if (!sub) return { activated: false, conflict: null, reason: 'not_found' }
+  return withSlotLock(sub.userId, async () => {
+    const conflict = await conflictIfActivated(opts.subscriptionId)
+    if (conflict) return { activated: false as const, conflict }
+    const moved = await db.subscription.updateMany({
+      where: { id: opts.subscriptionId, status: { in: [...opts.fromStatuses] } },
+      data: { ...(opts.data || {}), status: 'active' },
+    })
+    return moved.count === 1
+      ? { activated: true as const }
+      : { activated: false as const, conflict: null, reason: 'status_changed' as const }
+  })
+}

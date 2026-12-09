@@ -253,8 +253,9 @@ describe('D2: admin mark_paid on a domain invoice fulfils the order', () => {
     })
     expect(audit?.status).toBe('success')
 
-    // Idempotent: marking paid again (or the gateway path later) registers nothing more.
-    expect((await markPaid()).status).toBe(200)
+    // Idempotent: marking a paid invoice paid again is refused (409), and the
+    // gateway path later registers nothing more.
+    expect((await markPaid()).status).toBe(409)
     const { fulfilDomainOrder } = await import('@/lib/domain-checkout')
     expect((await fulfilDomainOrder(order.id)).alreadyFulfilled).toBe(true)
     expect(register).toHaveBeenCalledTimes(1)

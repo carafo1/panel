@@ -775,6 +775,26 @@ export async function terminateEmailService(
   return res.success ? { success: true } : { success: false, error: res.error }
 }
 
+/**
+ * Why this plan cannot hold this service's existing mailboxes, or null.
+ * Checked BEFORE a plan change is billed, so a refused downgrade never
+ * leaves the subscription on the new plan with the service on the old one.
+ */
+export async function emailPlanFitRefusal(serviceId: string, planId: string): Promise<string | null> {
+  const [service, plan] = await Promise.all([
+    db.emailService.findUnique({ where: { id: serviceId } }),
+    db.plan.findUnique({ where: { id: planId } }),
+  ])
+  if (!service || !plan) return 'Service or plan not found'
+  const mailboxes = plan.emailMailboxes ?? plan.maxEmailAccounts ?? service.mailboxLimit
+  const usage = await getEmailUsage(service).catch(() => null)
+  const newLimit = mailboxes + (service.extraMailboxes || 0)
+  if (usage && usage.mailboxes > newLimit) {
+    return `This plan allows ${newLimit} mailboxes but ${usage.mailboxes} exist. Delete ${usage.mailboxes - newLimit} mailbox(es) first.`
+  }
+  return null
+}
+
 /** Apply a new plan's allowances to an existing service (upgrade/downgrade). */
 export async function applyPlanToService(
   serviceId: string,

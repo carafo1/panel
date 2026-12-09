@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { withRateLimit } from '@/lib/rate-limit'
 import { db } from '@/lib/db'
-import { hashPassword, revokeAllSessions } from '@/lib/auth'
+import { hashPassword, revokeAllSessions, revokeApiKeys } from '@/lib/auth'
 import { consumePasswordResetToken } from '@/lib/password-reset'
 import { logAudit } from '@/lib/audit'
 import { passwordProblem } from '@/lib/password-policy'
@@ -47,6 +47,7 @@ async function postHandler(request: Request) {
     })
 
     await revokeAllSessions(userId, 'password_reset')
+    await revokeApiKeys(userId)
 
     await logAudit({
       userId,

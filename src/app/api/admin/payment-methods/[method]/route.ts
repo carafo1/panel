@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
-import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
+import { requireSuperAdminRole } from '@/lib/auth'
 import { logAudit } from '@/lib/audit'
+import { notifySuperAdmins } from '@/lib/admin-alerts'
 import {
   getPaymentMethod,
   togglePaymentMethod,
@@ -8,19 +9,14 @@ import {
 } from '@/lib/payment-methods'
 
 /**
- * Authorisation helper: super admin only (with permissive `admin` fallback
- * during the role-transition window).
+ * Authorisation: super admin only (session login, role from the database).
+ * The old `admin` fallback let any operator redirect customer payments.
  */
 async function requireSuperAdmin(request: Request): Promise<{
   decoded: { userId: string; email: string; role: string }
 } | null> {
-  const authHeader = request.headers.get('Authorization')
-  const token = extractTokenFromHeader(authHeader)
-  if (!token) return null
-  const decoded = await verifyTokenFresh(token)
-  if (!decoded) return null
-  if (decoded.role !== 'super_admin' && decoded.role !== 'admin') return null
-  return { decoded }
+  const decoded = await requireSuperAdminRole(request)
+  return decoded ? { decoded } : null
 }
 
 interface RouteContext {
@@ -172,6 +168,17 @@ export async function PATCH(request: Request, context: RouteContext) {
         updatedSortOrder: sortOrder !== undefined,
       },
     })
+
+    if (config !== undefined || typeof active === 'boolean') {
+      await notifySuperAdmins({
+        title: 'Payment method changed',
+        message: `${auth.decoded.email} changed the "${methodParam}" payment method (${[
+          config !== undefined ? 'payout/config details' : null,
+          typeof active === 'boolean' ? (active ? 'enabled' : 'disabled') : null,
+        ].filter(Boolean).join(', ')}). If this was not expected, review it in Admin → Payment methods now.`,
+        link: '/admin',
+      })
+    }
 
     const refreshed = await getPaymentMethod(methodParam)
     return NextResponse.json({

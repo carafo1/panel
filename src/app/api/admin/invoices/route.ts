@@ -2,12 +2,12 @@ import { NextResponse } from 'next/server'
 import { verifyToken, extractTokenFromHeader, requireAdminRole } from '@/lib/auth'
 import { logAudit } from '@/lib/audit'
 import { db } from '@/lib/db'
-import { markInvoicePaid, nextInvoiceNumber, fulfilDomainOrderForInvoice } from '@/lib/invoices'
+import { markInvoicePaid, nextInvoiceNumber, fulfilDomainOrderForInvoice, markPaidRefusal, markUnpaidRefusal } from '@/lib/invoices'
 import { refundInvoice, recordInvoicePayment } from '@/lib/refunds'
 import { calculateTax } from '@/lib/tax'
 import { createNotification } from '@/lib/notifications'
 import { notifyInvoiceCreated } from '@/lib/billing-notifications'
-import { sendEmail } from '@/lib/email'
+import { sendEmail, escapeHtml } from '@/lib/email'
 
 /**
  * Admin invoice management.
@@ -370,10 +370,10 @@ export async function PATCH(request: Request) {
         subject: isReminder
           ? `Reminder: invoice ${invoice.number} is due`
           : `Your invoice ${invoice.number}`,
-        html: `<p>Hi ${customer.name || 'there'},</p>
+        html: `<p>Hi ${escapeHtml(customer.name || 'there')},</p>
 <p>${isReminder ? 'This is a reminder that invoice' : 'Here is your invoice'} <strong>${invoice.number}</strong> for <strong>${invoice.currency} ${invoice.total.toFixed(2)}</strong>${due > 0 ? ` (<strong>${invoice.currency} ${due.toFixed(2)}</strong> still due)` : ''}.</p>
 ${invoice.dueDate ? `<p>Due date: <strong>${new Date(invoice.dueDate).toDateString()}</strong>.</p>` : ''}
-${body.note ? `<p>${body.note}</p>` : ''}
+${body.note ? `<p>${escapeHtml(body.note)}</p>` : ''}
 <p>You can view and download it from your billing dashboard.</p>
 <p>— Apsamo Technology</p>`,
       }).catch(() => null)
@@ -472,20 +472,32 @@ ${body.note ? `<p>${body.note}</p>` : ''}
     }
 
     if (action === 'mark_paid') {
+      const refusal = markPaidRefusal(invoice, body.note)
+      if (refusal) {
+        return NextResponse.json({ error: refusal }, { status: refusal.startsWith('A note') ? 400 : 409 })
+      }
       await markInvoicePaid(id, {
         gateway: 'manual',
-        reference: body.note || 'marked paid by admin',
+        reference: `marked paid by admin: ${String(body.note).trim().slice(0, 300)}`,
         userId: invoice.userId,
       })
       message = `Invoice ${invoice.number} marked paid.`
     } else if (action === 'mark_unpaid') {
-      await db.invoice.update({
-        where: { id },
+      const refusal = markUnpaidRefusal(invoice)
+      if (refusal) {
+        return NextResponse.json({ error: refusal }, { status: 409 })
+      }
+      // Conditional: only flips a row that still holds no received money.
+      const reopened = await db.invoice.updateMany({
+        where: { id, amountPaid: { lte: 0 }, creditApplied: { lte: 0 }, status: invoice.status },
         data: { status: 'unpaid', paidAt: null },
       })
+      if (reopened.count !== 1) {
+        return NextResponse.json({ error: 'The invoice changed meanwhile. Reload and retry.' }, { status: 409 })
+      }
       message = `Invoice ${invoice.number} reopened as unpaid.`
     } else if (action === 'void') {
-      if (invoice.status === 'paid') {
+      if (invoice.status === 'paid' || (invoice.amountPaid || 0) > 0) {
         return NextResponse.json(
           { error: 'A paid invoice cannot be voided — refund it instead.' },
           { status: 400 }
