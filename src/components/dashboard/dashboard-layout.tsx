@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import { useAuthStore } from '@/store/auth-store'
 import { useAppStore } from '@/store/app-store'
+import { isOperator } from '@/lib/roles'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -131,7 +132,7 @@ export function DashboardLayout({ children, activeTab, onTabChange }: DashboardL
   const { setSidebarOpen, sidebarOpen } = useAppStore()
   const [mobileOpen, setMobileOpen] = useState(false)
 
-  const isAdmin = user?.role === 'admin'
+  const isAdmin = isOperator(user?.role)
 
   const currentLabel =
     activeTab.charAt(0).toUpperCase() + activeTab.slice(1)

@@ -12,7 +12,10 @@
  * not explicitly allow with `health.allow(...)`.
  */
 import { test as base, expect, type Page } from '@playwright/test'
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { dirname } from 'node:path'
 import { BASE_URL, CUSTOMER } from './fixtures'
+import { generateTokenAt } from '../../src/lib/totp'
 
 type Problem = { kind: 'pageerror' | 'console' | 'http' | 'requestfailed' | 'toast'; text: string }
 
@@ -172,3 +175,54 @@ export const sidebar = (page: Page) => page.getByRole('complementary')
 
 /** The title in the dashboard's top bar, which names the open section. */
 export const sectionTitle = (page: Page) => page.getByRole('main').getByRole('heading', { level: 2 }).first()
+
+// ── Operator sign-in (password + TOTP) ────────────────────────────────────
+
+/**
+ * Last TOTP step used per account, kept in a file rather than a module
+ * variable. TOTP codes are single-use (the server's replay protection), and a
+ * Playwright retry or a fresh worker re-imports this module: an in-memory
+ * counter started again at 0 and re-sent a step the server had already
+ * accepted ("Invalid verification code"). The e2e database is rebuilt each
+ * run, so an entry far in the future (a previous run, a clock change) is
+ * ignored rather than waited for.
+ */
+const TOTP_STEP_FILE = 'tests/e2e/.auth/totp-steps.json'
+
+function readSteps(): Record<string, number> {
+  try {
+    return JSON.parse(readFileSync(TOTP_STEP_FILE, 'utf8')) as Record<string, number>
+  } catch {
+    return {}
+  }
+}
+
+/** A code from a 30-second step newer than any this account has used. */
+export async function freshTotp(account: string, secret: string): Promise<string> {
+  const step = () => Math.floor(Date.now() / 30_000)
+  const steps = readSteps()
+  const last = steps[account] ?? 0
+  // The server accepts one step of drift either way: use the next unused
+  // step, waiting only when that would be more than one step ahead.
+  const target = last > step() + 1 ? step() : Math.max(step(), last + 1)
+  while (target > step() + 1) await new Promise((r) => setTimeout(r, 1000))
+  mkdirSync(dirname(TOTP_STEP_FILE), { recursive: true })
+  writeFileSync(TOTP_STEP_FILE, JSON.stringify({ ...readSteps(), [account]: target }))
+  return generateTokenAt(secret, target * 30)
+}
+
+/** Sign an operator in, including the two-factor step admins must pass. */
+export async function signInOperator(page: Page, op: { email: string; password: string; totpSecret: string }) {
+  await signIn(page, op.email, op.password)
+  const code = page.getByLabel('Authentication code')
+  await expect(code).toBeVisible()
+  await code.click()
+  await page.keyboard.type(await freshTotp(op.email, op.totpSecret))
+  await page.getByRole('button', { name: 'Verify & Sign In' }).click()
+  // Operators land in the console, not the customer dashboard.
+  await expect(page.getByRole('complementary', { name: 'Operator console' })).toBeVisible()
+}
+
+/** A section button in the operator console sidebar. */
+export const consoleNav = (page: Page, label: string) =>
+  page.getByRole('complementary', { name: 'Operator console' }).getByRole('button', { name: label, exact: true })

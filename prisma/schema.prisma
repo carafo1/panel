@@ -99,6 +99,10 @@ model User {
   emailChangeRequest  EmailChangeRequest?
   teamInvitationsSent TeamInvitation[] @relation("TeamInvitationInviter")
 
+  // ── Operator console: internal notes about a customer (AdminNote) ──
+  adminNotes          AdminNote[] @relation("AdminNoteCustomer")
+  adminNotesAuthored  AdminNote[] @relation("AdminNoteAuthor")
+
   @@index([passwordResetTokenHash])
 }
 
@@ -2126,4 +2130,22 @@ model BackupDestination {
 
   @@unique([userId, provider])
   @@index([userId])
+}
+
+/// Internal operator note about a customer, shown only in the operator
+/// console (Customer 360 → Notes). Never visible to the customer. Append-only
+/// from the UI; the author is kept as null if that admin account is deleted.
+model AdminNote {
+  id        String   @id @default(cuid())
+  /// The customer the note is about.
+  userId    String
+  /// The operator who wrote it.
+  authorId  String?
+  body      String
+  createdAt DateTime @default(now())
+
+  user   User  @relation("AdminNoteCustomer", fields: [userId], references: [id], onDelete: Cascade)
+  author User? @relation("AdminNoteAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
 }

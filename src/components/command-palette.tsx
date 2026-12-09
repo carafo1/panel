@@ -41,6 +41,8 @@ import {
 } from '@/components/ui/command'
 import { useAppStore, type DashboardTab } from '@/store/app-store'
 import { useAuthStore } from '@/store/auth-store'
+import { isOperator } from '@/lib/roles'
+import { OPERATOR_SECTIONS } from '@/components/operator/operator-nav'
 
 // ── Custom event the palette dispatches to ask other panels to open
 //    their "create" dialogs (e.g. HostingPanel listens for
@@ -72,7 +74,6 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'monitoring', label: 'Monitoring', icon: Activity, hint: 'Uptime checks' },
   { id: 'teams', label: 'Teams', icon: Users, hint: 'Team members' },
   { id: 'analytics', label: 'Analytics', icon: BarChart3, hint: 'Traffic insights' },
-  { id: 'admin', label: 'Admin', icon: Shield, hint: 'Admin panel', adminOnly: true },
   { id: 'settings', label: 'Settings', icon: Settings, hint: 'Account settings' },
   { id: 'assistant', label: 'AI Assistant', icon: Sparkles, hint: 'AI helper' },
 ]
@@ -81,8 +82,11 @@ export function CommandPalette() {
   const [open, setOpen] = useState(false)
   const { setDashboardTab } = useAppStore()
   const { logout, user } = useAuthStore()
-  const isAdmin = user?.role === 'admin' || user?.role === 'super_admin'
-  const navItems = NAV_ITEMS.filter((item) => !item.adminOnly || isAdmin)
+  // Operators navigate the operator console, never their own customer pages.
+  const operator = isOperator(user?.role) && !user?.supportSession
+  const navItems: NavItem[] = operator
+    ? OPERATOR_SECTIONS.map((s) => ({ id: s.id as DashboardTab, label: s.label, icon: s.icon, hint: s.hint }))
+    : NAV_ITEMS.filter((item) => !item.adminOnly)
   const { theme, setTheme } = useTheme()
 
   // ── Keyboard shortcut: Cmd+K / Ctrl+K ──────────────────────────────
@@ -180,6 +184,8 @@ export function CommandPalette() {
 
         {/* ── Actions ─────────────────────────────────────────────── */}
         <CommandGroup heading="Actions">
+          {/* Customer shortcuts: operators have no projects of their own. */}
+          {!operator && (<>
           <CommandItem onSelect={handleCreateProject} value="create new project hosting">
             <Plus className="size-4 text-indigo-600" />
             <div className="flex flex-col">
@@ -202,6 +208,7 @@ export function CommandPalette() {
               <span className="text-xs text-muted-foreground">View deployment history</span>
             </div>
           </CommandItem>
+          </>)}
           <CommandItem onSelect={handleToggleTheme} value="toggle theme dark light mode">
             {theme === 'dark' ? (
               <Sun className="size-4 text-amber-500" />
