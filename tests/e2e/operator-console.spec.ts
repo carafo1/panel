@@ -4,7 +4,7 @@
  * the real API, and the place survives a reload.
  */
 import { test, expect, signInOperator, consoleNav, SIGNED_OUT_ALLOW } from './support'
-import { ADMIN, CUSTOMER } from './fixtures'
+import { ADMIN, CUSTOMER, SITE } from './fixtures'
 
 test.use({ storageState: { cookies: [], origins: [] } })
 
@@ -60,4 +60,72 @@ test('mobile: console fits 390 px with the bottom bar', async ({ page }) => {
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
   expect(overflow).toBeLessThanOrEqual(1)
   await page.screenshot({ path: 'test-results/operator-mobile.png', fullPage: true })
+})
+
+test('websites: list → website page (deep link survives a reload) → owner', async ({ page }) => {
+  await signInOperator(page, ADMIN)
+  await consoleNav(page, 'Websites').click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Websites' })).toBeVisible()
+  await page.getByLabel('Search').fill(SITE.name)
+  const row = page.getByRole('row').filter({ hasText: SITE.name })
+  await expect(row).toBeVisible()
+  await expect(row.getByRole('button', { name: CUSTOMER.email })).toBeVisible()
+  await page.screenshot({ path: 'test-results/operator-websites.png', fullPage: true })
+
+  await row.getByRole('button', { name: SITE.name }).click()
+  await expect(page.getByRole('heading', { level: 1, name: SITE.name })).toBeVisible()
+  await expect(page).toHaveURL(new RegExp(`tab=websites.*site=${SITE.id}`))
+  await expect(page.getByRole('heading', { name: 'Container' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Website actions' })).toBeVisible()
+  await page.getByRole('tab', { name: /^Domains & SSL/ }).click()
+  await expect(page.getByText(SITE.customDomain).first()).toBeVisible()
+  await page.screenshot({ path: 'test-results/operator-website-detail.png', fullPage: true })
+
+  await page.reload()
+  await expect(page.getByRole('heading', { level: 1, name: SITE.name })).toBeVisible()
+
+  // Every action asks for a reason before anything happens.
+  await page.getByRole('button', { name: 'Website actions' }).click()
+  await page.getByRole('menuitem', { name: 'Create backup' }).click()
+  const dialog = page.getByRole('alertdialog')
+  await expect(dialog.getByRole('button', { name: 'Create backup' })).toBeDisabled()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+
+  await page.getByRole('tab', { name: 'Overview' }).click()
+  await page.getByRole('button', { name: new RegExp(CUSTOMER.email) }).click()
+  await expect(page.getByRole('heading', { level: 1, name: CUSTOMER.name })).toBeVisible()
+})
+
+test('domains: all domains list → domain page; Customer 360 links to it', async ({ page }) => {
+  await signInOperator(page, ADMIN)
+  await consoleNav(page, 'Domains').click()
+  await expect(page.getByRole('tab', { name: 'All domains' })).toHaveAttribute('aria-selected', 'true')
+  await page.getByLabel('Search').fill(SITE.customDomain)
+  const row = page.getByRole('row').filter({ hasText: SITE.customDomain })
+  await expect(row).toBeVisible()
+  await page.screenshot({ path: 'test-results/operator-domains.png', fullPage: true })
+  await row.getByRole('button', { name: SITE.customDomain }).click()
+  await expect(page.getByRole('heading', { level: 1, name: SITE.customDomain })).toBeVisible()
+  await expect(page).toHaveURL(/tab=domains.*domain=/)
+  await expect(page.getByRole('heading', { name: 'Ownership verification' })).toBeVisible()
+  await page.screenshot({ path: 'test-results/operator-domain-detail.png', fullPage: true })
+
+  // Customer 360 → Domains tab → the same page.
+  await page.goto(`/?tab=customers&customer=${CUSTOMER.id}&ctab=domains`)
+  await page.getByRole('button', { name: SITE.customDomain }).click()
+  await expect(page.getByRole('heading', { level: 1, name: SITE.customDomain })).toBeVisible()
+})
+
+test('mobile: websites and domains lists fit 390 px as cards', async ({ page }) => {
+  await signInOperator(page, ADMIN)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/?tab=websites')
+  await expect(page.getByRole('heading', { level: 1, name: 'Websites' })).toBeVisible()
+  await expect(page.getByRole('button', { name: new RegExp(SITE.name) }).first()).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1)
+  await page.screenshot({ path: 'test-results/operator-websites-mobile.png', fullPage: true })
+  await page.goto('/?tab=domains')
+  await expect(page.getByRole('button', { name: new RegExp(SITE.customDomain) }).first()).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1)
+  await page.screenshot({ path: 'test-results/operator-domains-mobile.png', fullPage: true })
 })

@@ -201,7 +201,8 @@ export interface ClaimRow {
 }
 
 /** Proof categories, recorded in DomainLog metadata. */
-export type ControlMethod = 'registrar' | 'dns-txt' | 'nameservers' | 'website' | 'email-service'
+// 'operator' = marked verified by a super admin for a support case (audited).
+export type ControlMethod = 'registrar' | 'dns-txt' | 'nameservers' | 'website' | 'email-service' | 'operator'
 
 /**
  * Platform evidence that `userId` already controls `name` (or a hostname

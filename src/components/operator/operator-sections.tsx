@@ -20,6 +20,9 @@ const lazy = <T,>(loader: () => Promise<T>) => dynamic(loader as never, { loadin
 
 const OperatorDashboard = lazy(() => import('./operator-dashboard').then((m) => m.OperatorDashboard))
 const CustomersSection = lazy(() => import('./customers/customers-section').then((m) => m.CustomersSection))
+const WebsitesSection = lazy(() => import('./websites/websites-section').then((m) => m.WebsitesSection))
+const DomainsList = lazy(() => import('./domains/domains-list').then((m) => m.DomainsList))
+const DomainDetailView = lazy(() => import('./domains/domain-detail').then((m) => m.DomainDetailView))
 
 const BillingAdminPanel = lazy(() => import('@/components/admin/billing-admin-panel').then((m) => m.BillingAdminPanel))
 const PlansAdminPanel = lazy(() => import('@/components/admin/plans-admin-panel').then((m) => m.PlansAdminPanel))
@@ -105,6 +108,9 @@ export function OperatorSectionView({
   sub,
   customerId,
   customerTab,
+  siteId,
+  domainId,
+  ownerId,
   isSuperAdmin,
   onSub,
 }: {
@@ -112,6 +118,9 @@ export function OperatorSectionView({
   sub?: string
   customerId?: string
   customerTab?: string
+  siteId?: string
+  domainId?: string
+  ownerId?: string
   isSuperAdmin: boolean
   onSub: (sub: string) => void
 }) {
@@ -125,32 +134,19 @@ export function OperatorSectionView({
       return <CustomersSection customerId={customerId} customerTab={customerTab} sub={sub} />
 
     case 'websites':
-      return (
-        <div className="space-y-4">
-          <PageHeader title="Websites" description="Every hosted website across all customers." />
-          <ComingNext
-            title="Platform-wide website list"
-            body="A searchable list of every website with status, server and owner is being built. Until then, open a customer to see and act on their websites, or use Infrastructure for servers and capacity."
-          >
-            <Button variant="outline" size="sm" onClick={() => navigate({ section: 'customers' })}>
-              Open Customers
-            </Button>
-            <Button variant="outline" size="sm" onClick={() => navigate({ section: 'infrastructure', sub: 'capacity' })}>
-              Capacity per server
-            </Button>
-          </ComingNext>
-        </div>
-      )
+      return <WebsitesSection siteId={siteId} ownerId={ownerId} />
 
     case 'domains':
+      if (domainId) return <DomainDetailView key={domainId} domainId={domainId} />
       return (
         <div className="space-y-4">
-          <PageHeader title="Domains" description="Domain prices, the registrar account and Cloudflare." />
+          <PageHeader title="Domains" description="Every customer's domains, domain prices, the registrar account and Cloudflare." />
           <SectionTabs
             label="Domains"
             sub={sub}
             onSub={onSub}
             tabs={[
+              { id: 'all', label: 'All domains', render: () => <DomainsList key={ownerId ?? 'all'} ownerId={ownerId} /> },
               { id: 'pricing', label: 'Pricing', render: () => <DomainPricingPanel /> },
               {
                 id: 'registrar',
@@ -160,20 +156,6 @@ export function OperatorSectionView({
                     <DynadotAdminCard />
                     <CloudflareAdminCard />
                   </div>
-                ),
-              },
-              {
-                id: 'all',
-                label: 'All domains',
-                render: () => (
-                  <ComingNext
-                    title="Platform-wide domain list"
-                    body="A list of every domain with expiry, auto-renew and owner is being built. Expiring domains already appear on the Dashboard, and each customer's domains are in Customer 360 → Domains."
-                  >
-                    <Button variant="outline" size="sm" onClick={() => navigate({ section: 'dashboard' })}>
-                      Dashboard alerts
-                    </Button>
-                  </ComingNext>
                 ),
               },
             ]}

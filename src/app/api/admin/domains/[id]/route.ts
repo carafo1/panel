@@ -1,5 +1,9 @@
 /**
  * GET    /api/admin/domains/:id   — admin view of a single domain
+ *        ?view=console            — the operator console's domain page: verification
+ *                                   state and challenge, DNS records, orders and
+ *                                   invoices, logs, linked website / email, audit.
+ *                                   Never includes the auth code or contacts.
  * POST   /api/admin/domains/:id/suspend  — suspend a domain
  * DELETE /api/admin/domains/:id   — remove the domain from the PANEL (soft: status=deleted).
  *                                    Never touches the registration or DNS; refused for
@@ -11,6 +15,8 @@ import { db } from '@/lib/db'
 import { ok, apiError } from '@/lib/api-response'
 import { dynadotService } from '@/lib/dynadot-service'
 import { logAudit } from '@/lib/audit'
+import { NextResponse } from 'next/server'
+import { domainDetail } from '@/lib/operator-domains'
 
 /**
  * Statuses an operator may set by hand. `deleted` goes through DELETE (with
@@ -39,6 +45,16 @@ export async function GET(
   if (!user) return apiError.forbidden('Admin access required')
 
   const { id } = await params
+  if (new URL(request.url).searchParams.get('view') === 'console') {
+    try {
+      const data = await domainDetail(id)
+      if (!data) return NextResponse.json({ error: 'Domain not found' }, { status: 404 })
+      return NextResponse.json({ ...data, viewer: { id: user.userId, role: user.role } })
+    } catch (error) {
+      console.error('[admin/domains/:id] console view failed:', error)
+      return NextResponse.json({ error: 'Could not load the domain' }, { status: 500 })
+    }
+  }
   const domain = await db.domain.findUnique({
     where: { id },
     include: {

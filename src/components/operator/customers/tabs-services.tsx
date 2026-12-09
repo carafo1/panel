@@ -2,8 +2,7 @@
 
 /**
  * Customer 360 service tabs: websites, domains, email and support tickets.
- * Read views for B1; the platform-wide Websites and Domains screens (with
- * their actions) come with the next console release.
+ * Websites and domains open their operator pages (where the actions are).
  */
 import { ExternalLink } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -16,8 +15,10 @@ type Props = { data: Customer360 }
 const DAY = 86_400_000
 
 export function WebsitesTab({ data }: Props) {
+  const navigate = useOperatorNav()
   if (!data.websites.length) return <EmptyState title="No websites" body="This customer has not created a website." />
   return (
+    <div className="space-y-3">
     <div className="overflow-x-auto rounded-lg border">
       <Table>
         <TableHeader>
@@ -32,16 +33,26 @@ export function WebsitesTab({ data }: Props) {
         </TableHeader>
         <TableBody>
           {data.websites.map((w) => (
-            <TableRow key={w.id}>
+            <TableRow key={w.id} className="cursor-pointer" onClick={() => navigate({ section: 'websites', siteId: w.id })}>
               <TableCell className="max-w-[18rem]">
                 <span className="block truncate font-medium">
-                  {w.name}
+                  <button
+                    type="button"
+                    className="rounded-sm text-start hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      navigate({ section: 'websites', siteId: w.id })
+                    }}
+                  >
+                    {w.name}
+                  </button>
                   {w.environment !== 'production' && <ToneBadge tone="neutral" className="ms-2">{w.environment}</ToneBadge>}
                 </span>
                 <a
                   href={`https://${w.address}`}
                   target="_blank"
                   rel="noopener noreferrer"
+                  onClick={(e) => e.stopPropagation()}
                   className="inline-flex max-w-full items-center gap-1 truncate text-xs text-muted-foreground hover:text-foreground hover:underline"
                 >
                   {w.address} <ExternalLink className="size-3 shrink-0" aria-hidden />
@@ -70,13 +81,19 @@ export function WebsitesTab({ data }: Props) {
         </TableBody>
       </Table>
     </div>
+      <Button variant="outline" size="sm" onClick={() => navigate({ section: 'websites', ownerId: data.customer.id })}>
+        Open in Websites
+      </Button>
+    </div>
   )
 }
 
 export function DomainsTab({ data }: Props) {
+  const navigate = useOperatorNav()
   if (!data.domains.length) return <EmptyState title="No domains" />
   const now = Date.now()
   return (
+    <div className="space-y-3">
     <div className="overflow-x-auto rounded-lg border">
       <Table>
         <TableHeader>
@@ -93,8 +110,19 @@ export function DomainsTab({ data }: Props) {
           {data.domains.map((d) => {
             const days = d.expiresAt ? Math.ceil((new Date(d.expiresAt).getTime() - now) / DAY) : null
             return (
-              <TableRow key={d.id}>
-                <TableCell className="font-medium">{d.name}</TableCell>
+              <TableRow key={d.id} className="cursor-pointer" onClick={() => navigate({ section: 'domains', sub: 'all', domainId: d.id })}>
+                <TableCell className="font-medium">
+                  <button
+                    type="button"
+                    className="rounded-sm text-start hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      navigate({ section: 'domains', sub: 'all', domainId: d.id })
+                    }}
+                  >
+                    {d.name}
+                  </button>
+                </TableCell>
                 <TableCell>
                   <StatusBadge status={d.status} />
                 </TableCell>
@@ -116,6 +144,10 @@ export function DomainsTab({ data }: Props) {
           })}
         </TableBody>
       </Table>
+    </div>
+      <Button variant="outline" size="sm" onClick={() => navigate({ section: 'domains', sub: 'all', ownerId: data.customer.id })}>
+        Open in Domains
+      </Button>
     </div>
   )
 }
