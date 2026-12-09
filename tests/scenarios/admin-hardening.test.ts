@@ -3,7 +3,8 @@
  * (throwaway) database: who may call what, and that money is never created,
  * moved across currencies or double-counted by an operator action.
  */
-import { describe, it, expect, beforeAll } from 'bun:test'
+import { setDefaultTimeout, describe, it, expect, beforeAll } from 'bun:test'
+setDefaultTimeout(30_000) // password hashing and rate-limit loops are slow on CI; 5 s default is too tight
 import { db } from '@/lib/db'
 import { hashApiKey, issueSession, authenticateRequestFresh } from '@/lib/auth'
 import { makeUser, makePlan, makeProject, authed, params, uid, DAY } from './helpers'

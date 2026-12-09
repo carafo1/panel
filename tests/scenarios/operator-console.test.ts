@@ -5,7 +5,8 @@
  * Every endpoint: customers get 403, operators get the data, API keys are
  * refused (admin routes need a real login session).
  */
-import { describe, it, expect, beforeAll } from 'bun:test'
+import { setDefaultTimeout, describe, it, expect, beforeAll } from 'bun:test'
+setDefaultTimeout(30_000) // password hashing and rate-limit loops are slow on CI; 5 s default is too tight
 import { db } from '@/lib/db'
 import { hashApiKey, issueSession } from '@/lib/auth'
 import { resetOperatorDashboardCache } from '@/lib/operator-dashboard'

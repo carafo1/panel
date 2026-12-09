@@ -5,7 +5,8 @@
  * rate limits, 404 for other people's records, consent-based team
  * invitations, notification preferences and input validation.
  */
-import { describe, it, expect, spyOn, beforeAll } from 'bun:test'
+import { setDefaultTimeout, describe, it, expect, spyOn, beforeAll } from 'bun:test'
+setDefaultTimeout(30_000) // password hashing and rate-limit loops are slow on CI; 5 s default is too tight
 import { db } from '@/lib/db'
 import * as emailLib from '@/lib/email'
 import { hashPassword, issueSession } from '@/lib/auth'

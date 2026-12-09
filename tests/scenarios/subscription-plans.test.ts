@@ -9,7 +9,8 @@
  *   - the admin incident: "change plan" on a CANCELLED duplicate revived it as
  *     active with an expired period, ready for the sweep to renew and charge.
  */
-import { describe, it, expect, beforeAll } from 'bun:test'
+import { setDefaultTimeout, describe, it, expect, beforeAll } from 'bun:test'
+setDefaultTimeout(30_000) // password hashing and rate-limit loops are slow on CI; 5 s default is too tight
 import { db } from '@/lib/db'
 import { changePlan, previewPlanChange, applyPaidPlanChange } from '@/lib/plan-change'
 import { markInvoicePaid, createSubscriptionInvoice } from '@/lib/invoices'
