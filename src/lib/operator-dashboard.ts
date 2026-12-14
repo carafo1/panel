@@ -388,6 +388,8 @@ export async function buildOperatorDashboard(opts: { backupDir: string; now?: Da
   }
 
   // ── Bunny copies of every backup (lib/offsite-backups) ─────────────────
+  // BACKUP_ENCRYPTION=off is the owner's choice: readiness is then ok, so
+  // keyProblem is null and no key alert is raised (informational only).
   const bunny = await offsiteHealth(now).catch(() => null)
   if (bunny && (bunny.keyProblem || bunny.failedUploads > 0 || bunny.systemLate || (!bunny.configured && process.env.NODE_ENV === 'production'))) {
     const target = { section: 'infrastructure', sub: 'backups' }

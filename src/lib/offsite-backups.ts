@@ -1,5 +1,6 @@
 /**
- * Off-site copies of every backup, in Bunny Storage, encrypted.
+ * Off-site copies of every backup, in Bunny Storage, encrypted unless the
+ * owner turned encryption off (BACKUP_ENCRYPTION=off).
  *
  *   <prefix>/websites/<projectId>/<archive>.tar.gz.enc         customer website backups
  *   <prefix>/websites/<projectId>/<archive>.tar.gz.db-x.*.enc  their database dumps
@@ -8,10 +9,17 @@
  *   <prefix>/system/pre-update-<ts>.tar.gz.enc                  pre-update snapshots (update.sh)
  *   <prefix>/mail/mailcow-<date>.tar.gz.enc                     mailcow backups (tarred directory)
  *
- * Every object is APSENC1 (lib/backup-crypto) under BACKUP_ENCRYPTION_KEY;
- * nothing is ever uploaded in the clear. Without a valid key — or without
- * Bunny credentials — nothing is uploaded, nothing local is pruned, and the
- * console says why (offsiteReadiness()).
+ * BACKUP_ENCRYPTION=on (default): every object is APSENC1 (lib/backup-crypto)
+ * under BACKUP_ENCRYPTION_KEY, named <file>.enc; without a valid key nothing
+ * is uploaded (never in the clear), nothing local is pruned, and the console
+ * says why (offsiteReadiness()).
+ * BACKUP_ENCRYPTION=off (the owner's explicit choice): objects are the plain
+ * bytes under their natural name (no .enc) — readable by anyone with the
+ * storage zone password; no key is needed. SHA-256 and size are verified
+ * either way.
+ * Readers never assume the current mode: the key recorded in the DB is used
+ * for download / delete, and each object is decrypted only when it is
+ * encrypted (magic header or .enc name), so mixed history works.
  *
  * Website backups (WebsiteBackup.offsite*):
  *   null → pending (queued after the backup completed) → uploading → stored | failed
@@ -52,7 +60,7 @@ import {
   hashStream,
   type OffsiteConfig,
 } from '@/lib/offsite-storage'
-import { backupEncryptionKey, createDecryptStream, createEncryptStream, encryptedSize } from '@/lib/backup-crypto'
+import { backupEncryptionKey, backupEncryptionMode, createAutoDecryptStream, createEncryptStream, encryptedSize } from '@/lib/backup-crypto'
 import { isLocalHost } from '@/lib/vps/local-exec'
 
 const MINUTE = 60_000
@@ -86,16 +94,25 @@ export function offsiteBackoffMs(attempts: number): number {
 
 // ── Readiness ──────────────────────────────────────────────────────────
 
+/** How uploads are written: encrypted (key set) or plain (BACKUP_ENCRYPTION=off). */
+export type UploadMode = { cfg: OffsiteConfig; encrypted: true; key: Buffer } | { cfg: OffsiteConfig; encrypted: false; key: null }
+
 export type Readiness =
-  | { ok: true; cfg: OffsiteConfig; key: Buffer }
+  | ({ ok: true } & UploadMode)
   | { ok: false; reason: 'not_configured' | 'key_missing' | 'key_invalid'; message: string }
 
-/** Can we upload right now? Never throws; never includes a secret. */
+export const NOT_ENCRYPTED_LABEL = "Not encrypted (owner's choice)"
+
+/**
+ * Can we upload right now? Never throws; never includes a secret.
+ * BACKUP_ENCRYPTION=off → ready as soon as Bunny is configured (no key check).
+ */
 export function offsiteReadiness(): Readiness {
   const cfg = offsiteConfig()
   if (!cfg) {
     return { ok: false, reason: 'not_configured', message: 'Off-site storage is not configured (BUNNY_STORAGE_ZONE and BUNNY_STORAGE_KEY).' }
   }
+  if (backupEncryptionMode() === 'off') return { ok: true, cfg, encrypted: false, key: null }
   let key: Buffer | null
   try {
     key = backupEncryptionKey()
@@ -105,7 +122,7 @@ export function offsiteReadiness(): Readiness {
   if (!key) {
     return { ok: false, reason: 'key_missing', message: 'BACKUP_ENCRYPTION_KEY is not set: backups are not uploaded off-site (they are never uploaded unencrypted).' }
   }
-  return { ok: true, cfg, key }
+  return { ok: true, cfg, encrypted: true, key }
 }
 
 function short(err: unknown): string {
@@ -113,46 +130,84 @@ function short(err: unknown): string {
   return m.replace(/\s+/g, ' ').slice(0, 500)
 }
 
-// ── Encrypt + upload one file ──────────────────────────────────────────
+/** Object name for a local file: `<file>.enc` when encrypted, else the file's own name. */
+export const objectName = (file: string, encrypted: boolean) => (encrypted ? `${file}.enc` : file)
+/** The local file name an object stands for (the ".enc" suffix dropped). */
+export const plainNameOf = (name: string) => (name.endsWith('.enc') ? name.slice(0, -4) : name)
+/** Is the object at this key stored encrypted (by its recorded name)? */
+export const isEncryptedKey = (key: string) => key.endsWith('.enc')
+/** The same object in the other form (`x` ↔ `x.enc`): history from before a mode change. */
+const otherForm = (key: string) => (isEncryptedKey(key) ? key.slice(0, -4) : `${key}.enc`)
+
+// ── Upload one file (encrypted or plain) ───────────────────────────────
 
 /**
- * Encrypt `localPath` and upload it to `key`. Two passes over the file with
- * the same nonce prefix — the first computes the SHA-256 Bunny checks, the
- * second streams the upload — so nothing is staged on disk. Verified by
- * listing the object afterwards.
+ * Upload `localPath` to `key`, encrypted when the mode says so. Two passes
+ * over the file — the first computes the SHA-256 Bunny checks, the second
+ * streams the upload (encrypted with the same nonce prefix) — so nothing is
+ * staged on disk. Verified by listing the object afterwards.
  */
-export async function uploadEncryptedFile(
-  localPath: string,
-  key: string,
-  ready: { cfg: OffsiteConfig; key: Buffer }
-): Promise<{ bytes: number; sourceBytes: number }> {
+export async function uploadBackupFile(localPath: string, key: string, mode: UploadMode): Promise<{ bytes: number; sourceBytes: number }> {
   const st = await fs.stat(localPath)
   if (!st.isFile()) throw new Error(`Not a regular file: ${path.basename(localPath)}`)
-  const prefix = randomBytes(7)
-  const encrypted = (): Readable => createReadStream(localPath).pipe(createEncryptStream(ready.key, { noncePrefix: prefix }))
-  const { sha256, size } = await hashStream(encrypted())
-  if (size !== encryptedSize(st.size)) {
+  let body: () => Readable
+  let expected: number
+  if (mode.encrypted) {
+    const prefix = randomBytes(7)
+    body = () => createReadStream(localPath).pipe(createEncryptStream(mode.key, { noncePrefix: prefix }))
+    expected = encryptedSize(st.size)
+  } else {
+    body = () => createReadStream(localPath)
+    expected = st.size
+  }
+  const { sha256, size } = await hashStream(body())
+  if (size !== expected) {
     throw new Error(`${path.basename(localPath)} changed while it was being read; will retry.`)
   }
-  await uploadObject({ key, body: encrypted, size, sha256 }, ready.cfg)
-  const listed = await statObject(key, ready.cfg)
+  await uploadObject({ key, body, size, sha256 }, mode.cfg)
+  const listed = await statObject(key, mode.cfg)
   if (!listed || listed.bytes !== size) {
     throw new Error(`Upload of ${path.basename(localPath)} could not be verified (listed ${listed ? listed.bytes : 'nothing'}, expected ${size} bytes).`)
   }
   return { bytes: size, sourceBytes: st.size }
 }
 
-/** Download `key`, decrypt, write to `dest` (created 0600). */
-export async function downloadDecryptedFile(key: string, dest: string, ready: { cfg: OffsiteConfig; key: Buffer }): Promise<number> {
-  const { stream } = await downloadObject(key, ready.cfg)
-  await pipeline(stream, createDecryptStream(ready.key), createWriteStream(dest, { mode: 0o600 }))
+/**
+ * The key used to read encrypted objects, resolved only when one is met.
+ * Missing → null (the reader then fails naming BACKUP_ENCRYPTION_KEY);
+ * invalid → throws a BackupKeyError naming it.
+ */
+const readerKey = () => backupEncryptionKey()
+
+/** A download stream of `key`, decrypted when the object is encrypted, passed through when plain. */
+export async function openOffsiteObject(key: string, cfg: OffsiteConfig): Promise<Readable> {
+  const { stream } = await downloadObject(key, cfg)
+  const dec = createAutoDecryptStream(readerKey, { encrypted: isEncryptedKey(key) })
+  stream.on('error', (e) => dec.destroy(e))
+  dec.on('error', () => stream.destroy())
+  return stream.pipe(dec)
+}
+
+/** Download `key` to `dest` (created 0600), decrypting only if it is encrypted. */
+export async function downloadDecryptedFile(key: string, dest: string, cfg: OffsiteConfig): Promise<number> {
+  const { stream } = await downloadObject(key, cfg)
+  await pipeline(stream, createAutoDecryptStream(readerKey, { encrypted: isEncryptedKey(key) }), createWriteStream(dest, { mode: 0o600 }))
   return (await fs.stat(dest)).size
+}
+
+/** Bunny settings for reading (download / restore): no key needed up front. */
+function readConfig(): OffsiteConfig {
+  const cfg = offsiteConfig()
+  if (!cfg) throw new Error('Off-site storage is not configured (BUNNY_STORAGE_ZONE and BUNNY_STORAGE_KEY).')
+  return cfg
 }
 
 // ── Website backups ────────────────────────────────────────────────────
 
 const websiteFolder = (projectId: string) => offsiteKey('websites', projectId)
-export const websiteObjectKey = (projectId: string, file: string) => offsiteKey('websites', projectId, `${file}.enc`)
+/** Where a NEW upload of this file goes (current mode unless given). Readers use the recorded key. */
+export const websiteObjectKey = (projectId: string, file: string, encrypted = backupEncryptionMode() === 'on') =>
+  offsiteKey('websites', projectId, objectName(file, encrypted))
 
 /** The archive plus its sibling database dumps (`<archive>.db-<name>.*`) on disk. */
 export async function localBackupFiles(projectId: string, filename: string): Promise<string[]> {
@@ -238,14 +293,14 @@ export async function uploadWebsiteBackup(backupId: string, opts: { force?: bool
 
     let bytes = 0
     for (const f of files) {
-      const r = await uploadEncryptedFile(path.join(websiteBackupDir(row.projectId), f), websiteObjectKey(row.projectId, f), ready)
+      const r = await uploadBackupFile(path.join(websiteBackupDir(row.projectId), f), websiteObjectKey(row.projectId, f, ready.encrypted), ready)
       bytes += r.bytes
     }
     await db.websiteBackup.update({
       where: { id: row.id },
       data: {
         offsiteStatus: 'stored',
-        offsiteKey: websiteObjectKey(row.projectId, row.filename),
+        offsiteKey: websiteObjectKey(row.projectId, row.filename, ready.encrypted),
         offsiteAt: new Date(),
         offsiteBytes: BigInt(bytes),
         offsiteError: null,
@@ -297,20 +352,28 @@ export async function applyLocalRetention(projectId: string): Promise<{ removed:
   return { removed }
 }
 
+/** Both possible names of a website file's object (encrypted first). */
+const bothWebsiteKeys = (projectId: string, file: string) => [websiteObjectKey(projectId, file, true), websiteObjectKey(projectId, file, false)]
+
+/** Is this listed object part of the backup `filename` (the archive in either form, or one of its dumps)? */
+const belongsTo = (name: string, filename: string) => name === filename || name.startsWith(`${filename}.`)
+
 /**
  * Remove a website backup's off-site objects (archive + dumps). Called before
  * the row is deleted. A failure is recorded for the sweep to retry, so the
  * customer's delete still succeeds and nothing is left behind for good.
+ * Uses the recorded key; the listing adds the dumps and any object of the
+ * other form (encrypted or plain) left from before a mode change.
  */
 export async function deleteWebsiteOffsite(row: { projectId: string; filename: string; offsiteStatus: string | null; offsiteKey: string | null }): Promise<void> {
   if (!row.offsiteStatus && !row.offsiteKey) return
   const cfg = offsiteConfig()
-  const keys = [websiteObjectKey(row.projectId, row.filename)]
+  const keys = row.offsiteKey ? [row.offsiteKey] : bothWebsiteKeys(row.projectId, row.filename)
   try {
     if (!cfg) throw new Error('Off-site storage is not configured')
     const entries = await listObjects(websiteFolder(row.projectId), cfg)
     for (const e of entries) {
-      if (!e.isDirectory && e.name.startsWith(`${row.filename}.`) && !keys.includes(e.key)) keys.push(e.key)
+      if (!e.isDirectory && belongsTo(e.name, row.filename) && !keys.includes(e.key)) keys.push(e.key)
     }
     for (const k of keys) await deleteObject(k, cfg)
   } catch (err) {
@@ -327,42 +390,52 @@ export async function deleteWebsiteOffsite(row: { projectId: string; filename: s
   }
 }
 
-/** The plaintext archive of a stored backup, decrypted on the fly. */
+/**
+ * The object holding a backup's archive: the recorded key, or — for a row
+ * stored before keys were recorded — whichever form is listed.
+ */
+async function mainObjectKey(row: { projectId: string; filename: string; offsiteKey: string | null }, cfg: OffsiteConfig): Promise<string> {
+  if (row.offsiteKey) return row.offsiteKey
+  const names = new Set((await listObjects(websiteFolder(row.projectId), cfg)).filter((e) => !e.isDirectory).map((e) => e.key))
+  return bothWebsiteKeys(row.projectId, row.filename).find((k) => names.has(k)) ?? websiteObjectKey(row.projectId, row.filename)
+}
+
+/** The plain archive of a stored backup (decrypted on the fly when it is encrypted). */
 export async function openOffsiteArchive(row: { projectId: string; filename: string; offsiteKey: string | null }): Promise<Readable> {
-  const ready = offsiteReadiness()
-  if (!ready.ok) throw new Error(ready.message)
-  const { stream } = await downloadObject(row.offsiteKey || websiteObjectKey(row.projectId, row.filename), ready.cfg)
-  const dec = createDecryptStream(ready.key)
-  stream.on('error', (e) => dec.destroy(e))
-  return stream.pipe(dec)
+  const cfg = readConfig()
+  return openOffsiteObject(await mainObjectKey(row, cfg), cfg)
 }
 
 /**
  * Fetch a stored backup (archive + dumps) from Bunny into a private temp
- * folder under STORAGE_ROOT, decrypted, for a restore. The caller MUST call
- * cleanup() (in a finally).
+ * folder under STORAGE_ROOT, decrypted where encrypted, for a restore. The
+ * caller MUST call cleanup() (in a finally).
  */
 export async function materializeOffsiteBackup(row: {
   projectId: string
   filename: string
   offsiteKey: string | null
 }): Promise<{ dir: string; archivePath: string; cleanup: () => Promise<void> }> {
-  const ready = offsiteReadiness()
-  if (!ready.ok) throw new Error(ready.message)
+  const cfg = readConfig()
   const dir = path.join(storageRoot(), 'offsite-restore', `${row.projectId}-${randomBytes(6).toString('hex')}`)
   await fs.mkdir(dir, { recursive: true, mode: 0o700 })
   const cleanup = () => fs.rm(dir, { recursive: true, force: true }).catch(() => {})
   try {
-    const mainKey = row.offsiteKey || websiteObjectKey(row.projectId, row.filename)
+    const mainKey = await mainObjectKey(row, cfg)
     const archivePath = path.join(dir, row.filename)
-    await downloadDecryptedFile(mainKey, archivePath, ready)
-    const entries = await listObjects(websiteFolder(row.projectId), ready.cfg)
-    for (const e of entries) {
-      if (e.isDirectory || e.key === mainKey || !e.name.startsWith(`${row.filename}.`) || !e.name.endsWith('.enc')) continue
-      const plainName = e.name.slice(0, -4)
-      if (path.basename(plainName) !== plainName) continue
-      await downloadDecryptedFile(e.key, path.join(dir, plainName), ready)
+    await downloadDecryptedFile(mainKey, archivePath, cfg)
+    // Dumps: `<archive>.<suffix>` plain or `<archive>.<suffix>.enc`. One file
+    // per local name; when both forms exist, the one matching the archive wins.
+    const preferEncrypted = isEncryptedKey(mainKey)
+    const dumps = new Map<string, string>() // local name → key
+    for (const e of await listObjects(websiteFolder(row.projectId), cfg)) {
+      if (e.isDirectory || e.key === mainKey || !e.name.startsWith(`${row.filename}.`)) continue
+      const plainName = plainNameOf(e.name)
+      if (plainName === row.filename || path.basename(plainName) !== plainName) continue
+      const have = dumps.get(plainName)
+      if (!have || isEncryptedKey(e.key) === preferEncrypted) dumps.set(plainName, e.key)
     }
+    for (const [plainName, key] of dumps) await downloadDecryptedFile(key, path.join(dir, plainName), cfg)
     return { dir, archivePath, cleanup }
   } catch (err) {
     await cleanup()
@@ -385,15 +458,29 @@ function runTar(args: string[], cwd: string): Promise<void> {
   })
 }
 
-/** Where a local archive or directory goes in the zone. */
-export function remoteKeyFor(kind: ObjectKind, localPath: string, isDir: boolean): string {
+/**
+ * Where a local archive or directory goes in the zone: `<name>.enc` when
+ * encrypted (default: the current BACKUP_ENCRYPTION mode), else `<name>`.
+ * A directory (mail) is tarred first, so its object is `<folder>.tar.gz`.
+ */
+export function remoteKeyFor(kind: ObjectKind, localPath: string, isDir: boolean, encrypted = backupEncryptionMode() === 'on'): string {
   const base = path.basename(localPath.replace(/[\\/]+$/, ''))
   if (!base || base === '.' || base === '..') throw new Error('Invalid path')
-  if (kind === 'system') return offsiteKey('system', `${base}.enc`)
-  if (kind === 'mail') return offsiteKey('mail', isDir || !/\.tar(\.gz)?$/.test(base) ? `${base}.tar.gz.enc` : `${base}.enc`)
+  if (kind === 'system') return offsiteKey('system', objectName(base, encrypted))
+  if (kind === 'mail') return offsiteKey('mail', objectName(isDir || !/\.tar(\.gz)?$/.test(base) ? `${base}.tar.gz` : base, encrypted))
   // website-legacy: <projectId>/<file> under backups/, or _deleted/<file>
   const parent = path.basename(path.dirname(localPath))
-  return offsiteKey('websites', parent, `${base}.enc`)
+  return offsiteKey('websites', parent, objectName(base, encrypted))
+}
+
+/** The OffsiteObject row recording this local path in either form (current mode first). */
+async function findObjectRow(kind: ObjectKind, localPath: string, isDir: boolean) {
+  const key = remoteKeyFor(kind, localPath, isDir)
+  for (const k of [key, otherForm(key)]) {
+    const row = await db.offsiteObject.findUnique({ where: { key: k } })
+    if (row) return row
+  }
+  return null
 }
 
 export interface ObjectUploadResult {
@@ -405,9 +492,11 @@ export interface ObjectUploadResult {
 }
 
 /**
- * Encrypt and upload a file or directory (tarred first). Idempotent: an
- * object already recorded as stored AND still listed in Bunny with the same
- * size is not uploaded again (unless force).
+ * Upload a file or directory (tarred first), encrypted unless
+ * BACKUP_ENCRYPTION=off. Idempotent: an object already recorded as stored
+ * AND still listed in Bunny with the same size — in either form, so a mode
+ * change does not upload every archive again — is not uploaded again
+ * (unless force).
  */
 export async function uploadLocalPath(kind: ObjectKind, localPath: string, opts: { force?: boolean } = {}): Promise<ObjectUploadResult> {
   const abs = path.resolve(localPath)
@@ -435,11 +524,15 @@ export async function uploadLocalPath(kind: ObjectKind, localPath: string, opts:
     return { ok: false, key, message: ready.message }
   }
 
-  const existing = await db.offsiteObject.findUnique({ where: { key } })
-  if (existing?.status === 'stored' && !opts.force) {
-    const listed = await statObject(key, ready.cfg).catch(() => null)
-    if (listed && listed.bytes === Number(existing.bytes)) {
-      return { ok: true, skipped: true, key, bytes: listed.bytes, message: 'Already stored off-site.' }
+  const altKey = otherForm(key)
+  if (!opts.force) {
+    for (const k of [key, altKey]) {
+      const existing = await db.offsiteObject.findUnique({ where: { key: k } })
+      if (existing?.status !== 'stored') continue
+      const listed = await statObject(k, ready.cfg).catch(() => null)
+      if (listed && listed.bytes === Number(existing.bytes)) {
+        return { ok: true, skipped: true, key: k, bytes: listed.bytes, message: 'Already stored off-site.' }
+      }
     }
   }
 
@@ -458,11 +551,16 @@ export async function uploadLocalPath(kind: ObjectKind, localPath: string, opts:
       await runTar(['-czf', path.basename(tmp), path.basename(abs)], path.dirname(abs))
       file = tmp
     }
-    const r = await uploadEncryptedFile(file, key, ready)
+    const r = await uploadBackupFile(file, key, ready)
     await db.offsiteObject.update({
       where: { key },
       data: { status: 'stored', bytes: BigInt(r.bytes), sourceBytes: BigInt(r.sourceBytes), error: null, uploadedAt: new Date(), nextAttemptAt: null },
     })
+    // A failed / interrupted attempt in the other form (before a mode change)
+    // is now moot: stop the sweep retrying it and remove any remnant.
+    await db.offsiteObject
+      .updateMany({ where: { key: altKey, status: { in: ['failed', 'uploading'] } }, data: { status: 'delete_pending', localPath: '', error: null, nextAttemptAt: null } })
+      .catch(() => {})
     return { ok: true, key, bytes: r.bytes, message: 'Stored off-site.' }
   } catch (err) {
     const message = short(err)
@@ -664,8 +762,7 @@ export async function runOffsiteSweep(opts: { now?: Date; maxUploads?: number } 
 
   // New legacy archives (kept backups of deleted sites appear here).
   for (const f of (await legacyWebsiteArchives()).slice(0, max)) {
-    const key = remoteKeyFor('website-legacy', f, false)
-    if (await db.offsiteObject.findUnique({ where: { key }, select: { id: true } })) continue
+    if (await findObjectRow('website-legacy', f, false)) continue
     await uploadLocalPath('website-legacy', f)
   }
 
@@ -780,7 +877,8 @@ export async function offsiteOverview(now = new Date()) {
       let o = byPath.get(full)
       if (!o) {
         try {
-          o = byKey.get(remoteKeyFor(kind, full, !!st?.isDirectory()))
+          const k = remoteKeyFor(kind, full, !!st?.isDirectory())
+          o = byKey.get(k) ?? byKey.get(otherForm(k))
         } catch {
           /* ignore */
         }
@@ -891,6 +989,8 @@ export async function offsiteOverview(now = new Date()) {
   return {
     configured: !!cfg,
     ready: readiness.ok,
+    /** 'off' is the owner's choice: an informational state, never an alert. */
+    encryption: backupEncryptionMode(),
     problem: readiness.ok ? null : { reason: readiness.reason, message: readiness.message },
     zone: cfg?.zone ?? null,
     host: cfg?.host ?? null,
@@ -967,13 +1067,14 @@ export async function offsiteHealth(now = new Date()) {
     }
   }
   if (newestName) {
-    const o = await db.offsiteObject.findUnique({ where: { key: remoteKeyFor('system', path.join(systemBackupDir(), newestName), false) }, select: { status: true } })
+    const o = await findObjectRow('system', path.join(systemBackupDir(), newestName), false)
     newestSystem = { name: newestName, at: new Date(newestMtime).toISOString(), stored: o?.status === 'stored' }
   }
   const systemLate = !!newestSystem && configured && !newestSystem.stored && now.getTime() - newestMtime > 2 * HOUR
   return {
     configured,
     ready: readiness.ok,
+    encryption: backupEncryptionMode(),
     problem: readiness.ok ? null : readiness.message,
     keyProblem: !readiness.ok && readiness.reason !== 'not_configured' ? readiness.message : null,
     failedUploads: failedWebsites + failedObjects,

@@ -14,7 +14,8 @@
 #
 #   Off-site: when BUNNY_STORAGE_ZONE is set in .env, the verified archive is
 #   encrypted (BACKUP_ENCRYPTION_KEY) and uploaded to Bunny Storage as
-#   "<BUNNY_BACKUP_PREFIX>/system/<archive>.enc" by scripts/offsite-upload.ts.
+#   "<BUNNY_BACKUP_PREFIX>/system/<archive>.enc" by scripts/offsite-upload.ts
+#   (BACKUP_ENCRYPTION=off: uploaded plain as "<prefix>/system/<archive>").
 #   An upload failure never fails the backup; the panel's sweep retries it and
 #   Admin → Backups / the operator dashboard show it.
 #

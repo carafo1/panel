@@ -30,6 +30,11 @@
  *
  * Decrypt from the command line (operator recovery without the panel):
  *   bun scripts/offsite-upload.ts --decrypt <file.enc> <out>
+ *
+ * Opt-out: BACKUP_ENCRYPTION=off (owner's choice) uploads plain files with
+ * their natural names. Readers never assume either form: they detect each
+ * object (APSENC magic, or a stored name ending in ".enc") with
+ * createAutoDecryptStream, so a history of mixed .enc and plain objects reads.
  */
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
 import { Transform, type TransformCallback } from 'node:stream'
@@ -181,8 +186,13 @@ export function createEncryptStream(key: Buffer, opts: EncryptOptions = {}): Tra
   })
 }
 
-/** Transform: APSENC1 in, plaintext out. Errors (BackupDecryptError) on any tampering. */
-export function createDecryptStream(key: Buffer): Transform {
+/**
+ * The APSENC1 reader as a synchronous state machine: update() takes any
+ * slice of the sealed bytes and emits each plaintext chunk as soon as it is
+ * authenticated; final() checks and returns the last chunk. Throws BackupDecryptError on
+ * any tampering. Shared by the plain and the auto-detecting decrypt streams.
+ */
+function decryptor(key: Buffer) {
   checkKey(key)
   let header: Buffer | null = null
   let prefix: Buffer
@@ -218,20 +228,37 @@ export function createDecryptStream(key: Buffer): Transform {
     frame = chunk + TAG_LEN
   }
 
+  return {
+    update(data: Buffer, emit: (plain: Buffer) => void): void {
+      buf = buf.length ? Buffer.concat([buf, data]) : data
+      if (!header) {
+        if (buf.length < HEADER_LEN) return
+        readHeader(buf.subarray(0, HEADER_LEN))
+        buf = buf.subarray(HEADER_LEN)
+      }
+      // Strictly more than one frame buffered → the first one is not the last.
+      while (buf.length > frame) {
+        emit(open(buf.subarray(0, frame), false))
+        buf = buf.subarray(frame)
+      }
+    },
+    final(): Buffer {
+      if (!header) throw new BackupDecryptError('Encrypted backup is truncated (no header).')
+      if (buf.length < TAG_LEN) throw new BackupDecryptError('Encrypted backup is truncated.')
+      const last = open(buf, true)
+      buf = Buffer.alloc(0)
+      return last
+    },
+  }
+}
+
+/** Transform: APSENC1 in, plaintext out. Errors (BackupDecryptError) on any tampering. */
+export function createDecryptStream(key: Buffer): Transform {
+  const d = decryptor(key)
   return new Transform({
     transform(data: Buffer, _enc, cb: TransformCallback) {
       try {
-        buf = buf.length ? Buffer.concat([buf, data]) : data
-        if (!header) {
-          if (buf.length < HEADER_LEN) return cb()
-          readHeader(buf.subarray(0, HEADER_LEN))
-          buf = buf.subarray(HEADER_LEN)
-        }
-        // Strictly more than one frame buffered → the first one is not the last.
-        while (buf.length > frame) {
-          this.push(open(buf.subarray(0, frame), false))
-          buf = buf.subarray(frame)
-        }
+        d.update(data, (c) => this.push(c))
         cb()
       } catch (err) {
         cb(err as Error)
@@ -239,16 +266,108 @@ export function createDecryptStream(key: Buffer): Transform {
     },
     flush(cb: TransformCallback) {
       try {
-        if (!header) throw new BackupDecryptError('Encrypted backup is truncated (no header).')
-        if (buf.length < TAG_LEN) throw new BackupDecryptError('Encrypted backup is truncated.')
-        this.push(open(buf, true))
-        buf = Buffer.alloc(0)
+        this.push(d.final())
         cb()
       } catch (err) {
         cb(err as Error)
       }
     },
   })
+}
+
+// ── Encryption on / off (BACKUP_ENCRYPTION) ─────────────────────────────
+
+export type BackupEncryptionMode = 'on' | 'off'
+
+/**
+ * BACKUP_ENCRYPTION: "off" stores off-site copies as plain files (the owner's
+ * explicit choice: anyone with the storage zone password can read them).
+ * Anything else, empty included, is "on" — a typo never turns encryption off.
+ */
+export function backupEncryptionMode(): BackupEncryptionMode {
+  return (process.env.BACKUP_ENCRYPTION || '').trim().toLowerCase() === 'off' ? 'off' : 'on'
+}
+
+/** Do these leading bytes start an APSENC backup? */
+export function isEncryptedHeader(head: Buffer): boolean {
+  return head.length >= MAGIC.length && head.subarray(0, MAGIC.length).equals(MAGIC)
+}
+
+export const MISSING_KEY_FOR_ENCRYPTED =
+  'This backup is encrypted, but BACKUP_ENCRYPTION_KEY is not set: put the key that encrypted it in .env to read it.'
+
+export interface AutoDecryptOptions {
+  /**
+   * Treat the object as encrypted whatever its first bytes (its stored name
+   * ends in ".enc"): a damaged .enc object then fails loudly instead of being
+   * passed through as if it were a plain file.
+   */
+  encrypted?: boolean
+}
+
+/**
+ * Transform that decrypts APSENC1 input and passes anything else through
+ * untouched, deciding from the first bytes (or opts.encrypted). The key is
+ * resolved only when an encrypted object is met; without one the stream fails
+ * with a BackupKeyError that names BACKUP_ENCRYPTION_KEY.
+ */
+export function createAutoDecryptStream(key: Buffer | null | (() => Buffer | null), opts: AutoDecryptOptions = {}): Transform {
+  let mode: 'pending' | 'plain' | 'encrypted' = 'pending'
+  let head: Buffer[] = []
+  let headLen = 0
+  let d: ReturnType<typeof decryptor> | null = null
+
+  const decide = (first: Buffer): 'plain' | 'encrypted' => {
+    if (!opts.encrypted && !isEncryptedHeader(first)) return 'plain'
+    const k = typeof key === 'function' ? key() : key
+    if (!k) throw new BackupKeyError(MISSING_KEY_FOR_ENCRYPTED)
+    d = decryptor(k)
+    return 'encrypted'
+  }
+
+  return new Transform({
+    transform(data: Buffer, _enc, cb: TransformCallback) {
+      try {
+        if (mode === 'plain') return cb(null, data)
+        if (mode === 'pending') {
+          head.push(data)
+          headLen += data.length
+          if (headLen < MAGIC.length) return cb()
+          data = Buffer.concat(head)
+          head = []
+          mode = decide(data)
+          if (mode === 'plain') return cb(null, data)
+        }
+        d!.update(data, (c) => this.push(c))
+        cb()
+      } catch (err) {
+        cb(err as Error)
+      }
+    },
+    flush(cb: TransformCallback) {
+      try {
+        if (mode === 'pending') {
+          // Shorter than the magic: plain unless the name says otherwise.
+          const all = Buffer.concat(head)
+          mode = decide(all)
+          if (mode === 'plain') {
+            if (all.length) this.push(all)
+            return cb()
+          }
+          d!.update(all, (c) => this.push(c))
+        }
+        if (mode === 'encrypted') this.push(d!.final())
+        cb()
+      } catch (err) {
+        cb(err as Error)
+      }
+    },
+  })
+}
+
+/** Decrypts when encrypted, else returns the bytes as they are (tests, small files). */
+export async function maybeDecryptBuffer(key: Buffer | null, data: Buffer, opts: AutoDecryptOptions = {}): Promise<Buffer> {
+  return collect(createAutoDecryptStream(key, opts), data)
 }
 
 /** Whole-buffer helpers (tests, small files). */
