@@ -19,7 +19,6 @@
 import { db } from '@/lib/db'
 import { sendEmail } from '@/lib/email'
 import { createNotification } from '@/lib/notifications'
-import { FROM_NAME, BILLING_EMAIL } from '@/lib/brand-config'
 import { emitWebhookEvent } from '@/lib/webhook-delivery'
 
 type NotifyType = 'info' | 'success' | 'warning' | 'error'
@@ -38,8 +37,8 @@ function shell(greetingName: string | null, bodyHtml: string): string {
 <p>Hi ${greetingName || 'there'},</p>
 ${bodyHtml}
 <p style="margin-top:24px;color:#6b7280;font-size:13px">
-Questions about this? Reply to this email or contact <a href="mailto:${BILLING_EMAIL}">${BILLING_EMAIL}</a>.<br/>
-— ${FROM_NAME}
+Questions about this? Reply to this email or contact <a href="mailto:{{billingEmail}}">{{billingEmail}}</a>.<br/>
+— {{brand}}
 </p>
 </div>`
 }
@@ -85,6 +84,7 @@ async function deliver(opts: {
       to: user.email,
       subject: opts.email.subject,
       html: shell(user.name, opts.email.body),
+      replyTo: 'billing',
     })
   } catch (err) {
     console.error('[billing-notify] email failed:', err)

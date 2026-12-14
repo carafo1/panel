@@ -914,7 +914,7 @@ IMAP: port <strong>${imap?.port}</strong> (${imap?.security}) ·
 SMTP: port <strong>${smtp?.port}</strong> (${smtp?.security})<br>
 Username is your full email address.</p>
 
-<p>— Apsamo Technology</p>`,
+<p>— {{brand}}</p>`,
   })
 
   await createNotification({

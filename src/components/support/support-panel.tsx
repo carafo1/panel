@@ -21,6 +21,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { TicketConversation, STATUS_STYLE, PRIORITY_STYLE } from './ticket-conversation'
+import { AttachmentPicker, postSupport } from './attachments'
 
 interface TicketRow {
   id: string
@@ -243,6 +244,7 @@ function NewTicketDialog({
   const [category, setCategory] = useState('technical')
   const [projectId, setProjectId] = useState('none')
   const [body, setBody] = useState('')
+  const [files, setFiles] = useState<File[]>([])
   const [busy, setBusy] = useState(false)
   const [projects, setProjects] = useState<Array<{ id: string; name: string }>>([])
   const [suggested, setSuggested] = useState<Array<{ slug: string; title: string; summary: string }>>([])
@@ -274,13 +276,15 @@ function NewTicketDialog({
     e.preventDefault()
     setBusy(true)
     try {
-      const { ticket } = await apiFetch<{ ticket: { id: string; reference: string } }>('/support/tickets', {
-        method: 'POST',
-        body: JSON.stringify({ subject, category, body, projectId: projectId === 'none' ? undefined : projectId }),
-      })
+      const { ticket } = await postSupport<{ ticket: { id: string; reference: string } }>(
+        '/support/tickets',
+        { subject, category, body, projectId: projectId === 'none' ? undefined : projectId },
+        files
+      )
       toast.success(t('opened', { reference: ticket.reference }))
       setSubject('')
       setBody('')
+      setFiles([])
       setProjectId('none')
       onCreated(ticket.id)
     } catch (err) {
@@ -355,6 +359,7 @@ function NewTicketDialog({
             <Label htmlFor="t-body">{t('message')}</Label>
             <Textarea id="t-body" rows={6} value={body} onChange={(e) => setBody(e.target.value)} maxLength={10000} required />
           </div>
+          <AttachmentPicker id="t-files" files={files} onChange={setFiles} disabled={busy} />
           <DialogFooter>
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
               {t('cancel')}

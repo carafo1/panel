@@ -18,6 +18,19 @@ import { createNotification } from '@/lib/notifications'
 import { sendEmail } from '@/lib/email'
 import { getProjectAccess } from '@/lib/project-access'
 import { broadcastToRoom } from '@/lib/realtime'
+import { logAudit } from '@/lib/audit'
+import {
+  ATTACHMENTS_PER_TICKET,
+  AttachmentError,
+  attachmentView,
+  checkFiles,
+  checkUploadRate,
+  removeFiles,
+  writeFiles,
+  type AttachmentView,
+  type CheckedFile,
+  type IncomingFile,
+} from '@/lib/support-attachments'
 
 export const TICKET_STATUSES = ['open', 'waiting_customer', 'resolved', 'closed'] as const
 export const TICKET_PRIORITIES = ['low', 'normal', 'high', 'urgent'] as const
@@ -57,7 +70,17 @@ async function newReference(): Promise<string> {
   return `T-${crypto.randomBytes(4).toString('hex').toUpperCase()}`
 }
 
-const messageView = (m: { id: string; body: string; fromStaff: boolean; internal: boolean; createdAt: Date; author: { name: string } }) => ({
+type AttachmentRow = { id: string; filename: string; mimeType: string; sizeBytes: number }
+
+const messageView = (m: {
+  id: string
+  body: string
+  fromStaff: boolean
+  internal: boolean
+  createdAt: Date
+  author: { name: string }
+  attachments?: AttachmentRow[]
+}) => ({
   id: m.id,
   body: m.body,
   fromStaff: m.fromStaff,
@@ -65,7 +88,54 @@ const messageView = (m: { id: string; body: string; fromStaff: boolean; internal
   createdAt: m.createdAt,
   // Customers see "Support team", not which admin answered.
   authorName: m.author.name,
+  attachments: (m.attachments ?? []).map(attachmentView) as AttachmentView[],
 })
+
+const ATTACHMENT_SELECT = { id: true, filename: true, mimeType: true, sizeBytes: true } as const
+
+/**
+ * Validate, throttle and store a message's files. Returns what to create in
+ * the database and the stored paths (to remove again if the write fails).
+ */
+async function prepareAttachments(viewer: Viewer, files: IncomingFile[] | undefined, ticketId?: string) {
+  if (!files?.length) return { checked: [] as CheckedFile[], paths: [] as string[] }
+  const checked = checkFiles(files)
+  if (ticketId) {
+    const existing = await db.ticketAttachment.count({ where: { ticketId } })
+    if (existing + checked.length > ATTACHMENTS_PER_TICKET) {
+      throw new AttachmentError(`This ticket already has ${existing} attachments (${ATTACHMENTS_PER_TICKET} max). Please open a new ticket.`)
+    }
+  }
+  checkUploadRate(viewer.userId, isStaff(viewer))
+  const paths = await writeFiles(checked)
+  return { checked, paths }
+}
+
+function attachmentRows(checked: CheckedFile[], paths: string[], ticketId: string, messageId: string, uploaderId: string) {
+  return checked.map((f, i) => ({
+    ticketId,
+    messageId,
+    uploaderId,
+    filename: f.filename,
+    mimeType: f.mimeType,
+    sizeBytes: f.sizeBytes,
+    storagePath: paths[i],
+    sha256: f.sha256,
+  }))
+}
+
+/** Operators' uploads are audited (customers' are their own data). */
+async function auditStaffUpload(viewer: Viewer, ticketId: string, checked: CheckedFile[], req?: Request) {
+  if (!isStaff(viewer) || !checked.length) return
+  await logAudit({
+    userId: viewer.userId,
+    action: 'support.attachment.upload',
+    resource: 'support_ticket',
+    resourceId: ticketId,
+    req,
+    metadata: { files: checked.map((f) => ({ name: f.filename, type: f.mimeType, size: f.sizeBytes, sha256: f.sha256 })) },
+  })
+}
 
 /** May this viewer see the ticket (and join its live room)? */
 export async function canViewTicket(ticketId: string, viewer: Viewer, staffRoom = false): Promise<boolean> {
@@ -86,7 +156,9 @@ async function notifyStaff(title: string, message: string, link: string, onlyUse
 
 export async function createTicket(
   viewer: Viewer,
-  input: { subject?: unknown; body?: unknown; category?: unknown; priority?: unknown; projectId?: unknown }
+  input: { subject?: unknown; body?: unknown; category?: unknown; priority?: unknown; projectId?: unknown },
+  files?: IncomingFile[],
+  req?: Request
 ) {
   const subject = cleanText(input.subject, 'Subject', 3, 150)
   const body = cleanText(input.body, 'Message', 1, 10000)
@@ -105,19 +177,34 @@ export async function createTicket(
   const open = await db.supportTicket.count({ where: { userId: viewer.userId, status: { in: ['open', 'waiting_customer'] } } })
   if (open >= 20) throw new SupportError('You have 20 open tickets. Please wait for those to be answered or close some first.')
 
-  const ticket = await db.supportTicket.create({
-    data: {
-      reference: await newReference(),
-      userId: viewer.userId,
-      subject,
-      category,
-      priority,
-      projectId,
-      lastReplyBy: 'customer',
-      messages: { create: { authorId: viewer.userId, body, fromStaff: false } },
-    },
-    select: { id: true, reference: true },
-  })
+  const { checked, paths } = await prepareAttachments(viewer, files)
+  const reference = await newReference()
+  let ticket: { id: string; reference: string }
+  try {
+    ticket = await db.$transaction(async (tx) => {
+      const t = await tx.supportTicket.create({
+        data: {
+          reference,
+          userId: viewer.userId,
+          subject,
+          category,
+          priority,
+          projectId,
+          lastReplyBy: 'customer',
+          messages: { create: { authorId: viewer.userId, body, fromStaff: false } },
+        },
+        select: { id: true, reference: true, messages: { select: { id: true } } },
+      })
+      if (checked.length) {
+        await tx.ticketAttachment.createMany({ data: attachmentRows(checked, paths, t.id, t.messages[0].id, viewer.userId) })
+      }
+      return { id: t.id, reference: t.reference }
+    })
+  } catch (err) {
+    await removeFiles(paths)
+    throw err
+  }
+  await auditStaffUpload(viewer, ticket.id, checked, req)
 
   await notifyStaff(`New support ticket ${ticket.reference}`, subject, `/?tab=admin&ticket=${ticket.id}`)
   return ticket
@@ -160,7 +247,10 @@ export async function getTicket(ticketId: string, viewer: Viewer) {
     include: {
       user: { select: { id: true, email: true, name: true } },
       assignedTo: { select: { id: true, name: true } },
-      messages: { orderBy: { createdAt: 'asc' }, include: { author: { select: { name: true } } } },
+      messages: {
+        orderBy: { createdAt: 'asc' },
+        include: { author: { select: { name: true } }, attachments: { select: ATTACHMENT_SELECT, orderBy: { createdAt: 'asc' } } },
+      },
     },
   })
   if (!t || (!isStaff(viewer) && t.userId !== viewer.userId)) throw new SupportError('Ticket not found', 404)
@@ -186,8 +276,15 @@ export async function getTicket(ticketId: string, viewer: Viewer) {
   }
 }
 
-export async function addMessage(ticketId: string, viewer: Viewer, input: { body?: unknown; internal?: unknown }) {
-  const body = cleanText(input.body, 'Message', 1, 10000)
+export async function addMessage(
+  ticketId: string,
+  viewer: Viewer,
+  input: { body?: unknown; internal?: unknown },
+  files?: IncomingFile[],
+  req?: Request
+) {
+  // A message may be just a file (a screenshot), but never empty.
+  const body = files?.length ? cleanText(input.body ?? '', 'Message', 0, 10000) : cleanText(input.body, 'Message', 1, 10000)
   const staff = isStaff(viewer)
   const internal = staff && input.internal === true
   const t = await db.supportTicket.findUnique({
@@ -197,10 +294,25 @@ export async function addMessage(ticketId: string, viewer: Viewer, input: { body
   if (!t || (!staff && t.userId !== viewer.userId)) throw new SupportError('Ticket not found', 404)
   if (t.status === 'closed' && !staff) throw new SupportError('This ticket is closed. Open a new ticket if you still need help.')
 
-  const msg = await db.supportMessage.create({
-    data: { ticketId, authorId: viewer.userId, body, fromStaff: staff, internal },
-    include: { author: { select: { name: true } } },
-  })
+  const { checked, paths } = await prepareAttachments(viewer, files, ticketId)
+  let msg
+  try {
+    msg = await db.$transaction(async (tx) => {
+      const m = await tx.supportMessage.create({
+        data: { ticketId, authorId: viewer.userId, body, fromStaff: staff, internal },
+        select: { id: true },
+      })
+      if (checked.length) await tx.ticketAttachment.createMany({ data: attachmentRows(checked, paths, ticketId, m.id, viewer.userId) })
+      return tx.supportMessage.findUniqueOrThrow({
+        where: { id: m.id },
+        include: { author: { select: { name: true } }, attachments: { select: ATTACHMENT_SELECT, orderBy: { createdAt: 'asc' } } },
+      })
+    })
+  } catch (err) {
+    await removeFiles(paths)
+    throw err
+  }
+  await auditStaffUpload(viewer, ticketId, checked, req)
 
   if (!internal) {
     await db.supportTicket.update({
@@ -232,10 +344,15 @@ export async function addMessage(ticketId: string, viewer: Viewer, input: { body
       link: `/?tab=support&ticket=${ticketId}`,
     }).catch(() => {})
     const safe = body.replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' })[c]!)
+    const files = msg.attachments.length
+    const filesNote = files
+      ? `<p>${files} attachment${files === 1 ? '' : 's'} — open the ticket in your panel to view ${files === 1 ? 'it' : 'them'}.</p>`
+      : ''
     await sendEmail({
       to: t.user.email,
-      subject: `[${t.reference}] ${t.subject}`,
-      html: `<p>Hello ${t.user.name.replace(/[<>&]/g, '')},</p><p>Our support team replied to your ticket:</p><blockquote style="border-left:3px solid #6366f1;padding-left:12px;white-space:pre-wrap">${safe}</blockquote><p>Reply from the Support section of your panel.</p>`,
+      subject: `[{{brand}} ${t.reference}] ${t.subject}`,
+      html: `<p>Hello ${t.user.name.replace(/[<>&]/g, '')},</p><p>The {{brand}} support team replied to your ticket:</p>${safe ? `<blockquote style="border-left:3px solid #6366f1;padding-left:12px;white-space:pre-wrap">${safe}</blockquote>` : ''}${filesNote}<p>Reply from the Support section of your panel.</p>`,
+      replyTo: 'support',
     }).catch(() => {})
   } else if (!staff) {
     await notifyStaff(`Customer replied to ${t.reference}`, t.subject, `/?tab=admin&ticket=${ticketId}`, t.assignedToId)
@@ -283,6 +400,27 @@ export async function updateTicket(
   await broadcastToRoom(`ticket:${ticketId}`, 'ticket:updated', { status: data.status })
   await broadcastToRoom(`ticketstaff:${ticketId}`, 'ticket:updated', data)
   return { ok: true }
+}
+
+/**
+ * An attachment the viewer may download. Customers: only on their own
+ * tickets and never on an internal note. Anything else is "not found", so
+ * ids cannot be probed.
+ */
+export async function attachmentForViewer(attachmentId: string, viewer: Viewer) {
+  const a = await db.ticketAttachment.findUnique({
+    where: { id: attachmentId },
+    select: {
+      id: true, ticketId: true, filename: true, mimeType: true, sizeBytes: true, storagePath: true, sha256: true,
+      ticket: { select: { userId: true, reference: true } },
+      message: { select: { internal: true } },
+    },
+  })
+  if (!a) throw new SupportError('Attachment not found', 404)
+  if (!isStaff(viewer) && (a.ticket.userId !== viewer.userId || !a.message || a.message.internal)) {
+    throw new SupportError('Attachment not found', 404)
+  }
+  return a
 }
 
 /** Staff members a ticket can be assigned to. */

@@ -211,6 +211,16 @@
       "normal": "Normal",
       "high": "High",
       "urgent": "Urgent"
+    },
+    "attachments": {
+      "attach": "Attach files",
+      "hint": "Images, PDF, text/log or ZIP · up to {count} files, {size} MB each",
+      "remove": "Remove {name}",
+      "tooMany": "You can attach up to {count} files per message.",
+      "tooLarge": "{name} is larger than {size} MB.",
+      "badType": "{name} is not an allowed file type.",
+      "download": "Download {name}",
+      "label": "Attachments"
     }
   },
   "status": {

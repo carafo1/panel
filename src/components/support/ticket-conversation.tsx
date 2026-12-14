@@ -19,6 +19,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Switch } from '@/components/ui/switch'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { AttachmentList, AttachmentPicker, postSupport, type TicketAttachment } from './attachments'
 
 export interface TicketMessage {
   id: string
@@ -27,6 +28,7 @@ export interface TicketMessage {
   internal: boolean
   createdAt: string
   authorName: string
+  attachments?: TicketAttachment[]
 }
 export interface TicketDetail {
   id: string
@@ -74,6 +76,7 @@ export function TicketConversation({
   const [ticket, setTicket] = useState<TicketDetail | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [reply, setReply] = useState('')
+  const [files, setFiles] = useState<File[]>([])
   const [internal, setInternal] = useState(false)
   const [sending, setSending] = useState(false)
   const [staffList, setStaffList] = useState<Array<{ id: string; name: string }>>([])
@@ -119,15 +122,17 @@ export function TicketConversation({
   }, [ticket?.messages.length])
 
   const send = async () => {
-    if (!reply.trim()) return
+    if (!reply.trim() && !files.length) return
     setSending(true)
     try {
-      const { message } = await apiFetch<{ message: TicketMessage }>(`/support/tickets/${ticketId}/messages`, {
-        method: 'POST',
-        body: JSON.stringify({ body: reply, internal: staff && internal }),
-      })
+      const { message } = await postSupport<{ message: TicketMessage }>(
+        `/support/tickets/${ticketId}/messages`,
+        { body: reply, internal: staff && internal },
+        files
+      )
       setTicket((t) => (t && !t.messages.some((x) => x.id === message.id) ? { ...t, messages: [...t.messages, message] } : t))
       setReply('')
+      setFiles([])
       setInternal(false)
       await load()
       onChanged?.()
@@ -267,7 +272,8 @@ export function TicketConversation({
                   {m.internal ? `${t('internalNote')} · ` : ''}
                   {m.authorName} · {formatDistanceToNow(new Date(m.createdAt), { addSuffix: true, locale: dateLocale })}
                 </p>
-                <p className="whitespace-pre-wrap break-words">{m.body}</p>
+                {m.body && <p className="whitespace-pre-wrap break-words">{m.body}</p>}
+                <AttachmentList attachments={m.attachments ?? []} onAccent={mine && !m.internal} />
               </div>
             </li>
           )
@@ -294,6 +300,7 @@ export function TicketConversation({
             }}
             className={staff && internal ? 'border-amber-400' : ''}
           />
+          <AttachmentPicker id={`reply-files-${ticketId}`} files={files} onChange={setFiles} disabled={sending} />
           <div className="flex flex-wrap items-center justify-between gap-2">
             {staff ? (
               <label className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -303,7 +310,7 @@ export function TicketConversation({
             ) : (
               <span className="text-xs text-muted-foreground">{t('sendHint')}</span>
             )}
-            <Button size="sm" onClick={send} disabled={sending || !reply.trim()}>
+            <Button size="sm" onClick={send} disabled={sending || (!reply.trim() && !files.length)}>
               {sending ? <Loader2 className="me-1.5 size-3.5 animate-spin" /> : <Send className="me-1.5 size-3.5" />}
               {staff && internal ? t('addNote') : t('send')}
             </Button>

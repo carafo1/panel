@@ -93,7 +93,7 @@ export async function suspendEmailForSubscription(
         html: `<p>Hi ${user.name || 'there'},</p>
 <p>Access to email for <strong>${s.domain}</strong> has been suspended because the subscription is unpaid. Sign-in and sending are disabled.</p>
 <p><strong>You are not losing mail.</strong> Incoming messages are still being received and will be waiting in your mailboxes. Nothing has been deleted, and everything is kept for <strong>${RETENTION_DAYS} days</strong> — access is restored as soon as your payment is confirmed.</p>
-<p>— Apsamo Technology</p>`,
+<p>— {{brand}}</p>`,
       }).catch(() => {})
     }
   }
@@ -219,7 +219,7 @@ export async function reapExpiredEmailServices(): Promise<{
           html: `<p>Hi ${user.name || 'there'},</p>
 <p>Email hosting for <strong>${s.domain}</strong> has been suspended for non-payment. Unless the outstanding invoice is settled, all mailboxes and stored messages will be <strong>permanently deleted in ${daysLeft} day${daysLeft === 1 ? '' : 's'}</strong>.</p>
 <p>Paying restores everything immediately — nothing has been lost yet.</p>
-<p>— Apsamo Technology</p>`,
+<p>— {{brand}}</p>`,
         }).catch(() => {})
       }
     }

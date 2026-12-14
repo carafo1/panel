@@ -211,6 +211,16 @@
       "normal": "عادية",
       "high": "مرتفعة",
       "urgent": "عاجلة"
+    },
+    "attachments": {
+      "attach": "إرفاق ملفات",
+      "hint": "صور أو PDF أو نص/سجل أو ZIP · حتى {count} ملفات، {size} ميغابايت لكل ملف",
+      "remove": "إزالة {name}",
+      "tooMany": "يمكنك إرفاق {count} ملفات كحد أقصى في كل رسالة.",
+      "tooLarge": "حجم {name} أكبر من {size} ميغابايت.",
+      "badType": "نوع الملف {name} غير مسموح به.",
+      "download": "تنزيل {name}",
+      "label": "المرفقات"
     }
   },
   "status": {

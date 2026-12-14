@@ -341,7 +341,7 @@ async function sendGroupedAlerts(changes: StateChange[]): Promise<void> {
           html: `<p>Hi ${escapeHtml(first.name || 'there')},</p>
 <ul>${group.map((g) => `<li>${escapeHtml(g.line)}</li>`).join('')}</ul>
 <p>Checked at ${new Date().toUTCString()}.</p>
-<p>— Apsamo uptime monitoring</p>`,
+<p>— {{brand}} uptime monitoring</p>`,
         }).catch(() => {})
       }
     } catch (err) {

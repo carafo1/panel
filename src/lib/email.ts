@@ -9,14 +9,29 @@
  * success (demo mode) so the rest of the application keeps working.
  */
 import nodemailer, { type Transporter } from 'nodemailer'
-import { FROM_NAME, FROM_EMAIL } from '@/lib/brand-config'
+import { FROM_EMAIL } from '@/lib/brand-config'
 import { isProduction } from '@/lib/demo-mode'
+import { effectiveIdentity, identityDefaults, type PlatformIdentity } from '@/lib/platform-settings'
 
 interface SendEmailOptions {
   to: string
   subject: string
   html: string
   text?: string
+  /** Where replies go: the platform's support or billing address (Settings → Platform). */
+  replyTo?: 'support' | 'billing'
+  /** Append the platform footer (brand, legal name/address, support). Default true. */
+  footer?: boolean
+}
+
+/** A message after the platform identity has been applied. */
+interface BrandedEmail {
+  to: string
+  subject: string
+  html: string
+  text: string
+  fromName: string
+  replyTo?: string
 }
 
 interface SendEmailResult {
@@ -25,9 +40,84 @@ interface SendEmailResult {
   demo?: boolean
 }
 
-// Brand-configured From name/email (env-var overridable; APSAMO by default).
-// FROM_NAME / FROM_EMAIL are imported from brand-config so existing deployments
-// can keep their DeployHub-branded sender identity via env vars.
+// ─── Platform identity ──────────────────────────────────────────────────
+//
+// Brand name, support/billing addresses and legal details come from
+// Settings → Platform (lib/platform-settings, AppSetting platform.identity),
+// each falling back to its env value (lib/brand-config). Templates write the
+// tokens below instead of a hard-coded "Apsamo"; sendEmail fills them in.
+//
+// The sending ADDRESS (FROM_EMAIL) stays env-driven on purpose: it has to
+// match the mail server's SPF/DKIM. Only the display name follows the brand.
+
+export const BRAND_TOKENS = {
+  brand: '{{brand}}',
+  supportEmail: '{{supportEmail}}',
+  billingEmail: '{{billingEmail}}',
+} as const
+
+/** The identity emails use. Never throws: a database problem means env values. */
+export async function emailIdentity(): Promise<PlatformIdentity> {
+  try {
+    return await effectiveIdentity()
+  } catch {
+    return identityDefaults()
+  }
+}
+
+function fillTokens(s: string, id: PlatformIdentity, encode: (v: string) => string): string {
+  return s
+    .replaceAll(BRAND_TOKENS.brand, encode(id.brandName))
+    .replaceAll(BRAND_TOKENS.supportEmail, encode(id.supportEmail))
+    .replaceAll(BRAND_TOKENS.billingEmail, encode(id.billingEmail))
+}
+
+function addressLines(id: PlatformIdentity): string[] {
+  return id.legalAddress
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(0, 4)
+}
+
+/** Footer shown under every transactional email. Legal lines only when set. */
+export function brandFooter(id: PlatformIdentity): { html: string; text: string } {
+  const legal = id.legalName && id.legalName !== id.brandName ? id.legalName : ''
+  const address = addressLines(id).join(', ')
+  const support = id.supportEmail
+  const html =
+    `<div style="max-width:560px;margin:24px auto 0;padding:16px 32px 0;border-top:1px solid #e5e7eb;` +
+    `font-family:-apple-system,Segoe UI,Roboto,sans-serif;font-size:12px;line-height:1.6;color:#9ca3af">` +
+    `<strong style="color:#6b7280">${escapeHtml(id.brandName)}</strong>` +
+    (legal ? `<br/>${escapeHtml(legal)}` : '') +
+    (address ? `<br/>${escapeHtml(address)}` : '') +
+    (support ? `<br/>Need help? <a href="mailto:${escapeHtml(support)}" style="color:#6b7280">${escapeHtml(support)}</a>` : '') +
+    `</div>`
+  const text = ['--', id.brandName, legal, address, support ? `Need help? ${support}` : ''].filter(Boolean).join('\n')
+  return { html, text }
+}
+
+/** Apply the platform identity: tokens, footer, From display name, Reply-To. */
+export function brandEmail(opts: SendEmailOptions, id: PlatformIdentity): BrandedEmail {
+  const plain = (v: string) => v
+  let html = fillTokens(opts.html, id, escapeHtml)
+  let text = fillTokens(opts.text ?? opts.html.replace(/<[^>]*>/g, ''), id, plain)
+  if (opts.footer !== false) {
+    const f = brandFooter(id)
+    html = `${html}\n${f.html}`
+    text = `${text}\n\n${f.text}`
+  }
+  const replyTo = opts.replyTo === 'billing' ? id.billingEmail : opts.replyTo === 'support' ? id.supportEmail : undefined
+  return {
+    to: opts.to,
+    subject: headerSafe(fillTokens(opts.subject, id, plain), 200),
+    html,
+    text,
+    // Quotes would break the "Name" <addr> header form; control chars are header injection.
+    fromName: headerSafe(id.brandName, 80).replace(/["<>\\]/g, '').trim() || 'Support',
+    replyTo: replyTo || undefined,
+  }
+}
 
 let transporter: Transporter | null = null
 let transporterWarningLogged = false
@@ -68,17 +158,18 @@ function getTransporter(): Transporter | null {
 async function sendViaApi(
   provider: string,
   apiKey: string,
-  opts: SendEmailOptions
+  opts: BrandedEmail
 ): Promise<SendEmailResult | null> {
-  const text = opts.text ?? opts.html.replace(/<[^>]*>/g, '')
+  const text = opts.text
   try {
     if (provider === 'resend') {
       const res = await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          from: `${FROM_NAME} <${FROM_EMAIL}>`,
+          from: `${opts.fromName} <${FROM_EMAIL}>`,
           to: [opts.to],
+          ...(opts.replyTo ? { reply_to: opts.replyTo } : {}),
           subject: opts.subject,
           html: opts.html,
           text,
@@ -96,8 +187,9 @@ async function sendViaApi(
         method: 'POST',
         headers: { 'api-key': apiKey, 'Content-Type': 'application/json', accept: 'application/json' },
         body: JSON.stringify({
-          sender: { email: FROM_EMAIL, name: FROM_NAME },
+          sender: { email: FROM_EMAIL, name: opts.fromName },
           to: [{ email: opts.to }],
+          ...(opts.replyTo ? { replyTo: { email: opts.replyTo } } : {}),
           subject: opts.subject,
           htmlContent: opts.html,
           textContent: text,
@@ -116,7 +208,8 @@ async function sendViaApi(
         headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           personalizations: [{ to: [{ email: opts.to }] }],
-          from: { email: FROM_EMAIL, name: FROM_NAME },
+          from: { email: FROM_EMAIL, name: opts.fromName },
+          ...(opts.replyTo ? { reply_to: { email: opts.replyTo } } : {}),
           subject: opts.subject,
           content: [
             { type: 'text/plain', value: text || ' ' },
@@ -142,8 +235,10 @@ async function sendViaApi(
  * then SMTP, then demo-mode console logging.
  */
 export async function sendEmail(
-  opts: SendEmailOptions
+  input: SendEmailOptions
 ): Promise<SendEmailResult> {
+  const opts = brandEmail(input, await emailIdentity())
+
   // 1) HTTP-API provider (Resend/Brevo/SendGrid) over 443 — the only path that
   //    works on this VPS, where outbound SMTP ports are blocked.
   const provider = (process.env.EMAIL_PROVIDER || '').toLowerCase().trim()
@@ -184,11 +279,12 @@ export async function sendEmail(
 
   try {
     const info = await t.sendMail({
-      from: `"${FROM_NAME}" <${FROM_EMAIL}>`,
+      from: `"${opts.fromName}" <${FROM_EMAIL}>`,
       to: opts.to,
+      ...(opts.replyTo ? { replyTo: opts.replyTo } : {}),
       subject: opts.subject,
       html: opts.html,
-      text: opts.text ?? opts.html.replace(/<[^>]*>/g, ''),
+      text: opts.text,
     })
     return { success: true, messageId: info.messageId }
   } catch (error) {
@@ -232,10 +328,10 @@ export async function sendWelcomeEmail(
   const v = escapeHtml(verificationUrl)
   return sendEmail({
     to: email,
-    subject: 'Welcome to Apsamo Technology - please verify your email',
+    subject: 'Welcome to {{brand}} - please verify your email',
     html: `
       <div style="font-family: -apple-system, sans-serif; max-width: 560px; margin: auto; padding: 32px;">
-        <h1 style="color: #706fd3;">Welcome to Apsamo Technology, ${n}!</h1>
+        <h1 style="color: #706fd3;">Welcome to {{brand}}, ${n}!</h1>
         <p>We're excited to have you on board. Before you can start deploying, please verify your email address:</p>
         <p style="text-align: center; margin: 32px 0;">
           <a href="${v}" style="background: #706fd3; color: white; padding: 12px 24px; text-decoration: none; border-radius: 6px; display: inline-block;">
@@ -252,7 +348,7 @@ export async function sendWelcomeEmail(
         </p>
       </div>
     `,
-    text: `Welcome to Apsamo Technology, ${name}!\n\nPlease verify your email by visiting: ${verificationUrl}`,
+    text: `Welcome to {{brand}}, ${name}!\n\nPlease verify your email by visiting: ${verificationUrl}`,
   })
 }
 
@@ -266,11 +362,11 @@ export async function sendPasswordResetEmail(
   const r = escapeHtml(resetUrl)
   return sendEmail({
     to: email,
-    subject: 'Reset your Apsamo Technology password',
+    subject: 'Reset your {{brand}} password',
     html: `
       <div style="font-family: -apple-system, sans-serif; max-width: 560px; margin: auto; padding: 32px;">
         <h1 style="color: #706fd3;">Password reset request</h1>
-        <p>We received a request to reset your Apsamo Technology password. Click the button below to choose a new password:</p>
+        <p>We received a request to reset your {{brand}} password. Click the button below to choose a new password:</p>
         <p style="text-align: center; margin: 32px 0;">
           <a href="${r}" style="background: #706fd3; color: white; padding: 12px 24px; text-decoration: none; border-radius: 6px; display: inline-block;">
             Reset Password
@@ -285,7 +381,7 @@ export async function sendPasswordResetEmail(
         </p>
       </div>
     `,
-    text: `Reset your Apsamo Technology password by visiting: ${resetUrl}\n\nThis link expires in 1 hour.`,
+    text: `Reset your {{brand}} password by visiting: ${resetUrl}\n\nThis link expires in 1 hour.`,
   })
 }
 
@@ -301,11 +397,11 @@ export async function sendTeamInvitationEmail(
   const i = escapeHtml(inviteUrl)
   return sendEmail({
     to: email,
-    subject: `You've been invited to join "${headerSafe(teamName)}" on Apsamo Technology`,
+    subject: `You've been invited to join "${headerSafe(teamName)}" on {{brand}}`,
     html: `
       <div style="font-family: -apple-system, sans-serif; max-width: 560px; margin: auto; padding: 32px;">
         <h1 style="color: #706fd3;">Team invitation</h1>
-        <p>You've been invited to collaborate on the team <strong>${t}</strong> on Apsamo Technology.</p>
+        <p>You've been invited to collaborate on the team <strong>${t}</strong> on {{brand}}.</p>
         <p style="text-align: center; margin: 32px 0;">
           <a href="${i}" style="background: #706fd3; color: white; padding: 12px 24px; text-decoration: none; border-radius: 6px; display: inline-block;">
             Accept Invitation
@@ -317,7 +413,7 @@ export async function sendTeamInvitationEmail(
         </p>
       </div>
     `,
-    text: `You've been invited to join "${teamName}" on Apsamo Technology.\n\nAccept: ${inviteUrl}`,
+    text: `You've been invited to join "${teamName}" on {{brand}}.\n\nAccept: ${inviteUrl}`,
   })
 }
 

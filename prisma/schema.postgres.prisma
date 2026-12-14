@@ -766,7 +766,9 @@ model WebsiteBackup {
   id           String   @id @default(cuid())
   projectId    String
   filename     String   // basename on disk
-  sizeBytes    Int      @default(0)
+  // BigInt: a 32-bit Int overflows for archives of 2 GB and more. Readers
+  // convert with Number() before JSON (sizes stay far below 2^53).
+  sizeBytes    BigInt   @default(0)
   status       String   @default("completed") // pending, running, completed, failed
   type         String   @default("manual")    // manual, scheduled, pre-deploy
   note         String?
@@ -891,6 +893,7 @@ model SupportTicket {
   user       User             @relation("TicketCustomer", fields: [userId], references: [id], onDelete: Cascade)
   assignedTo User?            @relation("TicketAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
   messages   SupportMessage[]
+  attachments TicketAttachment[]
 
   @@index([userId, status])
   @@index([status, lastMessageAt])
@@ -909,8 +912,37 @@ model SupportMessage {
 
   ticket SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
   author User          @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  attachments TicketAttachment[]
 
   @@index([ticketId, createdAt])
+}
+
+/// A file attached to a support message (src/lib/support-attachments.ts).
+/// The bytes live under <STORAGE_ROOT>/support-attachments/ with a random
+/// name, never in a web root; downloads go through the access-checked route.
+model TicketAttachment {
+  id          String   @id @default(cuid())
+  ticketId    String
+  /// The message it was sent with. Visibility follows the message: an
+  /// attachment on an internal note is staff-only.
+  messageId   String?
+  uploaderId  String
+  /// Sanitised display name (never used as a path).
+  filename    String
+  /// Detected from the file's magic bytes, not from the client.
+  mimeType    String
+  sizeBytes   Int
+  /// Random file name relative to the attachments directory.
+  storagePath String   @unique
+  sha256      String
+  createdAt   DateTime @default(now())
+
+  ticket  SupportTicket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  message SupportMessage? @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@index([ticketId])
+  @@index([messageId])
+  @@index([uploaderId, createdAt])
 }
 
 /// A public status-page incident or scheduled maintenance, posted by staff.

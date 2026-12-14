@@ -15,7 +15,7 @@ export function securityNoticeHtml(name: string | null, headline: string, body: 
 <p>${escapeHtml(body)}</p>
 ${extraHtml}
 <p style="color:#6b7280;font-size:13px">Time: ${escapeHtml(new Date().toUTCString())}</p>
-<p style="color:#b91c1c;font-size:14px">If this was not you, sign in at <a href="${escapeHtml(panelBaseUrl())}">${escapeHtml(panelBaseUrl())}</a>, change your password and contact support.</p>
+<p style="color:#b91c1c;font-size:14px">If this was not you, sign in at <a href="${escapeHtml(panelBaseUrl())}">${escapeHtml(panelBaseUrl())}</a>, change your password and contact <a href="mailto:{{supportEmail}}">{{supportEmail}}</a>.</p>
 </div>`
 }
 
@@ -30,7 +30,8 @@ export async function sendSecurityNoticeEmail(
       to,
       subject: `Security notice: ${subject}`.slice(0, 140),
       html: securityNoticeHtml(name, subject, body),
-      text: `${subject}\n\n${body}\n\nIf this was not you, sign in, change your password and contact support.`,
+      text: `${subject}\n\n${body}\n\nIf this was not you, sign in, change your password and contact {{supportEmail}}.`,
+      replyTo: 'support',
     })
   } catch (err) {
     console.error('[security-notices] email failed:', err instanceof Error ? err.message : err)

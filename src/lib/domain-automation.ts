@@ -699,7 +699,7 @@ export async function runRegistrationPipeline(
               <li>Invoice: ${invoiceNumber}</li>
               <li>Expires: ${expiry ? expiry.toDateString() : 'being confirmed with the registry'}</li>
             </ul>
-            <p>You can manage your domain from the Apsamo Panel dashboard.</p>
+            <p>You can manage your domain from your {{brand}} dashboard.</p>
           `,
         })
         ok('send_email', `Confirmation sent to ${user.email}`)

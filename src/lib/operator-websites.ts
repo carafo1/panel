@@ -305,7 +305,8 @@ export async function websiteDetail(id: string) {
       address: p.customDomain || p.subdomain,
       plans: plans.get(p.user.id) ?? [],
     },
-    backups: websiteBackups,
+    // sizeBytes is a BigInt column; JSON cannot carry a bigint.
+    backups: websiteBackups.map((b) => ({ ...b, sizeBytes: Number(b.sizeBytes) })),
     backupRunning,
     staging,
     suspension: suspension

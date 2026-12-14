@@ -375,7 +375,7 @@ export async function PATCH(request: Request) {
 ${invoice.dueDate ? `<p>Due date: <strong>${new Date(invoice.dueDate).toDateString()}</strong>.</p>` : ''}
 ${body.note ? `<p>${escapeHtml(body.note)}</p>` : ''}
 <p>You can view and download it from your billing dashboard.</p>
-<p>— Apsamo Technology</p>`,
+<p>— {{brand}}</p>`,
       }).catch(() => null)
 
       await createNotification({

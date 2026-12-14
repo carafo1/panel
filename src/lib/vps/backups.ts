@@ -434,7 +434,7 @@ async function runBackup(projectId: string, opts: CreateBackupOptions): Promise<
     return {
       id: row.id,
       filename,
-      sizeBytes: row.sizeBytes,
+      sizeBytes: Number(row.sizeBytes),
       status: 'completed',
       message: '[demo] Backup completed (simulated).',
     }
@@ -778,7 +778,7 @@ export async function listBackups(projectId: string): Promise<BackupRow[]> {
   return rows.map((r) => ({
     id: r.id,
     filename: r.filename,
-    sizeBytes: r.sizeBytes,
+    sizeBytes: Number(r.sizeBytes),
     status: r.status,
     type: r.type,
     note: r.note,
