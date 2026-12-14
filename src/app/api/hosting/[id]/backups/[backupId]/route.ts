@@ -107,7 +107,7 @@ export async function POST(
       resource: 'project',
       resourceId: projectId,
       req: request,
-      metadata: { backupId, ok: result.ok },
+      metadata: { backupId, ok: result.ok, databases: result.databases ?? [] },
     })
     if (!result.ok) {
       return NextResponse.json({ error: result.message }, { status: 500 })

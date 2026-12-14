@@ -12,11 +12,12 @@
  *       root. SQLite databases (which is what localhost servers actually
  *       provision — see database.ts) are backed up by copying the `.db`
  *       file (the `externalRef`) alongside the tar as
- *       `<archive>.db-<name>.sqlite`. Restore extracts the tar back over the
- *       project root and copies the SQLite file back over the live `externalRef`.
- *       Non-SQLite databases (MySQL/MariaDB/Postgres) require Docker for a
- *       real dump — when Docker is unavailable on a localhost server, those
- *       are skipped with a warning.
+ *       `<archive>.db-<name>.sqlite`. MySQL/MariaDB/Postgres databases are
+ *       dumped inside their containers to `<archive>.db-<name>.sql.gz`.
+ *       Restore (backup-db-restore.ts) stops the site, extracts the tar over
+ *       the site folder, restores every database from its dump (after a
+ *       safety copy of the current one, rolled back on failure) and starts
+ *       the site again.
  *
  *   - REMOTE (real VPS over SSH + Docker):
  *       Existing Docker-based path: tar of `project.deployPath` on the VPS,
@@ -42,8 +43,10 @@ import {
   putFile,
   isServerInDemoMode,
   isLocalHost,
+  isVpsDemoMode,
   type SshCredentials,
 } from './ssh'
+import { restoreFilesAndDatabases, prunePreRestoreDumps, PRE_RESTORE_SUBDIR } from './backup-db-restore'
 import { ensureDir } from './local-exec'
 import {
   queueWebsiteOffsite,
@@ -1051,11 +1054,19 @@ export async function openBackupDownload(
 
 // ─── Restore ─────────────────────────────────────────────────────────────
 
+export interface RestoreResult {
+  ok: boolean
+  /** Customer-safe. */
+  message: string
+  /** Databases restored from the backup (for the audit log and the customer). */
+  databases?: string[]
+}
+
 export async function restoreBackup(
   projectId: string,
   backupId: string,
   opts: { onLog?: (m: string) => void } = {}
-): Promise<{ ok: boolean; message: string }> {
+): Promise<RestoreResult> {
   const log = (m: string) => opts.onLog?.(m)
   const row = await db.websiteBackup.findFirst({
     where: { id: backupId, projectId },
@@ -1074,6 +1085,9 @@ export async function restoreBackup(
   log(`Restoring backup ${row.filename}…`)
 
   const localMode = isLocalHost(project.server?.sshHost)
+  // Demo mode simulates, also for a localhost server: a demo must never
+  // replace real files or databases.
+  if (localMode && isVpsDemoMode()) return simulatedRestore(project.websiteDatabases, log)
   if (localMode) {
     return await restoreLocalBackup(project, row, opts)
   }
@@ -1085,15 +1099,7 @@ export async function restoreBackup(
   const remotePath = `/opt/deployhub/backups/${slug}/${row.filename}`
 
   if (project.server ? isServerInDemoMode(project.server) : true) {
-    log('[demo] Stopping container…')
-    await sleep(200)
-    log('[demo] Extracting files…')
-    await sleep(400)
-    log('[demo] Restoring database…')
-    await sleep(300)
-    log('[demo] Restarting container…')
-    await sleep(200)
-    return { ok: true, message: '[demo] Backup restored (simulated).' }
+    return simulatedRestore(project.websiteDatabases, log)
   }
 
   try {
@@ -1174,15 +1180,40 @@ export async function restoreBackup(
   }
 }
 
+/** Demo mode: walk through the steps without touching anything. */
+async function simulatedRestore(
+  databases: Array<{ name: string }>,
+  log: (m: string) => void
+): Promise<RestoreResult> {
+  log('[demo] Stopping container…')
+  await sleep(200)
+  log('[demo] Extracting files…')
+  await sleep(400)
+  for (const d of databases) {
+    log(`[demo] Restoring database ${d.name}…`)
+    await sleep(150)
+  }
+  log('[demo] Restarting container…')
+  await sleep(200)
+  const names = databases.map((d) => d.name)
+  return {
+    ok: true,
+    message: names.length
+      ? `[demo] Backup restored (simulated): the files and ${names.length === 1 ? 'database' : 'databases'} ${names.join(', ')}.`
+      : '[demo] Backup restored (simulated).',
+    databases: names,
+  }
+}
+
 /**
- * LOCAL-mode restore: extract the tar over the project root, then copy each
- * SQLite .db file back over its live `externalRef`. No Docker required.
+ * LOCAL-mode restore: stop the site, extract the archive over the site
+ * folder, restore every database the backup holds (MySQL/MariaDB/Postgres
+ * dumps into their containers, SQLite copies over their files), start the
+ * site. Every current database gets a safety copy first and is put back from
+ * it if a database import fails. See backup-db-restore.ts.
  *
- * Note: SQLite file restore happens while the panel process may still hold
- * a connection to the live .db file (via better-sqlite3 in database.ts).
- * better-sqlite3 opens connections per-query and closes them, so by the time
- * restore runs the file is unlocked. If a query is in-flight, the copy may
- * fail; the caller will see a clear error and can retry.
+ * The archive (and its dumps) may come from the site's backup folder or, when
+ * only the off-site copy is left, from the folder it was downloaded to.
  */
 async function restoreLocalBackup(
   project: {
@@ -1201,7 +1232,7 @@ async function restoreLocalBackup(
   },
   row: { id: string; filename: string; offsiteStatus?: string | null; offsiteKey?: string | null },
   opts: { onLog?: (m: string) => void }
-): Promise<{ ok: boolean; message: string }> {
+): Promise<RestoreResult> {
   const log = (m: string) => opts.onLog?.(m)
   const projectId = project.id
   let backupPath = path.join(BACKUP_DIR(projectId), row.filename)
@@ -1217,73 +1248,36 @@ async function restoreLocalBackup(
     if (!onDisk) {
       if (row.offsiteStatus !== 'stored') throw new Error('The backup archive is no longer on disk.')
       log('Fetching the backup from off-site storage…')
+      // Downloads the archive AND its .db-<name>.* dumps side by side, so the
+      // database restore below finds them next to archivePath.
       const fetched = await materializeOffsiteBackup({ projectId, filename: row.filename, offsiteKey: row.offsiteKey ?? null })
       cleanupFetched = fetched.cleanup
       backupPath = fetched.archivePath
     }
     await ensureDir(projectRoot)
+    const siteBackups = BACKUP_DIR(projectId)
+    await prunePreRestoreDumps(path.join(storageRoot(), 'backups'), { projectDir: siteBackups }).catch(() => 0)
 
     const creds: SshCredentials = await getServerCredentials(project.serverId!)
     const appContainer = project.deployPath ? project.containerName || (project.slug ? `deployhub-${project.slug}` : null) : null
-    await withConnection(creds, async (client) => {
-      // 0. Stop the app while its files are replaced (as the remote path does).
-      if (appContainer) {
-        log('Stopping the website…')
-        await exec(client, `docker stop ${shellQuote(appContainer)} 2>/dev/null; true`, { timeoutMs: 30000 })
-      }
-      // 1. Clear the project root (preserve the dir itself).
-      log(`Clearing ${projectRoot}…`)
-      await exec(
-        client,
-        `rm -rf ${shellQuote(projectRoot)}/* ${shellQuote(projectRoot)}/.[!.]* 2>/dev/null; true`,
-        { timeoutMs: 30000 }
-      )
+    const result = await withConnection(creds, (client) =>
+      restoreFilesAndDatabases({
+        run: (command, timeoutMs) => exec(client, command, { timeoutMs }),
+        log,
+        archivePath: backupPath,
+        projectRoot,
+        appContainer,
+        databases: project.websiteDatabases,
+        safetyDir: path.join(siteBackups, PRE_RESTORE_SUBDIR),
+      })
+    )
 
-      // 2. Extract the tar back into the project root.
-      log('Extracting backup…')
-      const ex = await exec(
-        client,
-        `tar -xzf ${shellQuote(backupPath)} -C ${shellQuote(projectRoot)} 2>&1`,
-        { timeoutMs: 300000 }
-      )
-      if (ex.exitCode !== 0) {
-        throw new Error(`tar extract failed: ${(ex.stderr || ex.stdout).slice(0, 500)}`)
-      }
-      if (appContainer) {
-        log('Starting the website…')
-        await exec(client, `docker start ${shellQuote(appContainer)} 2>&1; true`, { timeoutMs: 30000 })
-      }
-    })
-
-    // 3. Restore SQLite .db files (copy over externalRef).
-    for (const dbRow of project.websiteDatabases) {
-      const isSqlite = (dbRow.type || '').toLowerCase() === 'sqlite'
-      if (!isSqlite) {
-        log(`Skipping non-SQLite database ${dbRow.name} (requires Docker for restore).`)
-        continue
-      }
-      const livePath = dbRow.externalRef
-      if (!livePath) {
-        log(`No externalRef for ${dbRow.name}; skipping.`)
-        continue
-      }
-      const srcPath = `${backupPath}.db-${dbRow.name}.sqlite`
-      try {
-        await ensureDir(path.dirname(livePath))
-        await copyFile(srcPath, livePath)
-        log(`Restored SQLite database ${dbRow.name} → ${path.basename(livePath)}.`)
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        log(`WARNING: restore SQLite ${dbRow.name} failed: ${msg}`)
-      }
-    }
-
-    log('Restore complete.')
-    return { ok: true, message: 'Backup restored successfully.' }
+    log(result.ok ? 'Restore complete.' : `Restore FAILED: ${result.message}`)
+    return { ok: result.ok, message: result.message, databases: result.databases }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     log(`Restore FAILED: ${msg}`)
-    return { ok: false, message: scrubInternals(msg) }
+    return { ok: false, message: scrubInternals(msg), databases: [] }
   } finally {
     await cleanupFetched?.()
   }
@@ -1613,6 +1607,10 @@ export async function pruneAllBackups(): Promise<{ projects: number; deleted: nu
     const res = await pruneBackups(g.projectId).catch(() => ({ deleted: 0 }))
     deleted += res.deleted
   }
+  // Pre-restore safety copies of databases are kept 24 h.
+  await prunePreRestoreDumps(path.join(storageRoot(), 'backups')).catch((err) => {
+    console.error('[backups] pre-restore safety-copy sweep failed:', err)
+  })
   // Backups kept from deleted websites expire on the same hourly sweep.
   await pruneRetainedBackups().catch((err) => {
     console.error('[backups] retained-backup sweep failed:', err)

@@ -13,7 +13,7 @@
     "start": "NODE_ENV=production bun .next/standalone/server.js 2>&1 | tee server.log",
     "lint": "eslint .",
     "test": "bun test --preload ./tests/unit/preload.ts tests/unit/",
-    "test:scenarios": "bun test --preload ./tests/scenarios/preload.ts tests/scenarios/",
+    "test:scenarios": "bun test --preload ./tests/scenarios/preload.ts --timeout 30000 tests/scenarios/",
     "typecheck": "tsc --noEmit -p .",
     "test:integration": "bun test tests/integration/",
     "test:e2e": "playwright test",
