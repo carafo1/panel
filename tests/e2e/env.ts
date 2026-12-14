@@ -79,6 +79,11 @@ export function e2eEnv(): Record<string, string> {
     VPS_DEMO_MODE: '1',
     STORAGE_ROOT: join(E2E_DIR, 'storage'),
     BACKUP_DIR: join(E2E_DIR, 'backups'),
+    // Never the real Bunny zone: off-site copies are off in e2e.
+    BUNNY_STORAGE_ZONE: '',
+    BUNNY_STORAGE_KEY: '',
+    BACKUP_ENCRYPTION_KEY: '',
+    MAILCOW_BACKUP_DIR: join(E2E_DIR, 'mail-backups'),
     MIGRATION_WORK_ROOT: join(E2E_DIR, 'migrations'),
     MIGRATION_UPLOAD_ROOT: join(E2E_DIR, 'uploads'),
     // No customer cron jobs to run, and none should fire during a test.

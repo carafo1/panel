@@ -16,6 +16,7 @@ import { dynadotApiKey } from '@/lib/dynadot'
 import { getAllGatewayStatuses } from '@/lib/gateways'
 import { getAllPaymentMethods } from '@/lib/payment-methods'
 import { readOffsiteStatus } from '@/lib/offsite-status'
+import { offsiteHealth } from '@/lib/offsite-backups'
 
 export type IntegrationState = 'configured' | 'not_configured' | 'unhealthy'
 
@@ -173,6 +174,26 @@ export async function integrationStatuses(): Promise<IntegrationStatus[]> {
     state: offsite.state === 'ok' ? 'configured' : offsite.state === 'unknown' ? 'not_configured' : 'unhealthy',
     detail: offsite.detail,
     howTo: 'The nightly restic job on the server (/etc/apsamo/offsite.env); details under Infrastructure → Backups.',
+  })
+
+  // Bunny Storage for every backup (presence checks + upload results in the DB; no network call, no secret).
+  const bunny = await offsiteHealth().catch(() => null)
+  out.push({
+    key: 'bunny_storage',
+    label: 'Backup storage (Bunny)',
+    state: !bunny || !bunny.configured ? 'not_configured' : !bunny.ready || bunny.failedUploads > 0 || bunny.systemLate ? 'unhealthy' : 'configured',
+    detail: !bunny
+      ? 'Status could not be read.'
+      : !bunny.configured
+        ? 'Not configured: backups stay on this server only.'
+        : !bunny.ready
+          ? bunny.problem ?? 'Not ready.'
+          : bunny.failedUploads > 0
+            ? `${bunny.failedUploads} upload(s) failed; they are retried automatically. Details under Infrastructure → Backups.`
+            : bunny.systemLate
+              ? 'The newest system backup has not been uploaded.'
+              : 'Every backup is encrypted and copied to Bunny Storage.',
+    howTo: 'BUNNY_STORAGE_ZONE, BUNNY_STORAGE_KEY (zone password), BUNNY_STORAGE_HOST and BACKUP_ENCRYPTION_KEY in .env.',
   })
 
   return out

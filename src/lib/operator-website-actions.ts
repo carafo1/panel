@@ -10,7 +10,8 @@
  *   restart     docker compose restart
  *   stop        docker compose down (status 'stopped'; the customer can start it)
  *   start       a stopped site is rebuilt (stop removed its container)
- *   backup      a manual backup, attributed to the operator in its note
+ *   backup      a manual backup, attributed to the operator in its note; runs in
+ *               the background (lib/backup-jobs) — the answer carries its id
  *   suspend     stop + status 'suspended' + owner notified. Reversible; the
  *               customer cannot redeploy or restart a suspended site
  *   unsuspend   status 'stopped' and, when it was deployed, rebuilt; owner notified
@@ -26,7 +27,7 @@ import { claimDeploySlot } from '@/lib/deploy-guard'
 import { recordDeployCrash } from '@/lib/deploy-crash'
 import { isSuspendingStatus, SUSPENDED_PROJECT_STATUS } from '@/lib/account-suspension'
 import { deployProject, getContainerStatus, restartProject, stopProject, type ContainerStatus } from '@/lib/vps/deployer'
-import { createBackup } from '@/lib/vps/backups'
+import { startBackupJob } from '@/lib/backup-jobs'
 import { getProjectResourceUsage, type ResourceUsage } from '@/lib/vps/resources'
 import { isServerInDemoMode } from '@/lib/vps/ssh'
 
@@ -184,15 +185,13 @@ export async function runWebsiteAction(input: {
       }
 
       case 'backup': {
-        // lockWaitMs 0: answer "busy" now rather than hold the request open.
-        const r = await createBackup(project!.id, {
+        // In the background: the console polls the website page for the result.
+        const r = await startBackupJob(project!.id, {
           type: 'manual',
           note: `Operator backup by ${actor.email}: ${reason}`.slice(0, 500),
-          lockWaitMs: 0,
         })
-        if (r.busy) return refuse(409, r.message, 'backup_running')
-        if (r.status === 'failed') return refuse(r.insufficientSpace ? 507 : 502, r.message)
-        return done(r.status === 'partial' ? `Backup created with warnings: ${r.message}` : 'Backup created', { backupId: r.id })
+        if (!r.ok) return refuse(r.status, r.error || 'The backup could not be started.', r.code)
+        return { status: 202, body: { success: true, message: 'Backup started. It runs in the background; its result appears under Backups.', backupId: r.backupId } }
       }
 
       case 'suspend': {
@@ -307,4 +306,149 @@ export async function liveWebsiteState(projectId: string, timeoutMs = 8000): Pro
         ? { ramUsedMB: usage.ramUsedMB, storageUsedGB: usage.storageUsedGB, cpuPercent: usage.cpuPercent, uptimeSeconds: usage.uptimeSeconds }
         : null,
   }
+}
+
+// ── Restore a backup (super admin) ───────────────────────────────────────
+
+/**
+ * Restore one of a website's backups from the console. Super admin only (the
+ * route checks), with a written reason and the site's name typed as
+ * confirmation. Uses the same restoreBackup() as the customer's button — which
+ * fetches the archive from off-site storage when it is no longer on disk — and
+ * holds the site's backup lock so a backup cannot run underneath it.
+ * Audited with the operator as actor; the owner is notified either way.
+ */
+export async function restoreWebsiteBackup(input: {
+  projectId: string
+  backupId: string
+  reason: string
+  confirm: string
+  actor: Actor
+  req: Request
+}): Promise<ActionOutcome> {
+  const reason = (input.reason || '').trim().slice(0, REASON_MAX)
+  if (reason.length < REASON_MIN) return refuse(400, 'A reason is required to restore a backup.')
+  const project = await db.project.findUnique({
+    where: { id: input.projectId },
+    select: { id: true, name: true, userId: true, status: true, user: { select: { email: true } } },
+  })
+  if (!project) return refuse(404, 'Website not found')
+  if ((input.confirm || '').trim() !== project.name) {
+    return refuse(400, `Type the website name (${project.name}) to confirm the restore.`, 'confirmation_required')
+  }
+  if (project.status === SUSPENDED_PROJECT_STATUS) return refuse(409, 'This website is suspended. Unsuspend it before restoring.', 'suspended')
+  const backup = await db.websiteBackup.findFirst({
+    where: { id: input.backupId, projectId: project.id },
+    select: { id: true, filename: true, status: true, createdAt: true },
+  })
+  if (!backup) return refuse(404, 'Backup not found')
+  if (backup.status !== 'completed' && backup.status !== 'partial') return refuse(409, 'Only a completed backup can be restored.')
+
+  const { acquireBackupLock, releaseBackupLock, restoreBackup } = await import('@/lib/vps/backups')
+  const holder = await acquireBackupLock(project.id)
+  if (!holder) return refuse(409, 'A backup of this website is running. Restore when it has finished.', 'backup_running')
+  let outcome: ActionOutcome
+  try {
+    const r = await restoreBackup(project.id, backup.id)
+    outcome = r.ok ? done(r.message || 'Backup restored.') : refuse(502, r.message || 'The restore failed.')
+  } catch (error) {
+    console.error(`[operator-website] restore ${project.id}/${backup.id} failed:`, error)
+    outcome = refuse(500, 'The restore failed on the server.')
+  } finally {
+    await releaseBackupLock(project.id, holder)
+  }
+
+  await logAudit({
+    userId: input.actor.userId,
+    action: 'admin.website.restore',
+    resource: 'project',
+    resourceId: project.id,
+    req: input.req,
+    status: outcome.body.success ? 'success' : 'failure',
+    metadata: {
+      reason,
+      name: project.name,
+      owner: project.userId,
+      ownerEmail: project.user.email,
+      backupId: backup.id,
+      backupFrom: backup.createdAt.toISOString(),
+      result: outcome.body.message ?? outcome.body.error,
+    },
+  }).catch(() => {})
+
+  const when = backup.createdAt.toISOString().slice(0, 16).replace('T', ' ')
+  await tellOwner(
+    project.userId,
+    project.user.email,
+    outcome.body.success ? `Your website ${project.name} was restored from a backup` : `A restore of your website ${project.name} did not complete`,
+    outcome.body.success
+      ? `Our team restored your website ${project.name} from the backup of ${when} UTC. Reason: ${reason}.`
+      : `Our team tried to restore your website ${project.name} from the backup of ${when} UTC (reason: ${reason}), but it did not complete. We are looking into it.`,
+    outcome.body.success ? 'success' : 'error'
+  )
+  return outcome
+}
+
+// ── Bulk actions ─────────────────────────────────────────────────────────
+
+export const BULK_ACTIONS = ['redeploy', 'restart', 'backup', 'suspend', 'unsuspend'] as const
+export type BulkAction = (typeof BULK_ACTIONS)[number]
+export const BULK_MAX_SITES = 50
+
+export interface BulkResult {
+  id: string
+  name: string | null
+  success: boolean
+  status: number
+  message: string
+}
+
+/**
+ * Run one action on many websites with one reason. Each site goes through
+ * runWebsiteAction (its own rules, its own audit entry, its own owner
+ * notification); one site failing never stops the others. Sequential, so a
+ * bulk redeploy does not start fifty builds in the same second.
+ */
+export async function runBulkWebsiteAction(input: {
+  ids: string[]
+  action: BulkAction
+  reason: string
+  actor: Actor
+  req: Request
+}): Promise<{ status: number; body: { success: boolean; error?: string; results?: BulkResult[]; summary?: { ok: number; failed: number } } }> {
+  const reason = (input.reason || '').trim()
+  if (reason.length < REASON_MIN) return { status: 400, body: { success: false, error: 'A reason is required for bulk actions.' } }
+  if (!BULK_ACTIONS.includes(input.action)) {
+    return { status: 400, body: { success: false, error: `action must be one of: ${BULK_ACTIONS.join(', ')}` } }
+  }
+  const ids = [...new Set(input.ids.filter((x) => typeof x === 'string' && x.length > 0 && x.length <= 64))]
+  if (ids.length === 0) return { status: 400, body: { success: false, error: 'Select at least one website.' } }
+  if (ids.length > BULK_MAX_SITES) return { status: 400, body: { success: false, error: `At most ${BULK_MAX_SITES} websites per bulk action.` } }
+
+  const names = new Map((await db.project.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } })).map((p) => [p.id, p.name]))
+  const results: BulkResult[] = []
+  for (const id of ids) {
+    if (!names.has(id)) {
+      results.push({ id, name: null, success: false, status: 404, message: 'Website not found' })
+      continue
+    }
+    const o = await runWebsiteAction({ projectId: id, action: input.action, reason, actor: input.actor, req: input.req })
+    results.push({
+      id,
+      name: names.get(id) ?? null,
+      success: o.body.success,
+      status: o.status,
+      message: o.body.message ?? o.body.error ?? '',
+    })
+  }
+  const ok = results.filter((r) => r.success).length
+  await logAudit({
+    userId: input.actor.userId,
+    action: `admin.website.bulk.${input.action}`,
+    resource: 'project',
+    req: input.req,
+    status: ok === results.length ? 'success' : ok === 0 ? 'failure' : 'partial',
+    metadata: { reason: reason.slice(0, REASON_MAX), sites: ids.length, ok, failed: results.length - ok },
+  }).catch(() => {})
+  return { status: 200, body: { success: ok > 0, results, summary: { ok, failed: results.length - ok } } }
 }

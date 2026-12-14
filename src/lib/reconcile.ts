@@ -252,6 +252,9 @@ export const BACKUP_SWEEP_INTERVAL_MS = 5 * MINUTE
 /** Safety TTL of the "a backup run is in progress" lease (released on finish). */
 const BACKUP_RUN_LEASE_MS = 3 * 60 * MINUTE
 export const EMAIL_DNS_INTERVAL_MS = 60 * MINUTE
+/** Off-site (Bunny) sweep: retries, local retention, remote retention. */
+export const OFFSITE_SWEEP_INTERVAL_MS = 10 * MINUTE
+const OFFSITE_RUN_LEASE_MS = 2 * 60 * MINUTE
 const SWEEP_BATCH = 20
 
 /** Exact text activatePayment writes into the metadata JSON. */
@@ -591,6 +594,29 @@ export async function runScheduledReconcile(): Promise<void> {
     }
   }
   scheduleNightlyBackups()
+  scheduleOffsiteSweep()
+}
+
+/**
+ * Off-site backup sweep (lib/offsite-backups runOffsiteSweep). Not awaited for
+ * the same reason as the nightly backups: an upload of a large archive takes
+ * minutes. The run lease keeps a second sweep from overlapping a slow one.
+ */
+function scheduleOffsiteSweep(): void {
+  if (process.env.NODE_ENV === 'test') return
+  void (async () => {
+    if (!(await acquireCronLease('offsite-sweep', OFFSITE_SWEEP_INTERVAL_MS))) return
+    const holder = await acquireCronLease('offsite-sweep-run', OFFSITE_RUN_LEASE_MS)
+    if (!holder) return
+    try {
+      const { runOffsiteSweep } = await import('@/lib/offsite-backups')
+      await runOffsiteSweep()
+    } finally {
+      await releaseCronLease('offsite-sweep-run', holder)
+    }
+  })().catch((err) =>
+    console.error('[reconcile] off-site sweep failed:', err instanceof Error ? err.message : err)
+  )
 }
 
 /**

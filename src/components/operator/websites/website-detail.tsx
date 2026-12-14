@@ -107,6 +107,23 @@ export function WebsiteDetailView({ siteId }: { siteId: string }) {
     void load()
   }, [load])
 
+  /** The page's data only (no live container read): for polling a running backup. */
+  const refreshData = useCallback(async () => {
+    try {
+      setData(await apiFetch<WebsiteDetail>(`/admin/websites/${encodeURIComponent(siteId)}`))
+    } catch {
+      /* the next poll or a manual refresh tries again */
+    }
+  }, [siteId])
+
+  // A backup is running (or uploading off-site): refresh quietly until it ends.
+  const backupBusy = !!data && (data.backupRunning || data.backups.some((b) => b.status === 'running' || b.offsiteStatus === 'pending' || b.offsiteStatus === 'uploading'))
+  useEffect(() => {
+    if (!backupBusy) return
+    const t = setInterval(() => void refreshData(), 5000)
+    return () => clearInterval(t)
+  }, [backupBusy, refreshData])
+
   const back = (
     <Button variant="ghost" size="sm" className="-ms-2" onClick={() => navigate({ section: 'websites' })}>
       <ArrowLeft className="size-4" /> All websites
@@ -231,7 +248,7 @@ export function WebsiteDetailView({ siteId }: { siteId: string }) {
           <DeploymentsTab data={data} />
         </TabsContent>
         <TabsContent value="backups" className="mt-0">
-          <BackupsTab data={data} />
+          <BackupsTab data={data} reload={refreshData} />
         </TabsContent>
         <TabsContent value="domains" className="mt-0">
           <DomainsSslTab data={data} />

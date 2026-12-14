@@ -205,9 +205,9 @@ describe('POST /api/admin/websites/[id]/actions', () => {
     expect(failed?.status).toBe('failure')
   })
 
-  it('backup creates a backup attributed to the operator', async () => {
+  it('backup starts a background backup attributed to the operator', async () => {
     const res = await siteAction(admin.token, siteA.id, { action: 'backup', reason: 'Before investigating #45' })
-    expect(res.status).toBe(200)
+    expect(res.status).toBe(202)
     const body = await res.json()
     const row = await db.websiteBackup.findUnique({ where: { id: body.backupId } })
     expect(row?.note).toContain(admin.email)
