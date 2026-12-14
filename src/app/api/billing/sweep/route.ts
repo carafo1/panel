@@ -243,7 +243,7 @@ async function runSweep() {
               html: `<p>Hi ${sub.user.name || 'there'},</p>
 <p>Invoice <strong>${overdue.number}</strong> (${amount}) for your <strong>${sub.plan?.name || 'hosting'}</strong> plan was due on ${dueDate.toDateString()}.</p>
 <p>Your services stay online until <strong>${suspendOn.toDateString()}</strong>. Please pay from the Billing page before then to avoid suspension.</p>
-<p>— Apsamo Technology</p>`,
+<p>— {{brand}}</p>`,
             }).catch(() => {})
           }
           pastDue.push(sub.id)
@@ -295,7 +295,7 @@ async function runSweep() {
               html: `<p>Hi ${sub.user.name || 'there'},</p>
 <p>Your <strong>${sub.plan?.name || 'hosting'}</strong> plan expires on <strong>${end.toDateString()}</strong>.</p>
 <p>To avoid interruption, please renew before then. If you pay by bank transfer, send your payment and we'll confirm it.</p>
-<p>— Apsamo Technology</p>`,
+<p>— {{brand}}</p>`,
             }).catch(() => {})
           }
           reminded.push(sub.id)
@@ -326,7 +326,7 @@ async function runSweep() {
             html: `<p>Hi ${sub.user.name || 'there'},</p>
 <p>Your <strong>${sub.plan?.name || 'hosting'}</strong> plan expired on <strong>${end.toDateString()}</strong>.</p>
 <p>Your services remain online for <strong>${GRACE_DAYS} days</strong>. Please renew to avoid suspension.</p>
-<p>— Apsamo Technology</p>`,
+<p>— {{brand}}</p>`,
           }).catch(() => {})
         }
         pastDue.push(sub.id)

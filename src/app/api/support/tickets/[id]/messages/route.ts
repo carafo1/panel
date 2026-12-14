@@ -1,16 +1,19 @@
 import { NextResponse } from 'next/server'
 import { addMessage } from '@/lib/support'
-import { supportViewer, unauthorized, supportFailure } from '@/lib/support-http'
+import { supportViewer, unauthorized, supportFailure, readSupportBody } from '@/lib/support-http'
 import { withRateLimit } from '@/lib/rate-limit'
 
-/** POST /api/support/tickets/[id]/messages   { body, internal? (staff only) } */
+/**
+ * POST /api/support/tickets/[id]/messages   { body, internal? (staff only) }
+ * JSON, or multipart/form-data with the same fields plus up to 5 `files`.
+ */
 async function postHandler(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     const viewer = await supportViewer(request)
     if (!viewer) return unauthorized()
     const { id } = await params
-    const body = await request.json().catch(() => ({}))
-    return NextResponse.json({ message: await addMessage(id, viewer, body) }, { status: 201 })
+    const { fields, files } = await readSupportBody(request)
+    return NextResponse.json({ message: await addMessage(id, viewer, fields, files, request) }, { status: 201 })
   } catch (error) {
     return supportFailure(error, '[support] message failed:')
   }

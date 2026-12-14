@@ -39,15 +39,15 @@ export async function requestEmailChange(user: { id: string; email: string; name
     const url = `${panelBaseUrl()}?email_change=${token}`
     await sendEmail({
       to: newEmail,
-      subject: 'Confirm your new Apsamo email address',
+      subject: 'Confirm your new {{brand}} email address',
       html: `<div style="font-family:-apple-system,Segoe UI,Roboto,sans-serif;max-width:560px;margin:auto;padding:32px;font-size:15px;line-height:1.6">
 <h1 style="font-size:20px">Confirm your new email address</h1>
 <p>Hi ${escapeHtml(user.name || 'there')},</p>
-<p>You asked to use this address for your Apsamo account. Open the link below to confirm. Until you do, your account keeps its current address.</p>
+<p>You asked to use this address for your {{brand}} account. Open the link below to confirm. Until you do, your account keeps its current address.</p>
 <p style="text-align:center;margin:28px 0"><a href="${escapeHtml(url)}" style="background:#706fd3;color:#fff;padding:12px 24px;text-decoration:none;border-radius:6px;display:inline-block">Confirm email address</a></p>
 <p style="color:#6b7280;font-size:13px">The link works once and expires in 24 hours. If you did not ask for this, ignore this email.</p>
 </div>`,
-      text: `Confirm your new Apsamo email address: ${url}\n\nThe link works once and expires in 24 hours.`,
+      text: `Confirm your new {{brand}} email address: ${url}\n\nThe link works once and expires in 24 hours.`,
     }).catch((err) => console.error('[email-change] confirmation email failed:', err instanceof Error ? err.message : err))
   }
 
@@ -59,7 +59,7 @@ export async function requestEmailChange(user: { id: string; email: string; name
       'Email address change requested',
       `Someone signed in to your account asked to change its email address to ${newEmail}. The change only happens if the link sent to that address is opened.`
     ),
-    text: `Someone asked to change your Apsamo account email to ${newEmail}. If this was not you, change your password and contact support.`,
+    text: `Someone asked to change your {{brand}} account email to ${newEmail}. If this was not you, change your password and contact support.`,
   }).catch((err) => console.error('[email-change] notice failed:', err instanceof Error ? err.message : err))
 }
 
@@ -100,8 +100,8 @@ export async function confirmEmailChange(token: string): Promise<ConfirmResult> 
   await sendEmail({
     to: user.email,
     subject: 'Security notice: your email address was changed',
-    html: securityNoticeHtml(user.name, 'Your email address was changed', `Your Apsamo account now uses ${req.newEmail}. This address will no longer receive account email.`),
-    text: `Your Apsamo account email was changed to ${req.newEmail}. If this was not you, contact support immediately.`,
+    html: securityNoticeHtml(user.name, 'Your email address was changed', `Your {{brand}} account now uses ${req.newEmail}. This address will no longer receive account email.`),
+    text: `Your {{brand}} account email was changed to ${req.newEmail}. If this was not you, contact support immediately.`,
   }).catch(() => {})
 
   return { ok: true, userId: user.id, oldEmail: user.email, newEmail: req.newEmail }

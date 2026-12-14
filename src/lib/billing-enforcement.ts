@@ -138,7 +138,7 @@ export async function suspendSubscriptionForNonPayment(
         html: `<p>Hi ${escapeHtml(sub.user.name || 'there')},</p>
 <p>Your <strong>${escapeHtml(planName)}</strong> plan has been suspended: ${escapeHtml(reason)}.</p>
 <p>Your websites are offline and email sign-in is paused. <strong>Nothing has been deleted.</strong> Pay the outstanding invoice from the Billing page and your services are restored automatically.</p>
-<p>— Apsamo Technology</p>`,
+<p>— {{brand}}</p>`,
       }).catch(() => {})
     }
   }

@@ -1,11 +1,12 @@
 import { NextResponse } from 'next/server'
 import { createTicket, listTickets } from '@/lib/support'
-import { supportViewer, unauthorized, supportFailure } from '@/lib/support-http'
+import { supportViewer, unauthorized, supportFailure, readSupportBody } from '@/lib/support-http'
 import { withRateLimit } from '@/lib/rate-limit'
 
 /**
  * GET  /api/support/tickets[?all=1&status=&q=]   your tickets (staff: all with ?all=1)
  * POST /api/support/tickets   { subject, body, category?, priority?, projectId? }
+ *      JSON, or multipart/form-data with the same fields plus up to 5 `files`
  */
 export async function GET(request: Request) {
   try {
@@ -27,8 +28,8 @@ async function postHandler(request: Request) {
   try {
     const viewer = await supportViewer(request)
     if (!viewer) return unauthorized()
-    const body = await request.json().catch(() => ({}))
-    const ticket = await createTicket(viewer, body)
+    const { fields, files } = await readSupportBody(request)
+    const ticket = await createTicket(viewer, fields, files, request)
     return NextResponse.json({ ticket }, { status: 201 })
   } catch (error) {
     return supportFailure(error, '[support] create failed:')

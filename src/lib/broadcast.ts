@@ -73,7 +73,7 @@ export async function resolveRecipients(audience: Audience) {
 
 /** The email body. Every customer-controlled or admin-typed value is escaped. */
 export function broadcastEmailHtml(name: string | null | undefined, message: string): string {
-  return `<p>Hi ${escapeHtml(name || 'there')},</p><p>${escapeHtml(message).replace(/\n/g, '<br>')}</p><p>— Apsamo Technology</p>`
+  return `<p>Hi ${escapeHtml(name || 'there')},</p><p>${escapeHtml(message).replace(/\n/g, '<br>')}</p><p>— {{brand}}</p>`
 }
 
 /**
@@ -184,7 +184,7 @@ export async function runBroadcastJob(jobId: string, raw: Record<string, unknown
           to: u.email,
           subject: payload.title,
           html: broadcastEmailHtml(u.name, payload.message),
-          text: `Hi ${u.name || 'there'},\n\n${payload.message}\n\n— Apsamo Technology`,
+          text: `Hi ${u.name || 'there'},\n\n${payload.message}\n\n— {{brand}}`,
         }).catch(() => ({ success: false }))
         if (sent.success) progress.emailed++
         else progress.failed++

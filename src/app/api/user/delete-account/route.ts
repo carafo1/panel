@@ -63,8 +63,8 @@ async function postHandler(request: Request) {
   // Tell them before the address is erased.
   await sendEmail({
     to: user.email,
-    subject: 'Your Apsamo account has been deleted',
-    html: `<p>Hello ${user.name.replace(/[<>&]/g, '')},</p><p>Your account and its websites, email hosting and personal details have been deleted, as you asked. Invoices are kept, without your name, because financial records must be retained.</p><p>If you did not do this, contact support immediately.</p>`,
+    subject: 'Your {{brand}} account has been deleted',
+    html: `<p>Hello ${user.name.replace(/[<>&]/g, '')},</p><p>Your account and its websites, email hosting and personal details have been deleted, as you asked. Invoices are kept, without your name, because financial records must be retained.</p><p>If you did not do this, contact {{supportEmail}} immediately.</p>`,
   }).catch(() => {})
 
   const { warnings } = await deleteAccount(auth.userId)

@@ -4,15 +4,16 @@ import { getLocale, getTranslations } from 'next-intl/server'
 import { getStatusPage, type ComponentStatus, type PublicIncident } from '@/lib/status'
 import { Logo } from '@/components/ui/logo'
 import { LanguageSwitcher } from '@/components/ui/language-switcher'
-import { SUPPORT_EMAIL } from '@/lib/brand-config'
+import { effectiveIdentity, identityDefaults } from '@/lib/platform-settings'
 
 export const dynamic = 'force-dynamic'
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations('status')
+  const { brandName } = await effectiveIdentity().catch(() => identityDefaults())
   return {
-    title: `${t('title')} · Apsamo`,
-    description: 'Live status of Apsamo hosting, deployments, email and domains, with incident history.',
+    title: `${t('title')} · ${brandName}`,
+    description: `Live status of ${brandName} hosting, deployments, email and domains, with incident history.`,
   }
 }
 
@@ -84,6 +85,9 @@ export default async function StatusPage() {
   } catch (error) {
     console.error('[status page] failed:', error)
   }
+  // Settings → Platform support address, or the env value when unset or
+  // when the database is the thing that is down.
+  const supportEmail = data ? null : (await effectiveIdentity().catch(() => identityDefaults())).supportEmail
 
   return (
     <main className="min-h-screen bg-background">
@@ -103,7 +107,7 @@ export default async function StatusPage() {
         <h1 className="text-2xl font-semibold tracking-tight">{t('title')}</h1>
 
         {!data ? (
-          <p className="mt-6 rounded-xl border border-red-500/30 bg-red-500/10 p-5 text-sm">{t('unavailable', { email: SUPPORT_EMAIL })}</p>
+          <p className="mt-6 rounded-xl border border-red-500/30 bg-red-500/10 p-5 text-sm">{t('unavailable', { email: supportEmail ?? identityDefaults().supportEmail })}</p>
         ) : (
           <>
             {(() => {

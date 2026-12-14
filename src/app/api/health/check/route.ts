@@ -4,7 +4,7 @@ import { runHealthChecks } from '@/lib/health'
 import { sendEmail } from '@/lib/email'
 import { createNotification } from '@/lib/notifications'
 import { requireAdminRole } from '@/lib/auth'
-import { ADMIN_EMAIL, FROM_NAME } from '@/lib/brand-config'
+import { ADMIN_EMAIL } from '@/lib/brand-config'
 
 /**
  * Health check + alerting.
@@ -108,12 +108,12 @@ export async function POST(request: Request) {
         .join('')
       await sendEmail({
         to,
-        subject: `[Apsamo] ${newlyBroken.length} system check(s) failing`,
+        subject: `[{{brand}}] ${newlyBroken.length} system check(s) failing`,
         html: `<div style="font-family:system-ui,sans-serif;font-size:15px;line-height:1.6">
 <p>The following checks started failing:</p>
 <ul>${rows}</ul>
 <p style="color:#6b7280;font-size:13px">Checked at ${report.at}. You will not be
-emailed again about these until they recover and fail anew.<br/>— ${FROM_NAME}</p>
+emailed again about these until they recover and fail anew.<br/>— {{brand}}</p>
 </div>`,
       }).catch((err) => console.error('[health] alert email failed:', err))
 
@@ -135,10 +135,10 @@ emailed again about these until they recover and fail anew.<br/>— ${FROM_NAME}
     if (recovered.length > 0) {
       await sendEmail({
         to,
-        subject: `[Apsamo] ${recovered.length} system check(s) recovered`,
+        subject: `[{{brand}}] ${recovered.length} system check(s) recovered`,
         html: `<div style="font-family:system-ui,sans-serif;font-size:15px;line-height:1.6">
 <p>Back to normal: <strong>${recovered.join(', ')}</strong>.</p>
-<p style="color:#6b7280;font-size:13px">Checked at ${report.at}.<br/>— ${FROM_NAME}</p>
+<p style="color:#6b7280;font-size:13px">Checked at ${report.at}.<br/>— {{brand}}</p>
 </div>`,
       }).catch(() => {})
       alerted = true
