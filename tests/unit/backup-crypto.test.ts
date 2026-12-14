@@ -4,17 +4,23 @@
  * — altered bytes, header edits, truncation, dropped / reordered chunks,
  * appended data, a different key — fails instead of producing plaintext.
  */
-import { describe, it, expect } from 'bun:test'
+import { describe, it, expect, setDefaultTimeout } from 'bun:test'
+setDefaultTimeout(30_000)
 import { randomBytes } from 'node:crypto'
 import { Readable } from 'node:stream'
 import {
   BackupDecryptError,
+  BackupKeyError,
+  backupEncryptionMode,
+  createAutoDecryptStream,
   createDecryptStream,
   createEncryptStream,
   decryptBuffer,
   encryptBuffer,
   encryptedSize,
   HEADER_LEN,
+  isEncryptedHeader,
+  maybeDecryptBuffer,
   parseBackupKey,
   TAG_LEN,
 } from '@/lib/backup-crypto'
@@ -175,5 +181,97 @@ describe('parseBackupKey', () => {
     expect(() => parseBackupKey('short')).toThrow()
     expect(() => parseBackupKey('z'.repeat(64))).toThrow()
     expect(() => parseBackupKey(randomBytes(16).toString('base64'))).toThrow()
+  })
+})
+
+describe('BACKUP_ENCRYPTION mode', () => {
+  const withEnv = (v: string | undefined, fn: () => void) => {
+    const saved = process.env.BACKUP_ENCRYPTION
+    if (v === undefined) delete process.env.BACKUP_ENCRYPTION
+    else process.env.BACKUP_ENCRYPTION = v
+    try {
+      fn()
+    } finally {
+      if (saved === undefined) delete process.env.BACKUP_ENCRYPTION
+      else process.env.BACKUP_ENCRYPTION = saved
+    }
+  }
+  it('defaults to on (unset or empty)', () => {
+    withEnv(undefined, () => expect(backupEncryptionMode()).toBe('on'))
+    withEnv('', () => expect(backupEncryptionMode()).toBe('on'))
+    withEnv('on', () => expect(backupEncryptionMode()).toBe('on'))
+  })
+  it('only an explicit "off" turns it off; a typo keeps encryption on', () => {
+    withEnv('off', () => expect(backupEncryptionMode()).toBe('off'))
+    withEnv(' OFF ', () => expect(backupEncryptionMode()).toBe('off'))
+    for (const v of ['of', 'false', '0', 'no', 'disabled']) withEnv(v, () => expect(backupEncryptionMode()).toBe('on'))
+  })
+})
+
+describe('auto-detecting reader (mixed encrypted / plain objects)', () => {
+  async function pipeIn(t: ReturnType<typeof createAutoDecryptStream>, input: Buffer, piece = 3): Promise<Buffer> {
+    const parts: Buffer[] = []
+    for (let i = 0; i < input.length; i += piece) parts.push(input.subarray(i, i + piece))
+    const out: Buffer[] = []
+    for await (const c of Readable.from(parts.length ? parts : [Buffer.alloc(0)]).pipe(t)) out.push(c as Buffer)
+    return Buffer.concat(out)
+  }
+
+  it('detects the APSENC header', async () => {
+    expect(isEncryptedHeader(await encryptBuffer(key, Buffer.from('x')))).toBe(true)
+    expect(isEncryptedHeader(Buffer.from([0x1f, 0x8b, 8, 0, 0, 0]))).toBe(false)
+    expect(isEncryptedHeader(Buffer.from('APSEN'))).toBe(false) // too short
+  })
+
+  it('passes plain bytes through unchanged, whatever their size and slicing, without needing a key', async () => {
+    for (const n of [0, 1, 5, 6, 7, 1000, 70_001]) {
+      const plain = randomBytes(n)
+      let asked = 0
+      const got = await pipeIn(createAutoDecryptStream(() => (asked++, null)), plain, n > 1000 ? 4096 : 2)
+      expect(got.equals(plain)).toBe(true)
+      expect(asked).toBe(0) // the key is never looked up for a plain object
+    }
+  })
+
+  it('decrypts an encrypted object (header split across writes)', async () => {
+    const plain = randomBytes(5 * CHUNK + 17)
+    const sealed = await encryptBuffer(key, plain, { chunkSize: CHUNK })
+    expect((await pipeIn(createAutoDecryptStream(key), sealed, 2)).equals(plain)).toBe(true)
+    expect((await pipeIn(createAutoDecryptStream(() => key), sealed, 4096)).equals(plain)).toBe(true)
+    expect((await maybeDecryptBuffer(key, sealed)).equals(plain)).toBe(true)
+  })
+
+  it('an encrypted object without a key fails with a message naming BACKUP_ENCRYPTION_KEY', async () => {
+    const sealed = await encryptBuffer(key, randomBytes(100))
+    let err: unknown
+    try {
+      await maybeDecryptBuffer(null, sealed)
+    } catch (e) {
+      err = e
+    }
+    expect(err).toBeInstanceOf(BackupKeyError)
+    expect((err as Error).message).toContain('BACKUP_ENCRYPTION_KEY')
+  })
+
+  it('a ".enc" object (encrypted: true) that is not APSENC fails loudly instead of passing through', async () => {
+    let err: unknown
+    try {
+      await maybeDecryptBuffer(key, randomBytes(200), { encrypted: true })
+    } catch (e) {
+      err = e
+    }
+    expect(err).toBeInstanceOf(BackupDecryptError)
+  })
+
+  it('tampering is still detected through the auto reader', async () => {
+    const sealed = Buffer.from(await encryptBuffer(key, randomBytes(3 * CHUNK), { chunkSize: CHUNK }))
+    sealed[HEADER_LEN + 10] ^= 1
+    let err: unknown
+    try {
+      await maybeDecryptBuffer(key, sealed)
+    } catch (e) {
+      err = e
+    }
+    expect(err).toBeInstanceOf(BackupDecryptError)
   })
 })

@@ -83,6 +83,7 @@ export function e2eEnv(): Record<string, string> {
     BUNNY_STORAGE_ZONE: '',
     BUNNY_STORAGE_KEY: '',
     BACKUP_ENCRYPTION_KEY: '',
+    BACKUP_ENCRYPTION: '',
     MAILCOW_BACKUP_DIR: join(E2E_DIR, 'mail-backups'),
     MIGRATION_WORK_ROOT: join(E2E_DIR, 'migrations'),
     MIGRATION_UPLOAD_ROOT: join(E2E_DIR, 'uploads'),

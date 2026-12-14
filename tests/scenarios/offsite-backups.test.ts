@@ -11,6 +11,9 @@
  *   - deleting a backup (and retention) deletes the remote objects; a failed
  *     remote delete is queued and retried
  *   - system / mail uploads through the CLI: idempotent, backfill, retention
+ *   - BACKUP_ENCRYPTION=off: plain objects (natural names, identical bytes, no
+ *     key), download / restore of plain and mixed .enc + plain history, CLI
+ *     exit codes, dashboard / status / console show it as information only
  *   - console endpoints: Bunny overview (403 for customers / API keys),
  *     super-admin-only restore, bulk actions, customer sort, background backups
  */
@@ -25,7 +28,7 @@ import { gzipSync } from 'node:zlib'
 import { join } from 'node:path'
 import { db } from '@/lib/db'
 import { hashApiKey } from '@/lib/auth'
-import { decryptBuffer, parseBackupKey } from '@/lib/backup-crypto'
+import { decryptBuffer, encryptBuffer, parseBackupKey } from '@/lib/backup-crypto'
 import {
   deleteObject,
   downloadObject,
@@ -39,6 +42,9 @@ import {
   applyLocalRetention,
   materializeOffsiteBackup,
   offsiteHealth,
+  offsiteOverview,
+  offsiteReadiness,
+  openOffsiteArchive,
   pruneRemoteObjects,
   runOffsiteSweep,
   uploadLocalPath,
@@ -49,6 +55,7 @@ import { deleteBackup, pruneBackups, restoreBackup } from '@/lib/vps/backups'
 import { restoreFilesAndDatabases } from '@/lib/vps/backup-db-restore'
 import { backupJobPromise } from '@/lib/backup-jobs'
 import { buildOperatorDashboard } from '@/lib/operator-dashboard'
+import { integrationStatuses } from '@/lib/platform-status'
 import { main as offsiteCli } from '../../scripts/offsite-upload'
 import * as customerBackups from '@/app/api/hosting/[id]/backups/route'
 import * as customerBackup from '@/app/api/hosting/[id]/backups/[backupId]/route'
@@ -151,7 +158,7 @@ function handle(req: http.IncomingMessage, res: http.ServerResponse) {
 const saved: Record<string, string | undefined> = {}
 const ENV_KEYS = [
   'BUNNY_STORAGE_ZONE', 'BUNNY_STORAGE_KEY', 'BUNNY_STORAGE_HOST', 'BUNNY_BACKUP_PREFIX', 'BUNNY_RETRY_BASE_MS',
-  'BACKUP_ENCRYPTION_KEY', 'STORAGE_ROOT', 'BACKUP_DIR', 'MAILCOW_BACKUP_DIR', 'BACKUP_LOCAL_KEEP', 'OFFSITE_KEEP_DAYS',
+  'BACKUP_ENCRYPTION_KEY', 'BACKUP_ENCRYPTION', 'STORAGE_ROOT', 'BACKUP_DIR', 'MAILCOW_BACKUP_DIR', 'BACKUP_LOCAL_KEEP', 'OFFSITE_KEEP_DAYS',
 ]
 let root: string
 let serverId: string
@@ -162,7 +169,22 @@ function useBunny() {
   process.env.BUNNY_STORAGE_ZONE = ZONE
   process.env.BUNNY_STORAGE_KEY = ACCESS_KEY
   process.env.BACKUP_ENCRYPTION_KEY = ENC_KEY_HEX
+  process.env.BACKUP_ENCRYPTION = ''
 }
+
+/** The owner's opt-out: plain objects, no key at all. */
+function plainMode() {
+  process.env.BACKUP_ENCRYPTION = 'off'
+  process.env.BACKUP_ENCRYPTION_KEY = ''
+}
+
+async function readAll(r: Readable): Promise<Buffer> {
+  const out: Buffer[] = []
+  for await (const c of r) out.push(c as Buffer)
+  return Buffer.concat(out)
+}
+
+const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex').toUpperCase()
 
 beforeAll(async () => {
   for (const k of ENV_KEYS) saved[k] = process.env[k]
@@ -600,6 +622,273 @@ describe('system and mail uploads (scripts/offsite-upload.ts)', () => {
     expect((await db.offsiteObject.findUnique({ where: { id: old!.id } }))!.status).toBe('deleted')
     // The only (newest) mail copy survives even though it is "400 days old".
     expect(store.has('Apsamo Backup/mail/mailcow-2026-12-01-03-30-00.tar.gz.enc')).toBe(true)
+  })
+})
+
+// ── BACKUP_ENCRYPTION=off (the owner's choice) ────────────────────────────
+
+describe("BACKUP_ENCRYPTION=off: plain files in Bunny (owner's choice)", () => {
+  beforeEach(plainMode)
+
+  /** The website rows' local files are gone: only Bunny has them. */
+  async function onlyOffsite(b: Awaited<ReturnType<typeof makeBackup>>) {
+    for (const f of readdirSync(b.dir).filter((n) => n.startsWith(b.row.filename))) rmSync(join(b.dir, f))
+    await db.websiteBackup.update({ where: { id: b.row.id }, data: { localPresent: false } })
+    return (await db.websiteBackup.findUnique({ where: { id: b.row.id } }))!
+  }
+
+  async function rejection(p: Promise<unknown>): Promise<string> {
+    try {
+      await p
+    } catch (e) {
+      return (e as Error).message
+    }
+    throw new Error('expected a rejection')
+  }
+
+  it('readiness: ready with Bunny alone (no key, even an invalid one); Bunny missing is still not ready', () => {
+    expect(offsiteReadiness()).toMatchObject({ ok: true, encrypted: false, key: null })
+    process.env.BACKUP_ENCRYPTION_KEY = 'not-a-key'
+    expect(offsiteReadiness()).toMatchObject({ ok: true, encrypted: false })
+    process.env.BUNNY_STORAGE_ZONE = ''
+    expect(offsiteReadiness()).toMatchObject({ ok: false, reason: 'not_configured' })
+  })
+
+  it('uploads archive + dumps as plain objects under their natural names; bytes and checksums identical to the source', async () => {
+    const { project } = await site()
+    const { row, archive, dump } = await makeBackup(project.id)
+    const from = log.length
+    const r = await uploadWebsiteBackup(row.id)
+    expect(r).toMatchObject({ ok: true, status: 'stored' })
+
+    const mainKey = `Apsamo Backup/websites/${project.id}/${row.filename}`
+    const dumpKey = `${mainKey}.db-main.sqlite`
+    expect(websiteObjectKey(project.id, row.filename)).toBe(mainKey)
+    expect(store.get(mainKey)!.equals(archive)).toBe(true)
+    expect(store.get(dumpKey)!.equals(dump)).toBe(true)
+    expect([...store.keys()].some((k) => k.includes(row.filename) && k.endsWith('.enc'))).toBe(false)
+    // Bunny was sent the SHA-256 of the source bytes themselves.
+    const puts = log.slice(from).filter((l) => l.method === 'PUT')
+    expect(puts.map((p) => p.checksum).sort()).toEqual([sha(archive), sha(dump)].sort())
+
+    const after = await db.websiteBackup.findUnique({ where: { id: row.id } })
+    expect(after).toMatchObject({ offsiteStatus: 'stored', offsiteKey: mainKey, offsiteError: null })
+    expect(Number(after!.offsiteBytes)).toBe(archive.length + dump.length)
+  })
+
+  it('a size mismatch after upload is still caught (verification applies to plain objects)', async () => {
+    const { project } = await site()
+    const { row } = await makeBackup(project.id)
+    const realSet = store.set.bind(store)
+    // Bunny "accepts" the upload but stores a truncated object.
+    store.set = (k: string, v: Buffer) => realSet(k, k.endsWith(row.filename) ? v.subarray(1) : v)
+    try {
+      const r = await uploadWebsiteBackup(row.id)
+      expect(r.status).toBe('failed')
+      expect(r.message).toContain('could not be verified')
+    } finally {
+      store.set = realSet
+    }
+    await db.websiteBackup.delete({ where: { id: row.id } })
+  })
+
+  it('download and restore read plain objects as they are, with no key', async () => {
+    const { user, project } = await site()
+    const b = await makeBackup(project.id, { size: 200_000 })
+    await uploadWebsiteBackup(b.row.id)
+    const row = await onlyOffsite(b)
+
+    const res = await customerBackup.GET(authed(user.token, `/api/hosting/${project.id}/backups/${row.id}`), params({ id: project.id, backupId: row.id }))
+    expect(res.status).toBe(200)
+    expect(Buffer.from(await res.arrayBuffer()).equals(b.archive)).toBe(true)
+
+    const fetched = await materializeOffsiteBackup(row)
+    expect(readFileSync(fetched.archivePath).equals(b.archive)).toBe(true)
+    expect(readFileSync(join(fetched.dir, `${row.filename}.db-main.sqlite`)).equals(b.dump)).toBe(true)
+    await fetched.cleanup()
+    expect(existsSync(fetched.dir)).toBe(false)
+  })
+
+  it('mixed history (.enc and plain backups of one site): each is read by its recorded key; an encrypted one without the key names BACKUP_ENCRYPTION_KEY', async () => {
+    const { user, project } = await site()
+    useBunny() // encryption on
+    const enc = await makeBackup(project.id, { minutesAgo: 10 })
+    expect((await uploadWebsiteBackup(enc.row.id)).ok).toBe(true)
+    plainMode() // the owner turns encryption off
+    const plain = await makeBackup(project.id, { minutesAgo: 1 })
+    expect((await uploadWebsiteBackup(plain.row.id)).ok).toBe(true)
+    const encRow = await onlyOffsite(enc)
+    const plainRow = await onlyOffsite(plain)
+    expect(encRow.offsiteKey!.endsWith(`${enc.row.filename}.enc`)).toBe(true)
+    expect(plainRow.offsiteKey!.endsWith(plain.row.filename)).toBe(true)
+
+    // No key: the plain one reads; the encrypted one fails clearly.
+    expect((await readAll(await openOffsiteArchive(plainRow))).equals(plain.archive)).toBe(true)
+    expect(await rejection(openOffsiteArchive(encRow).then(readAll))).toContain('BACKUP_ENCRYPTION_KEY')
+    expect(await rejection(materializeOffsiteBackup(encRow))).toContain('BACKUP_ENCRYPTION_KEY')
+    expect(readdirSync(join(process.env.STORAGE_ROOT!, 'offsite-restore')).filter((d) => d.startsWith(project.id))).toEqual([]) // cleaned up
+
+    // Key present (encryption still off for new uploads): both read.
+    process.env.BACKUP_ENCRYPTION_KEY = ENC_KEY_HEX
+    expect((await readAll(await openOffsiteArchive(encRow))).equals(enc.archive)).toBe(true)
+    const res = await customerBackup.GET(authed(user.token, `/api/hosting/${project.id}/backups/${encRow.id}`), params({ id: project.id, backupId: encRow.id }))
+    expect(Buffer.from(await res.arrayBuffer()).equals(enc.archive)).toBe(true)
+    for (const [row, src] of [[encRow, enc], [plainRow, plain]] as const) {
+      const f = await materializeOffsiteBackup(row)
+      expect(readFileSync(f.archivePath).equals(src.archive)).toBe(true)
+      expect(readFileSync(join(f.dir, `${row.filename}.db-main.sqlite`)).equals(src.dump)).toBe(true)
+      await f.cleanup()
+    }
+  })
+
+  it('both forms of one backup (mode changed mid-way): restore uses the recorded form, never overwrites the archive, and delete removes both', async () => {
+    const { project } = await site()
+    useBunny()
+    const b = await makeBackup(project.id)
+    await uploadWebsiteBackup(b.row.id)
+    const row = await onlyOffsite(b)
+    const base = `Apsamo Backup/websites/${project.id}/${b.row.filename}`
+    // Leftovers of the other (plain) form.
+    store.set(base, randomBytes(50))
+    store.set(`${base}.db-main.sqlite`, randomBytes(40))
+
+    const f = await materializeOffsiteBackup(row)
+    expect(readFileSync(f.archivePath).equals(b.archive)).toBe(true)
+    expect(readFileSync(join(f.dir, `${b.row.filename}.db-main.sqlite`)).equals(b.dump)).toBe(true)
+    await f.cleanup()
+
+    plainMode()
+    expect((await deleteBackup(project.id, row.id)).ok).toBe(true)
+    expect([...store.keys()].filter((k) => k.startsWith(base))).toEqual([])
+  })
+
+  it('encryption on without a key still refuses to upload, but plain objects already stored stay readable', async () => {
+    const { project } = await site()
+    const stored = await makeBackup(project.id, { minutesAgo: 5 })
+    await uploadWebsiteBackup(stored.row.id)
+    const row = await onlyOffsite(stored)
+
+    useBunny()
+    process.env.BACKUP_ENCRYPTION_KEY = ''
+    const fresh = await makeBackup(project.id)
+    const puts = log.filter((l) => l.method === 'PUT').length
+    const r = await uploadWebsiteBackup(fresh.row.id)
+    expect(r.status).toBe('skipped')
+    expect(r.message).toContain('BACKUP_ENCRYPTION_KEY')
+    expect(log.filter((l) => l.method === 'PUT').length).toBe(puts)
+    expect((await readAll(await openOffsiteArchive(row))).equals(stored.archive)).toBe(true)
+  })
+
+  it('CLI: system and mail upload as plain files without a key; idempotent across a mode change; a failed .enc attempt is superseded', async () => {
+    const sysDir = mkdtempSync(join(tmpdir(), 'apsamo-off-sys-'))
+    const mailDir = mkdtempSync(join(tmpdir(), 'apsamo-off-mail-'))
+    const saved = [process.env.BACKUP_DIR, process.env.MAILCOW_BACKUP_DIR]
+    process.env.BACKUP_DIR = sysDir
+    process.env.MAILCOW_BACKUP_DIR = mailDir
+    try {
+      const file = join(sysDir, 'apsamo-backup-20261210-030000.tar.gz')
+      const content = randomBytes(4000)
+      writeFileSync(file, content)
+      expect(await offsiteCli(['--kind', 'system', file])).toBe(0)
+      const remote = 'Apsamo Backup/system/apsamo-backup-20261210-030000.tar.gz'
+      expect(store.get(remote)!.equals(content)).toBe(true)
+      expect(store.has(`${remote}.enc`)).toBe(false)
+      const row = await db.offsiteObject.findUnique({ where: { key: remote } })
+      expect(row).toMatchObject({ kind: 'system', status: 'stored' })
+      expect(Number(row!.bytes)).toBe(content.length)
+      expect(Number(row!.sourceBytes)).toBe(content.length)
+
+      const folder = join(mailDir, 'mailcow-2026-12-10-03-30-00')
+      mkdirSync(folder)
+      writeFileSync(join(folder, 'backup_vmail.tar.zst'), randomBytes(1500))
+      expect(await offsiteCli(['--kind', 'mail', folder])).toBe(0)
+      const mail = store.get('Apsamo Backup/mail/mailcow-2026-12-10-03-30-00.tar.gz')!
+      expect(mail.subarray(0, 2).equals(Buffer.from([0x1f, 0x8b]))).toBe(true) // a plain gzip, openable as is
+
+      // Stored encrypted before the switch: not uploaded again in plain form.
+      const old = join(sysDir, 'apsamo-backup-20261209-030000.tar.gz')
+      writeFileSync(old, randomBytes(900))
+      useBunny()
+      expect((await uploadLocalPath('system', old)).ok).toBe(true)
+      plainMode()
+      const puts = log.filter((l) => l.method === 'PUT').length
+      const again = await uploadLocalPath('system', old)
+      expect(again).toMatchObject({ ok: true, skipped: true, key: 'Apsamo Backup/system/apsamo-backup-20261209-030000.tar.gz.enc' })
+      expect(log.filter((l) => l.method === 'PUT').length).toBe(puts)
+
+      // Failed while encryption was on with no key → after the switch, stored plain; the .enc row is no longer retried.
+      const late = join(sysDir, 'apsamo-backup-20261211-030000.tar.gz')
+      writeFileSync(late, randomBytes(700))
+      useBunny()
+      process.env.BACKUP_ENCRYPTION_KEY = ''
+      expect(await offsiteCli(['--kind', 'system', late])).toBe(3)
+      const failedKey = 'Apsamo Backup/system/apsamo-backup-20261211-030000.tar.gz.enc'
+      expect((await db.offsiteObject.findUnique({ where: { key: failedKey } }))!.status).toBe('failed')
+      plainMode()
+      expect(await offsiteCli(['--kind', 'system', late])).toBe(0)
+      expect((await db.offsiteObject.findUnique({ where: { key: failedKey } }))!.status).toBe('delete_pending')
+      expect((await db.offsiteObject.findUnique({ where: { key: failedKey.slice(0, -4) } }))!.status).toBe('stored')
+    } finally {
+      process.env.BACKUP_DIR = saved[0]
+      process.env.MAILCOW_BACKUP_DIR = saved[1]
+    }
+  })
+
+  it('CLI exit 3 only when Bunny is not configured, or encryption is on without a key', async () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'apsamo-off-x-')), 'apsamo-backup-20261212-030000.tar.gz')
+    writeFileSync(file, randomBytes(100))
+    // Off and Bunny configured, no key: not 3.
+    expect(await offsiteCli(['--sweep'])).not.toBe(3)
+    // Off, Bunny missing: 3.
+    process.env.BUNNY_STORAGE_ZONE = ''
+    expect(await offsiteCli(['--kind', 'system', file])).toBe(3)
+    // On without a key: 3.
+    useBunny()
+    process.env.BACKUP_ENCRYPTION_KEY = ''
+    expect(await offsiteCli(['--kind', 'system', file])).toBe(3)
+    expect(await offsiteCli(['--backfill'])).toBe(3)
+  })
+
+  it('--decrypt copies a plain file as-is and decrypts an encrypted one (exit 3 without its key)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'apsamo-off-dec-'))
+    const plain = randomBytes(3000)
+    writeFileSync(join(dir, 'a.tar.gz'), plain)
+    expect(await offsiteCli(['--decrypt', join(dir, 'a.tar.gz'), join(dir, 'a.out')])).toBe(0)
+    expect(readFileSync(join(dir, 'a.out')).equals(plain)).toBe(true)
+
+    writeFileSync(join(dir, 'b.tar.gz.enc'), await encryptBuffer(key, plain))
+    expect(await offsiteCli(['--decrypt', join(dir, 'b.tar.gz.enc'), join(dir, 'b.out')])).toBe(3)
+    process.env.BACKUP_ENCRYPTION_KEY = ENC_KEY_HEX
+    expect(await offsiteCli(['--decrypt', join(dir, 'b.tar.gz.enc'), join(dir, 'b.out')])).toBe(0)
+    expect(readFileSync(join(dir, 'b.out')).equals(plain)).toBe(true)
+  })
+
+  it('dashboard, platform status and the console: "not encrypted" is information, never a key alert; on without a key still alerts', async () => {
+    // Earlier tests leave failures behind on purpose; this test is about the key.
+    await db.websiteBackup.updateMany({ where: { offsiteStatus: 'failed' }, data: { offsiteStatus: null } })
+    await db.offsiteObject.updateMany({ where: { status: 'failed' }, data: { status: 'deleted' } })
+
+    const h = await offsiteHealth()
+    expect(h).toMatchObject({ configured: true, ready: true, encryption: 'off', keyProblem: null, problem: null })
+    const dash = await buildOperatorDashboard({ backupDir: process.env.BACKUP_DIR! })
+    expect(dash.alerts.find((a) => a.key === 'offsite_uploads')).toBeUndefined()
+    const status = (await integrationStatuses()).find((s) => s.key === 'bunny_storage')!
+    expect(status.state).toBe('configured')
+    expect(status.detail).toContain("Not encrypted (owner's choice)")
+    const o = await offsiteOverview()
+    expect(o).toMatchObject({ ready: true, encryption: 'off', problem: null })
+    expect(o.alerts.keyProblem).toBeNull()
+
+    // Encryption on, key missing: today's alert.
+    useBunny()
+    process.env.BACKUP_ENCRYPTION_KEY = ''
+    const h2 = await offsiteHealth()
+    expect(h2.encryption).toBe('on')
+    expect(h2.keyProblem).toContain('BACKUP_ENCRYPTION_KEY')
+    const alert = (await buildOperatorDashboard({ backupDir: process.env.BACKUP_DIR! })).alerts.find((a) => a.key === 'offsite_uploads')!
+    expect(alert.severity).toBe('critical')
+    expect(alert.items.some((i) => i.id === 'bunny-key')).toBe(true)
+    expect((await integrationStatuses()).find((s) => s.key === 'bunny_storage')!.state).toBe('unhealthy')
   })
 })
 

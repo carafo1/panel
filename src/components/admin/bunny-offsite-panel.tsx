@@ -4,7 +4,8 @@
  * Admin → Infrastructure → Backups: is every backup in Bunny Storage?
  *
  * One card per question an operator asks after losing the server:
- *   - Is off-site storage set up, and is the encryption key there?
+ *   - Is off-site storage set up, and is the encryption key there (or is
+ *     encryption off by the owner's choice — shown as information, not a warning)?
  *   - System, mail and website backups: which are stored in Bunny, how big
  *     (encrypted), since when — and which are only on this server?
  *   - What failed, with a Retry button (the sweep retries on its own too).
@@ -12,7 +13,7 @@
  */
 import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import { AlertTriangle, Cloud, CloudOff, Loader2, RefreshCw, RotateCcw } from 'lucide-react'
+import { AlertTriangle, Cloud, CloudOff, Info, Loader2, RefreshCw, RotateCcw } from 'lucide-react'
 import { apiFetch } from '@/store/auth-store'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -191,7 +192,7 @@ export function BunnyOffsitePanel() {
             </CardTitle>
             <CardDescription className="mt-1">
               {data.configured
-                ? `Zone ${data.zone} at ${data.host}, folder “${data.prefix}”. Encrypted before upload. Local copies kept per site: ${data.localKeep}; system and mail copies kept ${data.keepDays} days.`
+                ? `Zone ${data.zone} at ${data.host}, folder “${data.prefix}”. ${data.encryption === 'off' ? 'Stored as plain files (not encrypted).' : 'Encrypted before upload.'} Local copies kept per site: ${data.localKeep}; system and mail copies kept ${data.keepDays} days.`
                 : 'Not configured: every backup exists only on this server.'}
             </CardDescription>
           </div>
@@ -217,6 +218,16 @@ export function BunnyOffsitePanel() {
               </p>
             )}
           </div>
+        )}
+
+        {data.configured && data.encryption === 'off' && (
+          <p data-testid="bunny-not-encrypted" className="flex items-start gap-2 rounded-lg border bg-muted/40 p-3 text-sm">
+            <Info className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
+            <span>
+              <span className="font-medium">Not encrypted (owner&rsquo;s choice).</span> BACKUP_ENCRYPTION=off: copies in Bunny are plain files you can
+              download and open directly; anyone with the storage zone password can read them.
+            </span>
+          </p>
         )}
 
         <dl className="grid grid-cols-2 gap-3 md:grid-cols-4">

@@ -85,7 +85,7 @@ function Offsite({ b }: { b: Backup }) {
   switch (b.offsiteStatus) {
     case 'stored':
       return (
-        <ToneBadge tone="success" title={`Stored ${fmtDateTime(b.offsiteAt)}${b.offsiteBytes ? ` · ${fmtBytes(b.offsiteBytes)} encrypted` : ''}`}>
+        <ToneBadge tone="success" title={`Stored ${fmtDateTime(b.offsiteAt)}${b.offsiteBytes ? ` · ${fmtBytes(b.offsiteBytes)} in Bunny` : ''}`}>
           <Cloud className="me-1 size-3" aria-hidden /> Bunny{b.localPresent ? '' : ' only'}
         </ToneBadge>
       )

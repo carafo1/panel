@@ -192,8 +192,11 @@ export async function integrationStatuses(): Promise<IntegrationStatus[]> {
             ? `${bunny.failedUploads} upload(s) failed; they are retried automatically. Details under Infrastructure → Backups.`
             : bunny.systemLate
               ? 'The newest system backup has not been uploaded.'
-              : 'Every backup is encrypted and copied to Bunny Storage.',
-    howTo: 'BUNNY_STORAGE_ZONE, BUNNY_STORAGE_KEY (zone password), BUNNY_STORAGE_HOST and BACKUP_ENCRYPTION_KEY in .env.',
+              : bunny.encryption === 'off'
+                ? "Every backup is copied to Bunny Storage. Not encrypted (owner's choice): readable with the storage zone password."
+                : 'Every backup is encrypted and copied to Bunny Storage.',
+    howTo:
+      'BUNNY_STORAGE_ZONE, BUNNY_STORAGE_KEY (zone password), BUNNY_STORAGE_HOST and BACKUP_ENCRYPTION_KEY in .env (or BACKUP_ENCRYPTION=off to store plain files, no key).',
   })
 
   return out
