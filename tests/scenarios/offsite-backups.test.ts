@@ -21,6 +21,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { Readable } from 'node:stream'
 import { tmpdir } from 'node:os'
+import { gzipSync } from 'node:zlib'
 import { join } from 'node:path'
 import { db } from '@/lib/db'
 import { hashApiKey } from '@/lib/auth'
@@ -45,6 +46,7 @@ import {
   websiteObjectKey,
 } from '@/lib/offsite-backups'
 import { deleteBackup, pruneBackups, restoreBackup } from '@/lib/vps/backups'
+import { restoreFilesAndDatabases } from '@/lib/vps/backup-db-restore'
 import { backupJobPromise } from '@/lib/backup-jobs'
 import { buildOperatorDashboard } from '@/lib/operator-dashboard'
 import { main as offsiteCli } from '../../scripts/offsite-upload'
@@ -400,6 +402,42 @@ describe('website backups off-site', () => {
     expect(readFileSync(join(fetched.dir, `${row.filename}.db-main.sqlite`)).equals(dump)).toBe(true)
     await fetched.cleanup()
     expect(existsSync(fetched.dir)).toBe(false)
+  })
+
+  it('restore imports the database dumps that came back from Bunny (not only the files)', async () => {
+    const { project } = await site()
+    const { row, dir } = await makeBackup(project.id)
+    const sql = gzipSync('-- Current Database: `wp_shop_1a2b`\nCREATE TABLE t (id int);\n')
+    writeFileSync(join(dir, `${row.filename}.db-wp_shop_1a2b.sql.gz`), sql)
+    await uploadWebsiteBackup(row.id)
+    expect(store.has(websiteObjectKey(project.id, `${row.filename}.db-wp_shop_1a2b.sql.gz`))).toBe(true)
+    // Only the off-site copy is left.
+    for (const f of [row.filename, `${row.filename}.db-main.sqlite`, `${row.filename}.db-wp_shop_1a2b.sql.gz`]) rmSync(join(dir, f))
+
+    const fetched = await materializeOffsiteBackup({ projectId: project.id, filename: row.filename, offsiteKey: (await db.websiteBackup.findUnique({ where: { id: row.id } }))!.offsiteKey })
+    const downloaded = join(fetched.dir, `${row.filename}.db-wp_shop_1a2b.sql.gz`)
+    expect(readFileSync(downloaded).equals(sql)).toBe(true)
+
+    const commands: string[] = []
+    const r = await restoreFilesAndDatabases({
+      run: async (cmd) => {
+        commands.push(cmd)
+        return { exitCode: 0, stdout: cmd.includes(' END { print') ? 'multi 1 2\n' : '', stderr: '' }
+      },
+      log: () => {},
+      archivePath: fetched.archivePath,
+      projectRoot: join(root, 'live', 'restore-target'),
+      appContainer: 'deployhub-x',
+      databases: [{ name: 'wp_shop_1a2b', type: 'mariadb', externalRef: 'deployhub-db-shop-1a2b' }],
+      safetyDir: join(dir, '_pre-restore'),
+    })
+    await fetched.cleanup()
+    expect(r).toMatchObject({ ok: true, databases: ['wp_shop_1a2b'] })
+    const imp = commands.find((c) => c.includes('docker exec -i'))!
+    expect(imp).toContain(`gzip -dc '${downloaded}'`)
+    expect(imp.startsWith('set -o pipefail;')).toBe(true)
+    expect(commands.find((c) => c.startsWith('tar -xzf'))).toContain(fetched.archivePath)
+    await db.websiteBackup.delete({ where: { id: row.id } })
   })
 
   it('restore of a backup that is neither on disk nor stored off-site fails clearly', async () => {

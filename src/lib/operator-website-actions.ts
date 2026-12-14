@@ -348,8 +348,10 @@ export async function restoreWebsiteBackup(input: {
   const holder = await acquireBackupLock(project.id)
   if (!holder) return refuse(409, 'A backup of this website is running. Restore when it has finished.', 'backup_running')
   let outcome: ActionOutcome
+  let restoredDatabases: string[] = []
   try {
     const r = await restoreBackup(project.id, backup.id)
+    restoredDatabases = r.databases ?? []
     outcome = r.ok ? done(r.message || 'Backup restored.') : refuse(502, r.message || 'The restore failed.')
   } catch (error) {
     console.error(`[operator-website] restore ${project.id}/${backup.id} failed:`, error)
@@ -372,6 +374,7 @@ export async function restoreWebsiteBackup(input: {
       ownerEmail: project.user.email,
       backupId: backup.id,
       backupFrom: backup.createdAt.toISOString(),
+      databases: restoredDatabases,
       result: outcome.body.message ?? outcome.body.error,
     },
   }).catch(() => {})
@@ -382,7 +385,7 @@ export async function restoreWebsiteBackup(input: {
     project.user.email,
     outcome.body.success ? `Your website ${project.name} was restored from a backup` : `A restore of your website ${project.name} did not complete`,
     outcome.body.success
-      ? `Our team restored your website ${project.name} from the backup of ${when} UTC. Reason: ${reason}.`
+      ? `Our team restored your website ${project.name} from the backup of ${when} UTC${restoredDatabases.length ? ` (the files and ${restoredDatabases.length === 1 ? 'database' : 'databases'} ${restoredDatabases.join(', ')})` : ''}. Reason: ${reason}.`
       : `Our team tried to restore your website ${project.name} from the backup of ${when} UTC (reason: ${reason}), but it did not complete. We are looking into it.`,
     outcome.body.success ? 'success' : 'error'
   )
