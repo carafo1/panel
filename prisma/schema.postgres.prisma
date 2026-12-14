@@ -774,9 +774,61 @@ model WebsiteBackup {
   note         String?
   createdAt    DateTime @default(now())
 
+  // ── Off-site copy in Bunny Storage (src/lib/offsite-backups.ts) ──
+  // null = not queued yet (off-site storage not configured, or a remote-server
+  // backup the panel cannot read); pending | uploading | stored | failed.
+  offsiteStatus    String?
+  /// Object path of the encrypted archive inside the storage zone.
+  offsiteKey       String?
+  /// When the copy was confirmed stored (listed with the right size).
+  offsiteAt        DateTime?
+  /// Last upload error, operator-facing (no secrets, no host paths).
+  offsiteError     String?
+  /// Encrypted bytes stored off-site (archive + database dumps).
+  offsiteBytes     BigInt?
+  offsiteAttempts  Int       @default(0)
+  /// Earliest time the sweep retries a failed upload (backoff).
+  offsiteNextAt    DateTime?
+  /// When the current / last upload attempt started (stale-claim recovery).
+  offsiteAttemptAt DateTime?
+  /// false once local retention removed the archive (the off-site copy remains).
+  localPresent     Boolean   @default(true)
+
   project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   @@index([projectId])
+  @@index([createdAt])
+  @@index([offsiteStatus])
+}
+
+// Panel system backups and mail backups copied to Bunny Storage by
+// scripts/offsite-upload.ts (website backups are tracked on WebsiteBackup).
+model OffsiteObject {
+  id         String    @id @default(cuid())
+  /// system | mail | website-legacy
+  kind       String
+  /// Absolute path of the local archive or directory that was uploaded.
+  localPath  String
+  /// Object path inside the storage zone (unique: one row per remote object).
+  key        String    @unique
+  /// Encrypted bytes stored.
+  bytes      BigInt    @default(0)
+  /// Plaintext bytes read from disk.
+  sourceBytes BigInt   @default(0)
+  /// pending | uploading | stored | failed | deleted
+  status     String    @default("pending")
+  error      String?
+  attempts   Int       @default(0)
+  /// When the current / last upload attempt started.
+  attemptAt  DateTime?
+  /// Earliest retry of a failed upload (backoff).
+  nextAttemptAt DateTime?
+  createdAt  DateTime  @default(now())
+  uploadedAt DateTime?
+  /// When retention removed the remote object.
+  deletedAt  DateTime?
+
+  @@index([kind, status])
   @@index([createdAt])
 }
 

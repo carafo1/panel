@@ -29,6 +29,7 @@ import {
 } from '@/components/ui/table'
 import { toast } from 'sonner'
 import { apiFetch } from '@/store/auth-store'
+import { BunnyOffsitePanel } from '@/components/admin/bunny-offsite-panel'
 import {
   Loader2,
   RefreshCw,
@@ -641,6 +642,8 @@ export function BackupsAdminPanel() {
           )}
         </CardContent>
       </Card>
+
+      <BunnyOffsitePanel />
 
       {data.archives.length > 0 && (
         <Card>

@@ -11,6 +11,7 @@ import { listCustomers, planOptions, CUSTOMER_SORTS, type CustomerSort } from '@
  *   overdue   1 = has an invoice past its due date with money still owed
  *   scope     customers (default) | operators | all
  *   sort      joined_desc (default) | joined_asc | name_asc | name_desc | email_asc
+ *             | mrr_desc | mrr_asc | signin_desc | signin_asc (ranked on the server)
  *   page, pageSize (max 100)
  *   plans=1   also return the plan list for the filter
  *

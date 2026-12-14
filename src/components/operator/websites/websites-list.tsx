@@ -5,9 +5,13 @@
  * filters, sort and pagination. A row opens the website page.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Search, X } from 'lucide-react'
+import { CheckCircle2, Loader2, Search, X, XCircle } from 'lucide-react'
+import { toast } from 'sonner'
 import { apiFetch } from '@/store/auth-store'
+import { useReasonDialog } from '@/components/hosting/confirm-dialog'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -74,6 +78,95 @@ function Deploy({ w }: { w: WebsiteRow }) {
   )
 }
 
+const BULK = [
+  { value: 'backup', label: 'Back up', help: 'A manual backup of each site, in the background.' },
+  { value: 'restart', label: 'Restart', help: 'Restart each site’s container.' },
+  { value: 'redeploy', label: 'Redeploy', help: 'Rebuild each site from its source, one after another.' },
+  { value: 'suspend', label: 'Suspend', help: 'Take each site offline; owners are notified.' },
+  { value: 'unsuspend', label: 'Unsuspend', help: 'Bring each suspended site back; owners are notified.' },
+] as const
+type BulkValue = (typeof BULK)[number]['value']
+interface BulkResult { id: string; name: string | null; success: boolean; status: number; message: string }
+
+/** Select rows → one action, one reason → per-site results. */
+function BulkBar({ selected, clear, done }: { selected: string[]; clear: () => void; done: () => void }) {
+  const [action, setAction] = useState<BulkValue>('backup')
+  const [busy, setBusy] = useState(false)
+  const [results, setResults] = useState<{ action: string; rows: BulkResult[] } | null>(null)
+  const [askReason, reasonDialog] = useReasonDialog()
+  const def = BULK.find((b) => b.value === action)!
+
+  const run = async () => {
+    const reason = await askReason({
+      title: `${def.label} ${selected.length} website${selected.length === 1 ? '' : 's'}?`,
+      body: `${def.help} Every site is audited separately with this reason.`,
+      cta: def.label,
+      destructive: action === 'suspend',
+      label: 'Reason',
+    })
+    if (!reason) return
+    setBusy(true)
+    try {
+      const r = await apiFetch<{ results: BulkResult[]; summary: { ok: number; failed: number } }>('/admin/websites/bulk', {
+        method: 'POST',
+        body: JSON.stringify({ ids: selected, action, reason }),
+      })
+      setResults({ action: def.label, rows: r.results })
+      if (r.summary.failed === 0) toast.success(`${def.label}: done for ${r.summary.ok} website(s)`)
+      else toast.warning(`${def.label}: ${r.summary.ok} done, ${r.summary.failed} not done`)
+      clear()
+      done()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'The bulk action failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+      {selected.length > 0 && (
+        <div role="region" aria-label="Bulk actions" className="flex flex-wrap items-center gap-2 rounded-lg border bg-card p-2.5">
+          <span className="text-sm font-medium tabular-nums">{selected.length} selected</span>
+          <label htmlFor="bulk-action" className="sr-only">Action</label>
+          <select id="bulk-action" className="h-8 rounded-md border border-input bg-background px-2 text-sm" value={action} onChange={(e) => setAction(e.target.value as BulkValue)}>
+            {BULK.map((b) => (
+              <option key={b.value} value={b.value}>{b.label}</option>
+            ))}
+          </select>
+          <Button size="sm" onClick={() => void run()} disabled={busy}>
+            {busy && <Loader2 className="size-4 animate-spin" aria-hidden />}
+            {busy ? 'Working…' : 'Apply'}
+          </Button>
+          <Button size="sm" variant="ghost" onClick={clear} disabled={busy}>Clear selection</Button>
+        </div>
+      )}
+      {reasonDialog}
+      <Dialog open={!!results} onOpenChange={(o) => !o && setResults(null)}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{results?.action}: results</DialogTitle>
+            <DialogDescription>
+              {results ? `${results.rows.filter((r) => r.success).length} of ${results.rows.length} done.` : ''}
+            </DialogDescription>
+          </DialogHeader>
+          <ul className="max-h-[50vh] divide-y overflow-y-auto rounded-lg border text-sm">
+            {results?.rows.map((r) => (
+              <li key={r.id} className="flex items-start gap-2 px-3 py-2">
+                {r.success ? <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-emerald-600" aria-label="Done" /> : <XCircle className="mt-0.5 size-4 shrink-0 text-red-600" aria-label="Not done" />}
+                <span className="min-w-0">
+                  <span className="block truncate font-medium">{r.name ?? r.id}</span>
+                  <span className="block text-xs text-muted-foreground">{r.message}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </DialogContent>
+      </Dialog>
+    </>
+  )
+}
+
 const resources = (w: WebsiteRow) =>
   w.resources.ramMB == null && w.resources.storageGB == null
     ? '—'
@@ -93,6 +186,8 @@ export function WebsitesList({ ownerId }: { ownerId?: string }) {
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const facetsLoaded = useRef(false)
+  const [selected, setSelected] = useState<string[]>([])
+  const toggle = (id: string, on: boolean) => setSelected((s) => (on ? [...new Set([...s, id])] : s.filter((x) => x !== id)))
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedQ(q.trim()), 250)
@@ -205,6 +300,8 @@ export function WebsitesList({ ownerId }: { ownerId?: string }) {
         )}
       </div>
 
+      <BulkBar selected={selected} clear={() => setSelected([])} done={() => void load()} />
+
       {error ? (
         <ErrorState message={error} onRetry={() => void load()} />
       ) : !data ? (
@@ -219,7 +316,10 @@ export function WebsitesList({ ownerId }: { ownerId?: string }) {
           {/* Phones: one card per site. */}
           <ul className="space-y-2 md:hidden">
             {data.websites.map((w) => (
-              <li key={w.id} className="rounded-lg border bg-card">
+              <li key={w.id} className="relative rounded-lg border bg-card">
+                <span className="absolute end-3 bottom-2.5">
+                  <Checkbox checked={selected.includes(w.id)} onCheckedChange={(v) => toggle(w.id, v === true)} aria-label={`Select ${w.name}`} />
+                </span>
                 <button
                   type="button"
                   onClick={() => open(w.id)}
@@ -260,6 +360,16 @@ export function WebsitesList({ ownerId }: { ownerId?: string }) {
             <Table>
               <TableHeader>
                 <TableRow>
+                  <TableHead className="w-8">
+                    <Checkbox
+                      checked={data.websites.length > 0 && data.websites.every((w) => selected.includes(w.id))}
+                      onCheckedChange={(v) => {
+                        const ids = data.websites.map((w) => w.id)
+                        setSelected((s) => (v === true ? [...new Set([...s, ...ids])] : s.filter((x) => !ids.includes(x))))
+                      }}
+                      aria-label="Select every website on this page"
+                    />
+                  </TableHead>
                   <TableHead>Website</TableHead>
                   <TableHead>Owner</TableHead>
                   <TableHead>Status</TableHead>
@@ -274,7 +384,10 @@ export function WebsitesList({ ownerId }: { ownerId?: string }) {
               </TableHeader>
               <TableBody>
                 {data.websites.map((w) => (
-                  <TableRow key={w.id} className="cursor-pointer" onClick={() => open(w.id)}>
+                  <TableRow key={w.id} className="cursor-pointer" onClick={() => open(w.id)} data-state={selected.includes(w.id) ? 'selected' : undefined}>
+                    <TableCell onClick={(e) => e.stopPropagation()}>
+                      <Checkbox checked={selected.includes(w.id)} onCheckedChange={(v) => toggle(w.id, v === true)} aria-label={`Select ${w.name}`} />
+                    </TableCell>
                     <TableCell className="max-w-[14rem]">
                       <button
                         type="button"

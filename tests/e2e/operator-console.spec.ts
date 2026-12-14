@@ -256,3 +256,17 @@ test('mobile: security, team and platform settings fit 390 px', async ({ page })
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1)
   await page.screenshot({ path: 'test-results/operator-platform-mobile.png', fullPage: true })
 })
+
+test('infrastructure → backups shows the Bunny off-site state of every archive', async ({ page }) => {
+  await signInOperator(page, ADMIN)
+  await page.goto('/?tab=infrastructure&sub=backups')
+  const bunny = page.getByTestId('bunny-offsite')
+  await expect(bunny).toBeVisible()
+  await expect(bunny.getByText('Bunny Storage', { exact: true })).toBeVisible()
+  // e2e runs without Bunny credentials: the page says so instead of pretending.
+  await expect(bunny.getByText('Not configured: every backup exists only on this server.')).toBeVisible()
+  for (const h of ['System backups', 'Mail backups', 'Website backups (newest 50)']) {
+    await expect(bunny.getByRole('heading', { name: h })).toBeVisible()
+  }
+  await page.screenshot({ path: 'test-results/operator-backups-bunny.png', fullPage: true })
+})

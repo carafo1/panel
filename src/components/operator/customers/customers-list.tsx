@@ -22,6 +22,10 @@ const SORTS = [
   { id: 'name_asc', label: 'Name A–Z' },
   { id: 'name_desc', label: 'Name Z–A' },
   { id: 'email_asc', label: 'Email A–Z' },
+  { id: 'mrr_desc', label: 'Highest MRR' },
+  { id: 'mrr_asc', label: 'Lowest MRR' },
+  { id: 'signin_desc', label: 'Recently signed in' },
+  { id: 'signin_asc', label: 'Longest since sign-in' },
 ]
 
 const selectClass =

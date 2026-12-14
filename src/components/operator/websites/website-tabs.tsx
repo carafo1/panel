@@ -2,10 +2,14 @@
 
 /** The website page's sections: deployments, backups, domains, monitors, audit. */
 import { useCallback, useEffect, useState } from 'react'
-import { FileText } from 'lucide-react'
+import { Cloud, CloudOff, FileText, Loader2, RotateCcw } from 'lucide-react'
+import { toast } from 'sonner'
 import { apiFetch } from '@/store/auth-store'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Textarea } from '@/components/ui/textarea'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { EmptyState, ErrorState, InlineSpinner, StatusBadge, ToneBadge, fmtDate, fmtDateTime, relTime, useOperatorNav } from '../ui'
 import { fmtBytes, type WebsiteDetail } from './types'
@@ -74,10 +78,98 @@ export function DeploymentsTab({ data }: Props) {
   )
 }
 
-export function BackupsTab({ data }: Props) {
+type Backup = WebsiteDetail['backups'][number]
+
+function Offsite({ b }: { b: Backup }) {
+  if (b.status !== 'completed' && b.status !== 'partial') return <span className="text-muted-foreground">—</span>
+  switch (b.offsiteStatus) {
+    case 'stored':
+      return (
+        <ToneBadge tone="success" title={`Stored ${fmtDateTime(b.offsiteAt)}${b.offsiteBytes ? ` · ${fmtBytes(b.offsiteBytes)} encrypted` : ''}`}>
+          <Cloud className="me-1 size-3" aria-hidden /> Bunny{b.localPresent ? '' : ' only'}
+        </ToneBadge>
+      )
+    case 'pending':
+    case 'uploading':
+      return <ToneBadge tone="info">Uploading</ToneBadge>
+    case 'failed':
+      return (
+        <ToneBadge tone="danger" title={b.offsiteError ?? undefined}>
+          <CloudOff className="me-1 size-3" aria-hidden /> Failed
+        </ToneBadge>
+      )
+    default:
+      return <ToneBadge tone="neutral">Local only</ToneBadge>
+  }
+}
+
+/** Super admin: restore a backup with a reason and the site's name typed as confirmation. */
+function RestoreDialog({ data, backup, onClose, onDone }: { data: WebsiteDetail; backup: Backup | null; onClose: () => void; onDone: () => void }) {
+  const [reason, setReason] = useState('')
+  const [confirm, setConfirm] = useState('')
+  const [busy, setBusy] = useState(false)
+  const name = data.website.name
+  const ready = reason.trim().length >= 3 && confirm.trim() === name && !busy
+
+  const submit = async () => {
+    if (!backup) return
+    setBusy(true)
+    try {
+      const r = await apiFetch<{ message?: string }>(
+        `/admin/websites/${encodeURIComponent(data.website.id)}/backups/${encodeURIComponent(backup.id)}`,
+        { method: 'POST', body: JSON.stringify({ action: 'restore', reason: reason.trim(), confirm: confirm.trim() }) }
+      )
+      toast.success(r.message || 'Backup restored')
+      onClose()
+      onDone()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'The restore failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Dialog open={!!backup} onOpenChange={(open) => !open && !busy && onClose()}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Restore this backup?</DialogTitle>
+          <DialogDescription>
+            The website&rsquo;s current files and databases are replaced with the backup of {backup ? fmtDateTime(backup.createdAt) : ''}.
+            This cannot be undone. The owner is notified and the restore is audited.
+            {backup && !backup.localPresent && ' The archive is fetched from off-site storage first.'}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-3">
+          <div className="space-y-1.5">
+            <Label htmlFor="restore-reason">Reason</Label>
+            <Textarea id="restore-reason" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} placeholder="Ticket number and why" />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="restore-confirm">
+              Type <span className="font-mono">{name}</span> to confirm
+            </Label>
+            <Input id="restore-confirm" value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="off" />
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={busy}>Cancel</Button>
+          <Button variant="destructive" onClick={() => void submit()} disabled={!ready}>
+            {busy ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <RotateCcw className="size-4" aria-hidden />}
+            {busy ? 'Restoring…' : 'Restore backup'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export function BackupsTab({ data, reload }: Props & { reload: () => Promise<void> | void }) {
+  const [restoring, setRestoring] = useState<Backup | null>(null)
+  const superAdmin = data.viewer.role === 'super_admin'
   return (
     <div className="space-y-3">
-      {data.backupRunning && <InlineSpinner label="A backup of this website is running now." />}
+      {(data.backupRunning || data.backups.some((b) => b.status === 'running')) && <InlineSpinner label="A backup of this website is running now." />}
       {!data.backups.length ? (
         <EmptyState title="No backups" body="Use Website actions → Create backup to make one now." />
       ) : (
@@ -89,7 +181,9 @@ export function BackupsTab({ data }: Props) {
                 <TableHead>Status</TableHead>
                 <TableHead>Type</TableHead>
                 <TableHead className="text-end">Size</TableHead>
+                <TableHead>Off-site</TableHead>
                 <TableHead>Note</TableHead>
+                {superAdmin && <TableHead className="text-end">Restore</TableHead>}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -99,13 +193,27 @@ export function BackupsTab({ data }: Props) {
                   <TableCell><StatusBadge status={b.status} /></TableCell>
                   <TableCell className="text-xs">{b.type}</TableCell>
                   <TableCell className="text-end text-xs tabular-nums">{b.sizeBytes ? fmtBytes(b.sizeBytes) : '—'}</TableCell>
+                  <TableCell><Offsite b={b} /></TableCell>
                   <TableCell className="max-w-[20rem] truncate text-xs text-muted-foreground" title={b.note ?? undefined}>{b.note ?? '—'}</TableCell>
+                  {superAdmin && (
+                    <TableCell className="text-end">
+                      {(b.status === 'completed' || b.status === 'partial') && b.sizeBytes > 0 ? (
+                        <Button size="sm" variant="ghost" onClick={() => setRestoring(b)} aria-label={`Restore the backup from ${fmtDateTime(b.createdAt)}`}>
+                          <RotateCcw className="size-4" aria-hidden /> Restore
+                        </Button>
+                      ) : null}
+                    </TableCell>
+                  )}
                 </TableRow>
               ))}
             </TableBody>
           </Table>
         </div>
       )}
+      {!superAdmin && data.backups.length > 0 && (
+        <p className="text-xs text-muted-foreground">Restoring a backup from the console needs a super admin.</p>
+      )}
+      <RestoreDialog key={restoring?.id ?? 'none'} data={data} backup={restoring} onClose={() => setRestoring(null)} onDone={() => void reload()} />
     </div>
   )
 }

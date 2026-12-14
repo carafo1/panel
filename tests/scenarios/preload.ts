@@ -35,6 +35,8 @@ for (const k of [
   'MAILCOW_API_URL', 'MAILCOW_API_KEY',
   'PDNS_API_URL', 'PDNS_API_KEY',
   'CLOUDFLARE_API_TOKEN',
+  // Off-site backups: scenario files point these at a local mock server.
+  'BUNNY_STORAGE_ZONE', 'BUNNY_STORAGE_KEY', 'BUNNY_STORAGE_HOST', 'BACKUP_ENCRYPTION_KEY',
 ]) {
   process.env[k] = ''
 }

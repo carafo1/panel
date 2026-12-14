@@ -9,7 +9,7 @@
  */
 import type { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
-import { balanceOwed, cur, cycleMonths } from '@/lib/revenue'
+import { balanceOwed, cur, cycleMonths, DEFAULT_CURRENCY } from '@/lib/revenue'
 import { isStripeManaged, planChangeBlocker } from '@/lib/subscription-rules'
 import { getCreditHistory } from '@/lib/credit'
 import { OPERATOR_ROLES } from '@/lib/roles'
@@ -18,8 +18,23 @@ const OWED = ['unpaid', 'pending', 'partially_paid', 'overdue']
 const LIVE_SUB = ['active', 'trialing', 'past_due', 'suspended']
 const ACCOUNT_STATUSES = ['active', 'suspended', 'fraud', 'closed']
 
-export type CustomerSort = 'joined_desc' | 'joined_asc' | 'name_asc' | 'name_desc' | 'email_asc'
-export const CUSTOMER_SORTS: CustomerSort[] = ['joined_desc', 'joined_asc', 'name_asc', 'name_desc', 'email_asc']
+export type CustomerSort =
+  | 'joined_desc'
+  | 'joined_asc'
+  | 'name_asc'
+  | 'name_desc'
+  | 'email_asc'
+  | 'mrr_desc'
+  | 'mrr_asc'
+  | 'signin_desc'
+  | 'signin_asc'
+export const CUSTOMER_SORTS: CustomerSort[] = [
+  'joined_desc', 'joined_asc', 'name_asc', 'name_desc', 'email_asc', 'mrr_desc', 'mrr_asc', 'signin_desc', 'signin_asc',
+]
+/** Sorts on values computed outside the users table (MRR, last sign-in). */
+const COMPUTED_SORTS: CustomerSort[] = ['mrr_desc', 'mrr_asc', 'signin_desc', 'signin_asc']
+/** Upper bound on rows ranked in memory for a computed sort. */
+const COMPUTED_SORT_CAP = 20_000
 
 export interface CustomerListQuery {
   q?: string
@@ -109,13 +124,65 @@ export async function listCustomers(query: CustomerListQuery) {
   }
   const where: Prisma.UserWhereInput = { AND: and }
 
-  const [total, users] = await Promise.all([
+  // MRR and last sign-in are not columns: rank every matching id on the server
+  // (one light query each), then load just the page. MRR ranks by the platform
+  // currency (DEFAULT_CURRENCY) first, then the sum of other currencies, so
+  // amounts in different currencies are never added together for the order of
+  // the main currency. Customers who never signed in sort last either way.
+  let pageIds: string[] | null = null
+  if (query.sort && COMPUTED_SORTS.includes(query.sort)) {
+    const all = await db.user.findMany({
+      where,
+      take: COMPUTED_SORT_CAP,
+      select: {
+        id: true,
+        createdAt: true,
+        ...(query.sort.startsWith('mrr')
+          ? { subscriptions: { where: { status: { in: LIVE_SUB } }, select: { status: true, plan: { select: { price: true, billingCycle: true, currency: true } } } } }
+          : {}),
+      },
+    })
+    let key: Map<string, [number, number]>
+    if (query.sort.startsWith('mrr')) {
+      key = new Map(
+        all.map((u) => {
+          const m = mrrByCurrency((u as unknown as { subscriptions: Parameters<typeof mrrByCurrency>[0] }).subscriptions)
+          const main = m.find((x) => x.currency === DEFAULT_CURRENCY)?.amount ?? 0
+          const other = m.filter((x) => x.currency !== DEFAULT_CURRENCY).reduce((s, x) => s + x.amount, 0)
+          return [u.id, [main, other]]
+        })
+      )
+    } else {
+      const ids = all.map((u) => u.id)
+      const rows = ids.length
+        ? await db.session.groupBy({ by: ['userId'], where: { userId: { in: ids }, impersonatedBy: null }, _max: { createdAt: true } })
+        : []
+      const at = new Map(rows.map((r) => [r.userId, r._max.createdAt?.getTime() ?? null]))
+      key = new Map(all.map((u) => [u.id, [at.get(u.id) ?? Number.NaN, 0]]))
+    }
+    const dir = query.sort.endsWith('_asc') ? 1 : -1
+    const created = new Map(all.map((u) => [u.id, u.createdAt.getTime()]))
+    all.sort((a, b) => {
+      const ka = key.get(a.id)!
+      const kb = key.get(b.id)!
+      // Never signed in → last, in both directions.
+      const na = Number.isNaN(ka[0])
+      const nb = Number.isNaN(kb[0])
+      if (na !== nb) return na ? 1 : -1
+      if (!na && ka[0] !== kb[0]) return (ka[0] - kb[0]) * dir
+      if (ka[1] !== kb[1]) return (ka[1] - kb[1]) * dir
+      return created.get(b.id)! - created.get(a.id)! || a.id.localeCompare(b.id)
+    })
+    pageIds = all.slice((page - 1) * pageSize, page * pageSize).map((u) => u.id)
+  }
+
+  const [total, fetched] = await Promise.all([
     db.user.count({ where }),
     db.user.findMany({
-      where,
-      orderBy: orderBy(query.sort),
-      skip: (page - 1) * pageSize,
-      take: pageSize,
+      where: pageIds ? { id: { in: pageIds } } : where,
+      orderBy: pageIds ? undefined : orderBy(query.sort),
+      skip: pageIds ? undefined : (page - 1) * pageSize,
+      take: pageIds ? undefined : pageSize,
       select: {
         id: true,
         name: true,
@@ -138,6 +205,7 @@ export async function listCustomers(query: CustomerListQuery) {
       },
     }),
   ])
+  const users = pageIds ? pageIds.map((id) => fetched.find((u) => u.id === id)!).filter(Boolean) : fetched
 
   const ids = users.map((u) => u.id)
   const [lastSignIns, overdueRows] = ids.length

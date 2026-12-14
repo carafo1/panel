@@ -12,6 +12,12 @@
 #
 #   Output: /opt/apsamo/backups/apsamo-backup-YYYYMMDD-HHMMSS.tar.gz
 #
+#   Off-site: when BUNNY_STORAGE_ZONE is set in .env, the verified archive is
+#   encrypted (BACKUP_ENCRYPTION_KEY) and uploaded to Bunny Storage as
+#   "<BUNNY_BACKUP_PREFIX>/system/<archive>.enc" by scripts/offsite-upload.ts.
+#   An upload failure never fails the backup; the panel's sweep retries it and
+#   Admin → Backups / the operator dashboard show it.
+#
 #   Options:
 #     --keep N     Keep only the last N backups (default: 14)
 #     --output F   Write to F instead of the default path
@@ -109,7 +115,7 @@ if [[ "$INCLUDE_STORAGE" == "1" ]] && [[ -d "$STORAGE_ROOT" ]]; then
   ok "Copying storage (this may take a while)..."
   mkdir -p "$STAGE/apsamo/storage"
   # Import uploads are transient (swept after 48h) and can be many GB: skip them.
-  tar -C "$STORAGE_ROOT" --exclude=./migration-uploads -cf - . 2>/dev/null     | tar -C "$STAGE/apsamo/storage" -xf - 2>/dev/null || warn "Some storage files could not be copied"
+  tar -C "$STORAGE_ROOT" --exclude=./migration-uploads --exclude=./offsite-restore -cf - . 2>/dev/null     | tar -C "$STAGE/apsamo/storage" -xf - 2>/dev/null || warn "Some storage files could not be copied"
 fi
 
 # Copy Caddyfile
@@ -173,6 +179,23 @@ if tar -tzf "$OUTPUT" >/dev/null 2>&1; then
 else
   err "Backup verification FAILED — the tarball may be corrupt"
   exit 1
+fi
+
+# ── Off-site copy (Bunny Storage, encrypted) ──────────────────────────────
+if [[ "$OUTPUT" == "$BACKUP_DIR"/* ]] && grep -q '^BUNNY_STORAGE_ZONE=..*' "$INSTALL_DIR/.env" 2>/dev/null; then
+  BUN_BIN="$(command -v bun || true)"
+  [[ -z "$BUN_BIN" && -x /root/.bun/bin/bun ]] && BUN_BIN=/root/.bun/bin/bun
+  [[ -z "$BUN_BIN" && -x /usr/local/bin/bun ]] && BUN_BIN=/usr/local/bin/bun
+  if [[ -n "$BUN_BIN" && -f "$INSTALL_DIR/scripts/offsite-upload.ts" ]]; then
+    ok "Uploading an encrypted copy to Bunny Storage..."
+    if (cd "$INSTALL_DIR" && "$BUN_BIN" run scripts/offsite-upload.ts --kind system "$OUTPUT"); then
+      ok "Off-site copy stored"
+    else
+      warn "Off-site upload failed — the local backup is fine; the panel retries the upload (Admin → Backups)"
+    fi
+  else
+    warn "bun or scripts/offsite-upload.ts not found — off-site upload skipped"
+  fi
 fi
 
 echo ""

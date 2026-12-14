@@ -12,6 +12,7 @@ import { moneyForCurrency, currenciesIn, balanceOwed, cur } from '@/lib/revenue'
 import { findDuplicateSubscriptions } from '@/lib/subscription-rules'
 import { readOffsiteStatus, type OffsiteStatus } from '@/lib/offsite-status'
 import { OPERATOR_ROLES } from '@/lib/roles'
+import { offsiteHealth } from '@/lib/offsite-backups'
 
 const HOUR = 60 * 60 * 1000
 const DAY = 24 * HOUR
@@ -48,6 +49,7 @@ export interface DashboardAlert {
     | 'unanswered_tickets'
     | 'server_health'
     | 'offsite_backup'
+    | 'offsite_uploads'
     | 'expiring_domains'
     | 'duplicate_subscriptions'
   severity: 'critical' | 'warning'
@@ -382,6 +384,35 @@ export async function buildOperatorDashboard(opts: { backupDir: string; now?: Da
           target: { section: 'infrastructure', sub: 'backups' },
         },
       ],
+    })
+  }
+
+  // ── Bunny copies of every backup (lib/offsite-backups) ─────────────────
+  const bunny = await offsiteHealth(now).catch(() => null)
+  if (bunny && (bunny.keyProblem || bunny.failedUploads > 0 || bunny.systemLate || (!bunny.configured && process.env.NODE_ENV === 'production'))) {
+    const target = { section: 'infrastructure', sub: 'backups' }
+    const items: AlertItem[] = []
+    if (!bunny.configured) items.push({ id: 'bunny-config', label: 'Bunny Storage is not configured', detail: 'BUNNY_STORAGE_ZONE / BUNNY_STORAGE_KEY are not set: no backup is copied off-site.', target })
+    if (bunny.keyProblem) items.push({ id: 'bunny-key', label: 'Backup encryption key problem', detail: bunny.keyProblem, target })
+    if (bunny.systemLate && bunny.newestSystem) {
+      items.push({ id: 'bunny-system', label: `${bunny.newestSystem.name} is not off-site`, detail: 'The newest system backup was not uploaded within 2 hours.', at: bunny.newestSystem.at, target })
+    }
+    for (const f of bunny.failedSamples) items.push({ id: f.id, label: f.label, detail: f.detail, at: f.at, target })
+    alerts.push({
+      key: 'offsite_uploads',
+      severity: bunny.keyProblem || bunny.systemLate || !bunny.configured ? 'critical' : 'warning',
+      title: 'Backups not reaching Bunny',
+      count: Math.max(1, bunny.failedUploads + (bunny.keyProblem ? 1 : 0) + (bunny.systemLate ? 1 : 0)),
+      summary: [
+        !bunny.configured ? 'Off-site storage is not configured.' : null,
+        bunny.keyProblem,
+        bunny.systemLate ? 'The newest system backup is not off-site after 2 hours.' : null,
+        bunny.failedUploads ? `${plural(bunny.failedUploads, 'upload')} failed (retried automatically).` : null,
+      ]
+        .filter(Boolean)
+        .join(' '),
+      target,
+      items: items.slice(0, ITEMS),
     })
   }
 

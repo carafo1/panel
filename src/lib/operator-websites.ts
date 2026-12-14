@@ -258,7 +258,10 @@ export async function websiteDetail(id: string) {
       websiteBackups: {
         orderBy: { createdAt: 'desc' },
         take: 20,
-        select: { id: true, filename: true, sizeBytes: true, status: true, type: true, note: true, createdAt: true },
+        select: {
+          id: true, filename: true, sizeBytes: true, status: true, type: true, note: true, createdAt: true,
+          offsiteStatus: true, offsiteAt: true, offsiteBytes: true, offsiteError: true, localPresent: true,
+        },
       },
       websiteDomains: {
         orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
@@ -306,7 +309,7 @@ export async function websiteDetail(id: string) {
       plans: plans.get(p.user.id) ?? [],
     },
     // sizeBytes is a BigInt column; JSON cannot carry a bigint.
-    backups: websiteBackups.map((b) => ({ ...b, sizeBytes: Number(b.sizeBytes) })),
+    backups: websiteBackups.map((b) => ({ ...b, sizeBytes: Number(b.sizeBytes), offsiteBytes: b.offsiteBytes == null ? null : Number(b.offsiteBytes) })),
     backupRunning,
     staging,
     suspension: suspension

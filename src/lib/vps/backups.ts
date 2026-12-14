@@ -45,6 +45,12 @@ import {
   type SshCredentials,
 } from './ssh'
 import { ensureDir } from './local-exec'
+import {
+  queueWebsiteOffsite,
+  deleteWebsiteOffsite,
+  openOffsiteArchive,
+  materializeOffsiteBackup,
+} from '@/lib/offsite-backups'
 import { getServerCredentials } from './provisioner'
 import {
   buildBackupTarCommand,
@@ -151,6 +157,11 @@ export interface BackupRow {
   type: string
   note: string | null
   createdAt: string
+  /// Off-site copy: null (not queued) | pending | uploading | stored | failed. No error text (operator-only).
+  offsiteStatus: string | null
+  offsiteAt: string | null
+  /// false once only the off-site copy is left (download / restore fetch it).
+  localPresent: boolean
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────
@@ -192,6 +203,25 @@ export interface CreateBackupOptions {
   spaceProbe?: (projectId: string) => Promise<DiskSpace | 'not_applicable' | null>
   /** Set internally from the disk check; scales the archive step's timeout. */
   estimateBytes?: number
+  /**
+   * An existing WebsiteBackup row (status 'running') to fill in instead of
+   * creating one — background backups (lib/backup-jobs) create the row first
+   * so the UI can show it while the archive is written.
+   */
+  rowId?: string
+}
+
+/** Create the backup's row, or complete the pre-created 'running' one. */
+async function saveBackupRow(
+  opts: { rowId?: string },
+  data: { projectId: string; filename: string; sizeBytes: number; status: string; type: string; note: string | null }
+) {
+  if (opts.rowId) {
+    const { projectId: _p, ...rest } = data
+    void _p
+    return db.websiteBackup.update({ where: { id: opts.rowId }, data: rest })
+  }
+  return db.websiteBackup.create({ data })
 }
 
 // ─── One backup per site at a time ──────────────────────────────────────
@@ -421,15 +451,13 @@ async function runBackup(projectId: string, opts: CreateBackupOptions): Promise<
     log('[demo] Simulated backup of /opt/deployhub/projects/' + slug)
     await sleep(400)
     log('[demo] Simulated mysqldump (skipped, demo mode)')
-    const row = await db.websiteBackup.create({
-      data: {
-        projectId,
-        filename,
-        sizeBytes: 1024 + Math.floor(Math.random() * 1024),
-        status: 'completed',
-        type: backupType,
-        note: opts.note || null,
-      },
+    const row = await saveBackupRow(opts, {
+      projectId,
+      filename,
+      sizeBytes: 1024 + Math.floor(Math.random() * 1024),
+      status: 'completed',
+      type: backupType,
+      note: opts.note || null,
     })
     return {
       id: row.id,
@@ -442,6 +470,7 @@ async function runBackup(projectId: string, opts: CreateBackupOptions): Promise<
 
   // Real remote mode (SSH + Docker).
   const dbFailures: string[] = []
+  let remoteRowId = ''
   const creds: SshCredentials = await getServerCredentials(project.serverId!)
   try {
     await withConnection(creds, async (client) => {
@@ -506,15 +535,13 @@ async function runBackup(projectId: string, opts: CreateBackupOptions): Promise<
       log(`Backup complete: ${remotePath} (${sizeBytes} bytes).`)
 
       // Persist the row from inside the SSH callback so we have the right size.
-      await db.websiteBackup.create({
-        data: {
-          projectId,
-          filename,
-          sizeBytes,
-          ...backupOutcome(dbFailures, opts.note),
-          type: backupType,
-        },
-      })
+      remoteRowId = (await saveBackupRow(opts, {
+        projectId,
+        filename,
+        sizeBytes,
+        ...backupOutcome(dbFailures, opts.note),
+        type: backupType,
+      })).id
     })
 
     // Apply the plan's retention now that a new backup exists. Best-effort:
@@ -526,7 +553,7 @@ async function runBackup(projectId: string, opts: CreateBackupOptions): Promise<
 
     const remoteOutcome = backupOutcome(dbFailures, null)
     return {
-      id: '',
+      id: remoteRowId,
       filename,
       sizeBytes: 0,
       status: remoteOutcome.status,
@@ -538,15 +565,13 @@ async function runBackup(projectId: string, opts: CreateBackupOptions): Promise<
   } catch (err) {
     const msg = failureMessage(err, projectId)
     log(`Backup failed: ${msg}`)
-    const row = await db.websiteBackup.create({
-      data: {
-        projectId,
-        filename,
-        sizeBytes: 0,
-        status: 'failed',
-        type: backupType,
-        note: (opts.note ? `${opts.note} — ${msg}` : msg).slice(0, 500),
-      },
+    const row = await saveBackupRow(opts, {
+      projectId,
+      filename,
+      sizeBytes: 0,
+      status: 'failed',
+      type: backupType,
+      note: (opts.note ? `${opts.note} — ${msg}` : msg).slice(0, 500),
     })
     // Shown to the customer: no raw tar output, host paths or container names.
     return { id: row.id, filename, sizeBytes: 0, status: 'failed', message: msg }
@@ -577,7 +602,7 @@ async function createLocalBackup(
   },
   filename: string,
   backupType: string,
-  opts: { note?: string; onLog?: (m: string) => void; estimateBytes?: number }
+  opts: { note?: string; onLog?: (m: string) => void; estimateBytes?: number; rowId?: string }
 ): Promise<BackupResult> {
   const log = (m: string) => opts.onLog?.(m)
   const projectId = project.id
@@ -707,14 +732,12 @@ async function createLocalBackup(
     }
 
     const outcome = backupOutcome(dbFailures, opts.note)
-    const row = await db.websiteBackup.create({
-      data: {
-        projectId,
-        filename,
-        sizeBytes,
-        ...outcome,
-        type: backupType,
-      },
+    const row = await saveBackupRow(opts, {
+      projectId,
+      filename,
+      sizeBytes,
+      ...outcome,
+      type: backupType,
     })
 
     log(
@@ -739,6 +762,9 @@ async function createLocalBackup(
     void replicateToDestinations(projectId, row.id, filename).catch((err) => {
       log(`Offsite copy failed (the local backup is unaffected): ${String(err)}`)
     })
+    // The platform's own off-site copy (encrypted, Bunny Storage). Queued
+    // here and uploaded in the background; the sweep retries failures.
+    await queueWebsiteOffsite(row.id)
 
     return {
       id: row.id,
@@ -753,15 +779,13 @@ async function createLocalBackup(
   } catch (err) {
     const msg = failureMessage(err, projectId)
     log(`Backup failed: ${msg}`)
-    const row = await db.websiteBackup.create({
-      data: {
-        projectId,
-        filename,
-        sizeBytes: 0,
-        status: 'failed',
-        type: backupType,
-        note: (opts.note ? `${opts.note} — ${msg}` : msg).slice(0, 500),
-      },
+    const row = await saveBackupRow(opts, {
+      projectId,
+      filename,
+      sizeBytes: 0,
+      status: 'failed',
+      type: backupType,
+      note: (opts.note ? `${opts.note} — ${msg}` : msg).slice(0, 500),
     })
     // Shown to the customer: no raw tar output, host paths or container names.
     return { id: row.id, filename, sizeBytes: 0, status: 'failed', message: msg }
@@ -783,6 +807,9 @@ export async function listBackups(projectId: string): Promise<BackupRow[]> {
     type: r.type,
     note: r.note,
     createdAt: r.createdAt.toISOString(),
+    offsiteStatus: r.offsiteStatus,
+    offsiteAt: r.offsiteAt ? r.offsiteAt.toISOString() : null,
+    localPresent: r.localPresent,
   }))
 }
 
@@ -941,6 +968,17 @@ export async function openBackupDownload(
       if (!s.isFile()) throw new Error('not a regular file')
       size = s.size
     } catch {
+      // Not on disk (local retention keeps only the newest few): stream the
+      // off-site copy, decrypted on the fly, when one is confirmed stored.
+      if (row.offsiteStatus === 'stored') {
+        try {
+          const source = await openOffsiteArchive(row)
+          return { stream: toWebStream(source), filename: row.filename, size: Number(row.sizeBytes) }
+        } catch (err) {
+          console.error(`[backups] off-site download of backup ${row.id} failed:`, err instanceof Error ? err.message : err)
+          throw new BackupDownloadError('The off-site copy of this backup could not be fetched. Try again in a few minutes.', 502)
+        }
+      }
       throw new BackupDownloadError('The backup archive is no longer on disk.', 404)
     }
     return {
@@ -1150,6 +1188,9 @@ async function restoreLocalBackup(
   project: {
     id: string
     serverId: string | null
+    deployPath?: string | null
+    containerName?: string | null
+    slug?: string | null
     server: { sshHost?: string | null } | null
     websiteDatabases: Array<{
       id: string
@@ -1158,19 +1199,38 @@ async function restoreLocalBackup(
       externalRef: string | null
     }>
   },
-  row: { id: string; filename: string },
+  row: { id: string; filename: string; offsiteStatus?: string | null; offsiteKey?: string | null },
   opts: { onLog?: (m: string) => void }
 ): Promise<{ ok: boolean; message: string }> {
   const log = (m: string) => opts.onLog?.(m)
   const projectId = project.id
-  const backupPath = path.join(BACKUP_DIR(projectId), row.filename)
-  const projectRoot = PROJECT_ROOT(projectId)
+  let backupPath = path.join(BACKUP_DIR(projectId), row.filename)
+  // Restore where the backup was taken from (createLocalBackup archives
+  // deployPath). This used to extract into PROJECT_ROOT, a panel-local folder
+  // the site does not run from, so a successful restore changed nothing live.
+  const projectRoot = project.deployPath || PROJECT_ROOT(projectId)
+  let cleanupFetched: (() => Promise<void>) | null = null
 
   try {
+    if (!isSafeBackupFilename(row.filename)) throw new Error('Backup file name is invalid')
+    const onDisk = await stat(backupPath).then((s) => s.isFile()).catch(() => false)
+    if (!onDisk) {
+      if (row.offsiteStatus !== 'stored') throw new Error('The backup archive is no longer on disk.')
+      log('Fetching the backup from off-site storage…')
+      const fetched = await materializeOffsiteBackup({ projectId, filename: row.filename, offsiteKey: row.offsiteKey ?? null })
+      cleanupFetched = fetched.cleanup
+      backupPath = fetched.archivePath
+    }
     await ensureDir(projectRoot)
 
     const creds: SshCredentials = await getServerCredentials(project.serverId!)
+    const appContainer = project.deployPath ? project.containerName || (project.slug ? `deployhub-${project.slug}` : null) : null
     await withConnection(creds, async (client) => {
+      // 0. Stop the app while its files are replaced (as the remote path does).
+      if (appContainer) {
+        log('Stopping the website…')
+        await exec(client, `docker stop ${shellQuote(appContainer)} 2>/dev/null; true`, { timeoutMs: 30000 })
+      }
       // 1. Clear the project root (preserve the dir itself).
       log(`Clearing ${projectRoot}…`)
       await exec(
@@ -1188,6 +1248,10 @@ async function restoreLocalBackup(
       )
       if (ex.exitCode !== 0) {
         throw new Error(`tar extract failed: ${(ex.stderr || ex.stdout).slice(0, 500)}`)
+      }
+      if (appContainer) {
+        log('Starting the website…')
+        await exec(client, `docker start ${shellQuote(appContainer)} 2>&1; true`, { timeoutMs: 30000 })
       }
     })
 
@@ -1220,6 +1284,8 @@ async function restoreLocalBackup(
     const msg = err instanceof Error ? err.message : String(err)
     log(`Restore FAILED: ${msg}`)
     return { ok: false, message: scrubInternals(msg) }
+  } finally {
+    await cleanupFetched?.()
   }
 }
 
@@ -1278,6 +1344,8 @@ export async function deleteBackup(
   await removeFromDestinations(projectId, row.filename).catch((err) => {
     console.error(`[backups] could not remove ${row.filename} from Drive:`, err)
   })
+  // And the platform's Bunny copy (a failed delete is queued for the sweep).
+  await deleteWebsiteOffsite(row).catch(() => {})
 
   await db.websiteBackup.delete({ where: { id: backupId } })
   return { ok: true, message: 'Backup deleted' }

@@ -79,6 +79,8 @@ import {
   ChevronDown,
   ChevronUp,
   ExternalLink,
+  Cloud,
+  CloudOff,
 } from 'lucide-react'
 import {
   Card,
@@ -275,6 +277,42 @@ interface WebsiteBackup {
   type: string // manual | scheduled | pre-deploy
   note?: string | null
   createdAt: string
+  /** Platform off-site copy: null | pending | uploading | stored | failed */
+  offsiteStatus?: string | null
+  offsiteAt?: string | null
+  /** false when only the off-site copy is left (download/restore still work). */
+  localPresent?: boolean
+}
+
+/** Small off-site state next to a backup. Nothing when off-site copies are not in use. */
+function OffsiteBadge({ b }: { b: WebsiteBackup }) {
+  if (b.status !== 'completed' && b.status !== 'partial') return null
+  const s = b.offsiteStatus
+  if (s === 'stored') {
+    return (
+      <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400" title={b.offsiteAt ? `Copied off-site ${formatDate(b.offsiteAt)}` : undefined}>
+        <Cloud className="size-3" aria-hidden />
+        Stored off-site{b.localPresent === false ? ' only' : ''}
+      </span>
+    )
+  }
+  if (s === 'pending' || s === 'uploading') {
+    return (
+      <span className="inline-flex items-center gap-1">
+        <Loader2 className="size-3 animate-spin" aria-hidden />
+        Uploading off-site
+      </span>
+    )
+  }
+  if (s === 'failed') {
+    return (
+      <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400" title="The local backup is fine. The off-site copy is retried automatically.">
+        <CloudOff className="size-3" aria-hidden />
+        Off-site copy failed
+      </span>
+    )
+  }
+  return null
 }
 
 interface FileEntry {
@@ -1416,30 +1454,53 @@ export function BackupsTab({ projectId }: { projectId: string }) {
   const [deleting, setDeleting] = useState(false)
 
   const [loadError, setLoadError] = useState<string | null>(null)
+  /** Backups started from this screen, to announce their result. */
+  const watching = useRef<Set<string>>(new Set())
 
-  const fetchBackups = useCallback(async () => {
-    setLoading(true)
-    setLoadError(null)
+  const fetchBackups = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true)
+      setLoadError(null)
+    }
     try {
       const res = await fetch(`/api/hosting/${projectId}/backups`, {
         headers: getAuthHeaders(),
       })
       const data = await res.json()
       if (res.ok) {
-        setBackups(data.backups || [])
-      } else {
+        const list: WebsiteBackup[] = data.backups || []
+        setBackups(list)
+        for (const id of [...watching.current]) {
+          const row = list.find((b) => b.id === id)
+          if (!row || row.status === 'running' || row.status === 'pending') continue
+          watching.current.delete(id)
+          if (row.status === 'completed') toast.success('Backup completed')
+          else if (row.status === 'partial') toast.warning(row.note || 'Backup completed without some databases')
+          else toast.error(row.note || 'The backup failed')
+        }
+      } else if (!silent) {
         setLoadError(data.error || `The server answered ${res.status}.`)
       }
     } catch {
-      setLoadError('Network error. Check your connection and try again.')
+      if (!silent) setLoadError('Network error. Check your connection and try again.')
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }, [projectId])
 
   useEffect(() => {
     fetchBackups()
   }, [fetchBackups])
+
+  // A backup (or its off-site upload) is in progress: poll quietly until it ends.
+  const busy = backups.some(
+    (b) => b.status === 'running' || b.status === 'pending' || b.offsiteStatus === 'pending' || b.offsiteStatus === 'uploading'
+  )
+  useEffect(() => {
+    if (!busy) return
+    const t = setInterval(() => void fetchBackups(true), 4000)
+    return () => clearInterval(t)
+  }, [busy, fetchBackups])
 
   const handleCreate = async () => {
     setCreating(true)
@@ -1451,11 +1512,12 @@ export function BackupsTab({ projectId }: { projectId: string }) {
       })
       const data = await res.json()
       if (res.ok && data.backup) {
-        toast.success('Backup created')
+        toast.success('Backup started. It runs in the background; you can leave this page.')
+        if (data.backup.id) watching.current.add(data.backup.id)
         setCreateOpen(false)
         setCreateNote('')
         setCreateType('manual')
-        fetchBackups()
+        fetchBackups(true)
       } else {
         toast.error(data.error || 'Failed to create backup')
       }
@@ -1610,9 +1672,13 @@ export function BackupsTab({ projectId }: { projectId: string }) {
               Database + files snapshots. One-click restore in case of emergency.
             </CardDescription>
           </div>
-          <Button size="sm" className={primaryBtn} onClick={() => setCreateOpen(true)}>
-            <Plus className="size-3.5 me-1" />
-            Create Backup
+          <Button size="sm" className={primaryBtn} onClick={() => setCreateOpen(true)} disabled={backups.some((b) => b.status === 'running')}>
+            {backups.some((b) => b.status === 'running') ? (
+              <Loader2 className="size-3.5 me-1 animate-spin" />
+            ) : (
+              <Plus className="size-3.5 me-1" />
+            )}
+            {backups.some((b) => b.status === 'running') ? 'Backup running…' : 'Create Backup'}
           </Button>
         </div>
       </CardHeader>
@@ -1646,6 +1712,10 @@ export function BackupsTab({ projectId }: { projectId: string }) {
                     <span>{formatBytes(b.sizeBytes)}</span>
                     <span aria-hidden>·</span>
                     <span title={formatDate(b.createdAt)}>{timeAgo(b.createdAt)}</span>
+                    {b.status === 'running' && (
+                      <span className="tabular-nums">· {Math.max(0, Math.round((Date.now() - new Date(b.createdAt).getTime()) / 1000))}s</span>
+                    )}
+                    <OffsiteBadge b={b} />
                     {b.note && (
                       <>
                         <span aria-hidden>·</span>
@@ -1656,7 +1726,7 @@ export function BackupsTab({ projectId }: { projectId: string }) {
                 </div>
                 <div className="flex shrink-0 flex-wrap items-center gap-1">
                   {/* A failed or empty backup has no archive: nothing to download or restore. */}
-                  {b.status !== 'failed' && Number(b.sizeBytes) > 0 && (
+                  {(b.status === 'completed' || b.status === 'partial') && Number(b.sizeBytes) > 0 && (
                   <>
                   <Button
                     variant="ghost"
@@ -1685,6 +1755,7 @@ export function BackupsTab({ projectId }: { projectId: string }) {
                   </Button>
                   </>
                   )}
+                  {b.status !== 'running' && (
                   <Button
                     variant="ghost"
                     size="sm"
@@ -1695,6 +1766,7 @@ export function BackupsTab({ projectId }: { projectId: string }) {
                     <Trash2 className="size-3.5 me-1" aria-hidden />
                     Delete
                   </Button>
+                  )}
                 </div>
               </li>
             ))}
@@ -1804,7 +1876,7 @@ export function BackupsTab({ projectId }: { projectId: string }) {
               Delete Backup
             </AlertDialogTitle>
             <AlertDialogDescription>
-              This permanently removes the backup file from disk. Continue?
+              This permanently removes the backup, including its off-site copy. Continue?
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

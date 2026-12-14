@@ -2,7 +2,8 @@ import { NextResponse } from 'next/server'
 import { authenticateRequest } from '@/lib/auth'
 import { requireProjectAccess } from '@/lib/project-access'
 import { logAudit } from '@/lib/audit'
-import { createBackup, listBackups } from '@/lib/vps'
+import { listBackups, isBackupRunning } from '@/lib/vps'
+import { startBackupJob } from '@/lib/backup-jobs'
 import { db } from '@/lib/db'
 
 /** At most this many backups per website in BACKUP_WINDOW_MS. */
@@ -14,8 +15,13 @@ const BACKUP_WINDOW_MS = 10 * 60 * 1000
  * =====================================
  *
  *   GET  /api/hosting/[id]/backups            — list all backups for the project
- *   POST /api/hosting/[id]/backups            — create a new backup
+ *   POST /api/hosting/[id]/backups            — start a new backup (202)
  *            body: { type?: 'manual' | 'pre-deploy', note?: string }
+ *
+ * The backup runs in the background (lib/backup-jobs): POST answers at once
+ * with the new row's id and status 'running'; the client polls GET (which
+ * also says whether a backup is running) until the row is completed,
+ * partial or failed. Each row carries its off-site state (offsiteStatus).
  */
 
 export async function GET(
@@ -30,8 +36,8 @@ export async function GET(
     const { id: projectId } = await params
     const access = await requireProjectAccess(decoded, projectId, 'view')
     if (!access.ok) return access.response
-    const backups = await listBackups(projectId)
-    return NextResponse.json({ backups })
+    const [backups, running] = await Promise.all([listBackups(projectId), isBackupRunning(projectId).catch(() => false)])
+    return NextResponse.json({ backups, running: running || backups.some((b) => b.status === 'running') })
   } catch (error) {
     console.error('List backups error:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
@@ -68,7 +74,7 @@ export async function POST(
     const type = body?.type === 'pre-deploy' ? 'pre-deploy' : 'manual'
     const note = typeof body?.note === 'string' ? body.note.slice(0, 500) : null
 
-    const result = await createBackup(projectId, { type, note })
+    const started = await startBackupJob(projectId, { type, note })
 
     await logAudit({
       userId: decoded.userId,
@@ -76,24 +82,17 @@ export async function POST(
       resource: 'project',
       resourceId: projectId,
       req: request,
-      metadata: { filename: result.filename, status: result.status },
+      status: started.ok ? 'success' : 'failure',
+      metadata: { backupId: started.backupId ?? null, status: started.ok ? 'running' : started.code },
     })
 
-    if (result.status === 'failed') {
-      return NextResponse.json({ error: result.message }, { status: 500 })
+    if (!started.ok) {
+      return NextResponse.json({ error: started.error, code: started.code }, { status: started.status })
     }
 
     return NextResponse.json(
-      {
-        backup: {
-          id: result.id,
-          filename: result.filename,
-          sizeBytes: result.sizeBytes,
-          status: result.status,
-          message: result.message,
-        },
-      },
-      { status: 201 }
+      { backup: { id: started.backupId, status: 'running', message: 'Backup started. It runs in the background.' } },
+      { status: 202 }
     )
   } catch (error) {
     const msg = 'Internal server error'
