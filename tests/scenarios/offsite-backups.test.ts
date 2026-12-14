@@ -17,7 +17,7 @@
  *   - console endpoints: Bunny overview (403 for customers / API keys),
  *     super-admin-only restore, bulk actions, customer sort, background backups
  */
-import { setDefaultTimeout, describe, it, expect, beforeAll, afterAll, beforeEach } from 'bun:test'
+import { setDefaultTimeout, describe, it, expect, beforeAll, afterAll, beforeEach, spyOn } from 'bun:test'
 setDefaultTimeout(30_000)
 import http from 'node:http'
 import { createHash, randomBytes } from 'node:crypto'
@@ -52,6 +52,7 @@ import {
   websiteObjectKey,
 } from '@/lib/offsite-backups'
 import { deleteBackup, pruneBackups, restoreBackup } from '@/lib/vps/backups'
+import * as vpsBackups from '@/lib/vps/backups'
 import { restoreFilesAndDatabases } from '@/lib/vps/backup-db-restore'
 import { backupJobPromise } from '@/lib/backup-jobs'
 import { buildOperatorDashboard } from '@/lib/operator-dashboard'
@@ -1038,6 +1039,15 @@ describe('console: Bunny overview, restore, bulk, sort, background backups', () 
   it('a customer backup runs in the background: 202 with a running row, then its result', async () => {
     const owner = await makeUser('off-bg')
     const p = await makeProject(owner.id) // not deployed: the background run fails cleanly
+    // Hold the background run until the "still running" checks are done:
+    // an undeployed site fails almost at once, and on a slow CI runner the
+    // job finished before the test could see it running (flaky).
+    const realCreate = vpsBackups.createBackup
+    let release!: () => void
+    const gate = new Promise<void>((r) => { release = r })
+    const held = spyOn(vpsBackups, 'createBackup').mockImplementation(
+      (async (...args: Parameters<typeof realCreate>) => { await gate; return realCreate(...args) }) as typeof realCreate
+    )
     const res = await customerBackups.POST(authed(owner.token, `/api/hosting/${p.id}/backups`, { method: 'POST', body: '{}' }), params({ id: p.id }))
     expect(res.status).toBe(202)
     const { backup } = await res.json()
@@ -1048,7 +1058,12 @@ describe('console: Bunny overview, restore, bulk, sort, background backups', () 
     // A second start while one runs: 409.
     expect((await customerBackups.POST(authed(owner.token, `/api/hosting/${p.id}/backups`, { method: 'POST', body: '{}' }), params({ id: p.id }))).status).toBe(409)
 
-    await backupJobPromise(backup.id)
+    release()
+    try {
+      await backupJobPromise(backup.id)
+    } finally {
+      held.mockRestore()
+    }
     const done = await db.websiteBackup.findUnique({ where: { id: backup.id } })
     expect(done!.status).toBe('failed')
     expect(done!.note).toContain('not been deployed')
