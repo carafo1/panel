@@ -14,6 +14,7 @@
 import { db } from '@/lib/db'
 import { getProjectResourceUsage } from '@/lib/vps/resources'
 import { notifyUsageOverLimit } from '@/lib/billing-notifications'
+import { findWebsiteSubscription } from '@/lib/plan-limits'
 
 export interface UsageTotals {
   diskMB: number
@@ -34,7 +35,8 @@ export interface LimitCheck {
   key: string
   label: string
   used: number
-  limit: number | null // null = unlimited
+  /** null = unlimited; 0 = not included (websites without a website plan). */
+  limit: number | null
   percent: number | null
   over: boolean
 }
@@ -113,11 +115,8 @@ export async function collectUsageForUser(userId: string): Promise<UsageTotals> 
 /** Capture and persist a snapshot for one customer. */
 export async function recordUsageSnapshot(userId: string) {
   const totals = await collectUsageForUser(userId)
-  const sub = await db.subscription.findFirst({
-    where: { userId, status: { in: ['active', 'trialing', 'past_due'] } },
-    orderBy: { createdAt: 'desc' },
-    select: { id: true },
-  })
+  // Hosting usage belongs to the website-hosting plan, not an email plan.
+  const sub = await findWebsiteSubscription(userId)
 
   return db.usageRecord.create({
     data: {
@@ -182,6 +181,10 @@ export async function collectAllUsage(): Promise<{
 export async function alertIfOverLimit(userId: string): Promise<boolean> {
   const limits = await checkPlanLimits(userId).catch(() => null)
   if (!limits || limits.overCount === 0) return false
+  // Websites on an account without a website plan show as "not included" in
+  // the panel; that is not an overage to email about every day.
+  const breaches = limits.checks.filter((c) => c.over && c.limit != null && c.limit > 0)
+  if (breaches.length === 0) return false
 
   const recent = await db.notification
     .findFirst({
@@ -197,9 +200,7 @@ export async function alertIfOverLimit(userId: string): Promise<boolean> {
   await notifyUsageOverLimit({
     userId,
     planName: limits.planName,
-    breaches: limits.checks
-      .filter((c) => c.over && c.limit != null)
-      .map((c) => ({ label: c.label, used: c.used, limit: c.limit! })),
+    breaches: breaches.map((c) => ({ label: c.label, used: c.used, limit: c.limit! })),
   }).catch(() => {})
   return true
 }
@@ -250,22 +251,30 @@ export async function resetUsage(opts: {
 }
 
 /**
- * Compare a customer's usage against their plan's limits.
- * A null limit means unlimited and is never "over".
+ * Compare a customer's usage against their website-hosting plan's limits.
+ *
+ * A null limit means unlimited and is never "over" (plans store unlimited as
+ * 0 or null; both come out as null here). Only a hosting plan sets these
+ * limits (lib/website-plan): without one the customer has no website
+ * allowance, reported as a single Websites check with limit 0, the same rule
+ * the create check (lib/plan-limits) and the new-website wizard apply.
  */
 export async function checkPlanLimits(userId: string): Promise<{
   planName: string | null
   checks: LimitCheck[]
   overCount: number
+  /** False when the customer has no website-hosting plan (website limit 0). */
+  websitesIncluded: boolean
 }> {
-  const sub = await db.subscription.findFirst({
-    where: { userId, status: { in: ['active', 'trialing', 'past_due'] } },
-    orderBy: { createdAt: 'desc' },
-    include: { plan: true },
-  })
+  const sub = await findWebsiteSubscription(userId)
   const usage = await getCurrentUsage(userId)
-  if (!sub?.plan || !usage) {
-    return { planName: sub?.plan?.name ?? null, checks: [], overCount: 0 }
+  if (!sub?.plan) {
+    const used = usage?.websites ?? (await db.project.count({ where: { userId, environment: 'production' } }))
+    const websites: LimitCheck = { key: 'websites', label: 'Websites', used, limit: 0, percent: null, over: used > 0 }
+    return { planName: null, checks: [websites], overCount: websites.over ? 1 : 0, websitesIncluded: false }
+  }
+  if (!usage) {
+    return { planName: sub.plan.name, checks: [], overCount: 0, websitesIncluded: true }
   }
 
   const p = sub.plan as unknown as Record<string, number | null>
@@ -283,18 +292,23 @@ export async function checkPlanLimits(userId: string): Promise<{
     ['subdomains', 'Subdomains', usage.subdomains, p.maxSubdomains ?? null],
   ]
 
-  const checks: LimitCheck[] = pairs.map(([key, label, used, limit]) => ({
-    key,
-    label,
-    used: round2(used),
-    limit,
-    percent: limit && limit > 0 ? round2((used / limit) * 100) : null,
-    over: limit != null && limit > 0 && used > limit,
-  }))
+  const checks: LimitCheck[] = pairs.map(([key, label, used, raw]) => {
+    // 0 and null both mean unlimited on a plan.
+    const limit = raw != null && raw > 0 ? raw : null
+    return {
+      key,
+      label,
+      used: round2(used),
+      limit,
+      percent: limit ? round2((used / limit) * 100) : null,
+      over: limit != null && used > limit,
+    }
+  })
 
   return {
     planName: sub.plan.name,
     checks,
     overCount: checks.filter((c) => c.over).length,
+    websitesIncluded: true,
   }
 }

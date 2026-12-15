@@ -5,6 +5,7 @@ import { ArrowUpRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useAppStore } from '@/store/app-store'
+import { NO_WEBSITE_PLAN_MESSAGE, pickWebsiteSubscription, websiteLimitOf } from '@/lib/website-plan'
 
 export interface PlanUsage {
   loading: boolean
@@ -14,6 +15,7 @@ export interface PlanUsage {
   limit: number | null
   /** Staff can create sites without a plan. */
   isStaff: boolean
+  /** No website-hosting plan: the website limit is 0 (an email plan does not count). */
   noPlan: boolean
   atLimit: boolean
 }
@@ -45,17 +47,16 @@ export function usePlanUsage(active: boolean): PlanUsage {
         const user = me?.user
         const role: string = user?.role ?? 'user'
         const isStaff = role === 'admin' || role === 'super_admin'
-        // Same rule as the server's limit check (lib/plan-limits): the newest
-        // subscription that is active, trialing or past due. "active" alone
-        // told a customer on a trial that they had no plan at all.
-        const sub = (user?.subscriptions ?? []).find((s: { status: string }) =>
-          ['active', 'trialing', 'past_due'].includes(s.status)
-        ) as { plan?: { name: string; projects: number } } | undefined
+        // Same rule as the server's limit check and the usage display
+        // (lib/website-plan): the newest active, trialing or past-due
+        // subscription on a website-hosting plan. An email plan never sets
+        // the website limit; without a hosting plan the limit is 0.
+        type Sub = { status: string; createdAt?: string; plan?: { name: string; projects: number; planType?: string; slug?: string } | null }
+        const sub = pickWebsiteSubscription((user?.subscriptions ?? []) as Sub[])
         // Only sites the customer owns count against their plan.
         const projects = (hosting?.projects ?? []) as Array<{ ownedByMe?: boolean }>
         const used = projects.filter((p) => p.ownedByMe !== false).length
-        const raw = sub?.plan?.projects
-        const limit = typeof raw === 'number' && raw > 0 ? raw : null
+        const limit = sub ? websiteLimitOf(sub.plan) : null
         setState({
           loading: false,
           planName: sub?.plan?.name ?? null,
@@ -103,11 +104,11 @@ export function PlanBlocker({ usage, onDone }: { usage: PlanUsage; onDone: () =>
   return (
     <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-4">
       <p className="text-sm font-medium">
-        {usage.noPlan ? 'You need a hosting plan first' : 'Your plan is full'}
+        {usage.noPlan ? NO_WEBSITE_PLAN_MESSAGE : 'Your plan is full'}
       </p>
       <p className="mt-1 text-sm text-muted-foreground">
         {usage.noPlan
-          ? 'Choose a plan and you can create your website straight away.'
+          ? 'Choose a website hosting plan and you can create your website straight away.'
           : `You are using all ${usage.limit} websites included in ${usage.planName}. Upgrade to add another, or remove a site you no longer need.`}
       </p>
       <Button

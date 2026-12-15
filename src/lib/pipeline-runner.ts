@@ -14,6 +14,7 @@
  * finished. `reconcileStaleRuns` rescues runs orphaned by a server restart.
  */
 import { db } from '@/lib/db'
+import { canDeployFromGit } from '@/lib/site-type'
 import { withConnection, exec } from '@/lib/vps/ssh'
 import { getServerCredentials } from '@/lib/vps/provisioner'
 import { BIND_SOURCE_GUARD, COMPOSE_ENV, composeProjectFlag } from '@/lib/vps/deploy-safety'
@@ -361,6 +362,26 @@ function gatesDeploys(pipeline: { status: string; triggerEvents: string }): bool
   return list.includes('deploy')
 }
 
+/** Project fields that decide whether its pipelines may run (lib/site-type). */
+export const PIPELINE_SITE_SELECT = {
+  deploymentMethod: true,
+  stack: true,
+  framework: true,
+  deploymentSource: true,
+  sourceProvider: true,
+  repoUrl: true,
+} as const
+
+/**
+ * Pipelines run only for websites that deploy from Git (canDeployFromGit, the
+ * GitHub panel's rule). A pipeline on another site is kept and listed, but it
+ * never runs: neither manually nor as a deploy gate.
+ */
+export async function projectCanRunPipelines(projectId: string): Promise<boolean> {
+  const project = await db.project.findUnique({ where: { id: projectId }, select: PIPELINE_SITE_SELECT })
+  return canDeployFromGit(project)
+}
+
 export interface PreDeployResult {
   ok: boolean
   ran: number
@@ -381,6 +402,9 @@ export async function runPreDeployChecks(
 ): Promise<PreDeployResult> {
   const log = (m: string) => opts.onLog?.(m)
   const out: PreDeployResult = { ok: true, ran: 0, failures: [] }
+
+  // A site that is not deployed from Git never runs its pipelines.
+  if (!(await projectCanRunPipelines(projectId))) return out
 
   const pipelines = await db.pipeline.findMany({ where: { projectId } })
   const gating = pipelines.filter(gatesDeploys)

@@ -3,7 +3,8 @@
 import { useState, useEffect } from 'react'
 import { useAuthStore } from '@/store/auth-store'
 import { useAppStore, type DashboardTab } from '@/store/app-store'
-import { runTitle, type RunPurpose } from '@/lib/site-type'
+import { deployStatusLabel, isSuccessfulRun, runTitle, withReplacedRuns, type RunPurpose } from '@/lib/site-type'
+import { NO_WEBSITE_PLAN_MESSAGE } from '@/lib/website-plan'
 import { Badge } from '@/components/ui/badge'
 import {
   LayoutDashboard,
@@ -52,7 +53,8 @@ interface HostingResource {
 
 interface UsageResponse {
   subscription: { planName: string | null; status: string } | null
-  quota: { planName: string | null; checks: QuotaCheck[]; overCount: number }
+  /** websitesIncluded false: no website-hosting plan, so a website limit of 0. */
+  quota: { planName: string | null; checks: QuotaCheck[]; overCount: number; websitesIncluded?: boolean }
   consumed: { diskMB: number; bandwidthMB: number; capturedAt: string } | null
   hosting: HostingResource[]
 }
@@ -128,8 +130,10 @@ export default function OverviewPanel() {
 
         const projCount = Array.isArray(projData.projects) ? projData.projects.length : 0
         const domCount = Array.isArray(domData.domains) ? domData.domains.length : 0
-        const allRuns: Array<{ id: string; status: string; createdAt: string; purpose?: RunPurpose; project?: { name: string } }> =
-          Array.isArray(depData.deployments) ? depData.deployments : []
+        // The API already marks replaced runs; withReplacedRuns keeps the
+        // "only the newest is Live" rule even if it did not.
+        const allRuns: Array<{ id: string; projectId?: string; status: string; createdAt: string; purpose?: RunPurpose; project?: { name: string } }> =
+          withReplacedRuns(Array.isArray(depData.deployments) ? depData.deployments : [])
         // Code deploys only: a WordPress install or settings change is not a
         // deployment (lib/site-type), so it is not counted or charted as one.
         const depList = allRuns.filter((d) => !d.purpose || d.purpose === 'deploy')
@@ -213,7 +217,8 @@ export default function OverviewPanel() {
             // success nor a failure yet.
             if (dep.status === 'failed' || dep.status === 'rolled_back') {
               dayEntry.failed++
-            } else if (dep.status === 'live') {
+            } else if (isSuccessfulRun(dep.status)) {
+              // Live now or replaced since: both were successful deploys.
               dayEntry.success++
             }
           }
@@ -312,8 +317,9 @@ export default function OverviewPanel() {
   // 99.9% for anyone with no deployments, so a brand-new account with nothing
   // hosted was shown "Uptime 99.9% — Excellent".
   // Over finished deploys only: one still building has no outcome yet.
-  const liveCount = deployments.filter((d) => d.status === 'live').length
-  const totalDep = deployments.filter((d) => d.status === 'live' || d.status === 'failed' || d.status === 'rolled_back').length
+  // A replaced deploy succeeded too, so it counts as a success.
+  const liveCount = deployments.filter((d) => isSuccessfulRun(d.status)).length
+  const totalDep = deployments.filter((d) => isSuccessfulRun(d.status) || d.status === 'failed' || d.status === 'rolled_back').length
   const successPct = totalDep > 0 ? Math.round((liveCount / totalDep) * 100) : null
 
   // Timeline icon/color per type
@@ -330,6 +336,9 @@ export default function OverviewPanel() {
 
   const statusBadge = (status: string) => {
     switch (status) {
+      case 'superseded':
+        // A deploy that was live and has been replaced by a newer one.
+        return <Badge variant="outline" className="text-[10px]">{deployStatusLabel(status)}</Badge>
       case 'live':
       case 'active':
       case 'completed':
@@ -570,6 +579,32 @@ export default function OverviewPanel() {
 
         {!usage ? (
           <p className="text-sm text-muted-foreground py-6 text-center">Loading usage…</p>
+        ) : usage.quota.websitesIncluded === false ? (
+          // No website-hosting plan (none, or an email plan only): the same
+          // rule and words as the new-website wizard and the create check.
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Layers className="size-4 text-muted-foreground" aria-hidden />
+                <span className="text-sm font-medium">Websites</span>
+              </div>
+              <span className="text-sm text-muted-foreground tabular-nums">
+                {(usage.quota.checks.find((c) => c.key === 'websites')?.used ?? 0) > 0
+                  ? `${usage.quota.checks.find((c) => c.key === 'websites')?.used} / not included`
+                  : 'Not included'}
+              </span>
+            </div>
+            <div className="rounded-lg border bg-muted/40 p-3">
+              <p className="text-sm">{NO_WEBSITE_PLAN_MESSAGE}</p>
+              <button
+                type="button"
+                onClick={() => setDashboardTab('billing')}
+                className="text-xs text-indigo-600 hover:text-indigo-700 dark:text-indigo-400 font-medium mt-1 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                See plans
+              </button>
+            </div>
+          </div>
         ) : usage.quota.checks.length === 0 ? (
           <div className="py-6 text-center">
             <CreditCard className="size-8 text-muted-foreground mx-auto mb-2" />
@@ -581,7 +616,8 @@ export default function OverviewPanel() {
         ) : (
           <div className="space-y-3.5">
             {usage.quota.checks.map((c) => {
-              const unlimited = c.limit === null || c.limit === 0
+              // null = unlimited; 0 never reaches here (websitesIncluded above).
+              const unlimited = c.limit === null
               const pct = unlimited ? 0 : Math.min(c.percent ?? 0, 100)
               const label = c.key === 'disk' ? 'Hosting Storage' : c.label
               return (

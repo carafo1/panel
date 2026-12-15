@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
 import { accessibleProjectsWhere, requireProjectAccess } from '@/lib/project-access'
+import { canDeployFromGit, PIPELINE_NOT_GIT_MESSAGE } from '@/lib/site-type'
+import { PIPELINE_SITE_SELECT, projectCanRunPipelines } from '@/lib/pipeline-runner'
 
 export async function GET(request: Request) {
   try {
@@ -32,7 +34,7 @@ export async function GET(request: Request) {
             id: true,
             name: true,
             slug: true,
-            framework: true,
+            ...PIPELINE_SITE_SELECT,
           },
         },
         runs: {
@@ -55,7 +57,11 @@ export async function GET(request: Request) {
         triggerEvents: p.triggerEvents,
         lastRunAt: p.lastRunAt?.toISOString() || null,
         lastRunStatus: p.lastRunStatus,
-        project: p.project,
+        project: { id: p.project.id, name: p.project.name, slug: p.project.slug, framework: p.project.framework },
+        // Existing pipelines on a site that is not deployed from Git stay
+        // listed (nothing is deleted) but never run; the UI says why.
+        canRun: canDeployFromGit(p.project),
+        blockedReason: canDeployFromGit(p.project) ? null : PIPELINE_NOT_GIT_MESSAGE,
         lastRun: p.runs[0]
           ? {
               id: p.runs[0].id,
@@ -117,6 +123,15 @@ export async function POST(request: Request) {
     // Verify the user may configure the project (owner, team developer+, admin)
     const access = await requireProjectAccess(decoded, String(projectId), 'configure')
     if (!access.ok) return access.response
+
+    // Same rule as the GitHub panel: only a site deployed from Git can have a
+    // pipeline. Anywhere else it would be a setting nothing obeys.
+    if (!(await projectCanRunPipelines(String(projectId)))) {
+      return NextResponse.json(
+        { error: PIPELINE_NOT_GIT_MESSAGE, code: 'pipeline_site_not_git' },
+        { status: 409 }
+      )
+    }
 
     // Validate stages is a valid JSON array
     let stagesJson: string

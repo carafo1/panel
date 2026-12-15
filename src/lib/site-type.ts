@@ -73,6 +73,102 @@ export function usesDeployPipeline(p: SiteTypeInput | null | undefined): boolean
   return !managedAppName(p) || isGitSourced(p)
 }
 
+/**
+ * Can this site be deployed from a Git repository? The GitHub panel and
+ * pipelines share this rule: a coded app (or a Git-sourced managed app) whose
+ * source is Git, or not chosen yet. A WordPress install or a site built from
+ * uploaded files is never rebuilt from a repository, so a repository
+ * connection or a pipeline on it would be a setting nothing obeys.
+ */
+export function canDeployFromGit(p: SiteTypeInput | null | undefined): boolean {
+  if (!p || !usesDeployPipeline(p)) return false
+  const source = (p.deploymentSource || '').toLowerCase()
+  return !source || source === 'git'
+}
+
+/** Why a pipeline on this site does not run, for people. */
+export const PIPELINE_NOT_GIT_MESSAGE =
+  'This website is not deployed from Git, so its pipelines do not run. Pipelines run only for websites deployed from a Git repository.'
+
+// ── Deployment status ──────────────────────────────────────────────────────
+//
+// A deployment that finished successfully is 'live'. When a newer one goes
+// live, the deployer marks the earlier ones 'superseded' ("Replaced"): only
+// one run of a project is serving the site at any time. Rows written before
+// that rule exist are corrected at read time by withReplacedRuns, so no data
+// migration is needed.
+
+/** Statuses of a run that finished successfully (serving now, or replaced since). */
+export const SUCCESSFUL_RUN_STATUSES: readonly string[] = ['live', 'superseded']
+
+/** Did this run finish successfully? True for the live run and replaced ones. */
+export function isSuccessfulRun(status: string | null | undefined): boolean {
+  return SUCCESSFUL_RUN_STATUSES.includes(status || '')
+}
+
+/** A deployment status in words: "Live", "Replaced", "Failed"… */
+export function deployStatusLabel(status: string | null | undefined): string {
+  switch (status) {
+    case 'live':
+      return 'Live'
+    case 'superseded':
+      return 'Replaced'
+    case 'failed':
+      return 'Failed'
+    case 'building':
+      return 'Building'
+    case 'deploying':
+      return 'Deploying'
+    case 'queued':
+      return 'Queued'
+    case 'rolled_back':
+      return 'Rolled back'
+    case 'cancelled':
+      return 'Cancelled'
+    default:
+      return status ? status.charAt(0).toUpperCase() + status.slice(1).replace(/_/g, ' ') : 'Unknown'
+  }
+}
+
+interface RunRow {
+  id: string
+  status: string
+  createdAt: string | Date
+  projectId?: string | null
+}
+
+/**
+ * Read-time fallback for history written before superseding existed: in each
+ * project only the newest 'live' run stays live, older 'live' ones read as
+ * 'superseded'. Rows keep their order; nothing else changes. Rows without a
+ * projectId are treated as one project (a single site's history).
+ *
+ * Works on any newest-first slice of a history as well as on a full one: the
+ * newest live run in a newest-first prefix is the newest live run overall.
+ */
+export function withReplacedRuns<T extends RunRow>(rows: T[]): T[] {
+  const newestLive = new Map<string, { id: string; at: number }>()
+  for (const r of rows) {
+    if (r.status !== 'live') continue
+    const key = r.projectId ?? ''
+    const at = new Date(r.createdAt).getTime()
+    const cur = newestLive.get(key)
+    if (!cur || at > cur.at || (at === cur.at && r.id > cur.id)) newestLive.set(key, { id: r.id, at })
+  }
+  return rows.map((r) =>
+    r.status === 'live' && newestLive.get(r.projectId ?? '')?.id !== r.id ? { ...r, status: 'superseded' } : r
+  )
+}
+
+/**
+ * Can the site be rolled back to this run? Only a replaced run with a real Git
+ * commit: the live one is already what is running, and a run without a commit
+ * names no version to return to.
+ */
+export function canRollBackTo(d: { status: string; commit?: string | null } | null | undefined): boolean {
+  return !!d && d.status === 'superseded' && shortCommit(d.commit) !== null
+}
+
 /** What one run (a Deployment row) did for this site. */
 export type RunPurpose = 'install' | 'apply' | 'deploy'
 
@@ -180,8 +276,8 @@ export function hasCompletedRun(p: {
   lastDeployment?: { status: string } | null
 }): boolean {
   if (p.lastDeployedAt) return true
-  if (p.lastDeployment?.status === 'live') return true
-  return (p.deployments || []).some((d) => d.status === 'live')
+  if (isSuccessfulRun(p.lastDeployment?.status)) return true
+  return (p.deployments || []).some((d) => isSuccessfulRun(d.status))
 }
 
 /**
@@ -197,7 +293,7 @@ export function runTitle(purpose: RunPurpose, status: string, app = 'WordPress')
     case 'apply':
       return inProgress ? 'Applying settings' : failed ? 'Applying settings failed' : 'Settings applied'
     default:
-      return inProgress ? 'Deploying' : failed ? 'Deploy failed' : status === 'live' ? 'Deployed' : 'Deploy'
+      return inProgress ? 'Deploying' : failed ? 'Deploy failed' : isSuccessfulRun(status) ? 'Deployed' : 'Deploy'
   }
 }
 

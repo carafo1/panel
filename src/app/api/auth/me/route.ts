@@ -97,6 +97,8 @@ export async function GET(request: Request) {
           currentPeriodStart: sub.currentPeriodStart,
           currentPeriodEnd: sub.currentPeriodEnd,
           cancelAtPeriodEnd: sub.cancelAtPeriodEnd,
+          // Newest first; the wizard picks the website plan by this (lib/website-plan).
+          createdAt: sub.createdAt,
           plan: sub.plan,
         })),
       },

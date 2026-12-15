@@ -3,7 +3,7 @@ import { db } from '@/lib/db'
 import { authenticateRequest } from '@/lib/auth'
 import { accessibleProjectsWhere } from '@/lib/project-access'
 import { publicUrlOrNull } from '@/lib/site-address'
-import { runPurpose } from '@/lib/site-type'
+import { runPurpose, withReplacedRuns } from '@/lib/site-type'
 
 export async function GET(request: Request) {
   try {
@@ -15,7 +15,7 @@ export async function GET(request: Request) {
       )
     }
 
-    const deployments = await db.deployment.findMany({
+    const rows = await db.deployment.findMany({
       // Deployments of every project the caller can see — their own and those
       // of every team they belong to.
       where: { project: accessibleProjectsWhere(decoded.userId) },
@@ -36,6 +36,9 @@ export async function GET(request: Request) {
       },
       orderBy: { createdAt: 'desc' },
     })
+    // Only the newest successful run of each site is "live"; older ones read
+    // as replaced, even if written before the deployer marked them so.
+    const deployments = withReplacedRuns(rows)
 
     // Each project's first run: a managed WordPress site's install. Every
     // deployment of every visible project is in this list, so the oldest one

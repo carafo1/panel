@@ -12,6 +12,7 @@ import type { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
 import { isBackupRunning } from '@/lib/vps/backups'
 import { siteHostname } from '@/lib/site-address'
+import { withReplacedRuns } from '@/lib/site-type'
 
 export const WEBSITE_STATUSES = ['running', 'stopped', 'error', 'suspended', 'deploying', 'creating'] as const
 export type WebsiteSort = 'created_desc' | 'created_asc' | 'name_asc' | 'deployed_desc' | 'owner_asc'
@@ -324,6 +325,8 @@ export async function websiteDetail(id: string) {
       address: siteHostname(p),
       plans: plans.get(p.user.id) ?? [],
       firstDeploymentId: firstDeployment?.id ?? null,
+      // Only the newest successful run is live; older ones read as replaced.
+      deployments: withReplacedRuns(p.deployments),
     },
     // sizeBytes is a BigInt column; JSON cannot carry a bigint.
     backups: websiteBackups.map((b) => ({ ...b, sizeBytes: Number(b.sizeBytes), offsiteBytes: b.offsiteBytes == null ? null : Number(b.offsiteBytes) })),

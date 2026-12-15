@@ -36,6 +36,7 @@
  */
 import crypto from 'crypto'
 import { db } from '@/lib/db'
+import { findWebsiteSubscription } from '@/lib/plan-limits'
 import { siteHostname } from '@/lib/site-address'
 import { internalSiteKey } from '@/lib/site-domain'
 import { generateVerificationToken, getServerIps, isPublicIpv4, VERIFY_PREFIX } from '@/lib/custom-domains'
@@ -85,11 +86,8 @@ export function stagingMode(p: {
 /** Plan feature check. Admins and users without a plan are not limited. */
 export async function planAllowsStaging(userId: string, role?: string): Promise<{ allowed: boolean; planName: string | null }> {
   if (role && isAdmin(role)) return { allowed: true, planName: null }
-  const sub = await db.subscription.findFirst({
-    where: { userId, status: { in: ['active', 'trialing', 'past_due'] } },
-    orderBy: { createdAt: 'desc' },
-    include: { plan: { select: { name: true, stagingEnvironment: true } } },
-  })
+  // The website-hosting plan only: an email plan never sets hosting limits.
+  const sub = await findWebsiteSubscription(userId)
   if (!sub?.plan) return { allowed: true, planName: null }
   return { allowed: sub.plan.stagingEnvironment, planName: sub.plan.name }
 }

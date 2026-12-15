@@ -62,7 +62,14 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { shortCommit, triggerShort } from '@/lib/site-type'
+import { canRollBackTo, shortCommit, triggerShort, withReplacedRuns } from '@/lib/site-type'
+
+/**
+ * POST /api/deployments/[id]/rollback answers 501 until the deployer can build
+ * a specific earlier commit, so the Rollback button stays hidden until then.
+ */
+const ROLLBACK_SUPPORTED: boolean = false
+import { useConfirmDialog } from '@/components/hosting/confirm-dialog'
 
 // ── Types ──────────────────────────────────────────────────────────────
 interface Deployment {
@@ -114,6 +121,8 @@ const STATUS_CONFIG: Record<string, { className: string; label: string }> = {
   building: { className: 'bg-indigo-100 text-indigo-700 border-indigo-200', label: 'Building' },
   deploying: { className: 'bg-indigo-100 text-indigo-700 border-indigo-200', label: 'Deploying' },
   live: { className: 'bg-indigo-100 text-indigo-700 border-indigo-200', label: 'Live' },
+  // Succeeded, then replaced by a newer deployment of the same site.
+  superseded: { className: 'bg-gray-100 text-gray-600 border-gray-200', label: 'Replaced' },
   failed: { className: 'bg-red-100 text-red-700 border-red-200', label: 'Failed' },
   rolled_back: { className: 'bg-gray-100 text-gray-600 border-gray-200', label: 'Rolled Back' },
 }
@@ -197,6 +206,7 @@ export function DeploymentsPanel() {
   /** Deployment the customer asked to roll back to; confirmed in a dialog first. */
   const [rollbackTarget, setRollbackTarget] = useState<DeploymentDetail | null>(null)
   const [deleteLoading, setDeleteLoading] = useState(false)
+  const [confirmDelete, deleteConfirmDialog] = useConfirmDialog()
   const [activeFilter, setActiveFilter] = useState('all')
   const [searchInput, setSearchInput] = useState('')
   const [searchQuery, setSearchQuery] = useState('') // debounced
@@ -214,7 +224,9 @@ export function DeploymentsPanel() {
   const fetchDeployments = useCallback(async () => {
     try {
       const data = await apiFetch<{ deployments: Deployment[] }>('/deployments')
-      const code = data.deployments.filter((d) => !d.purpose || d.purpose === 'deploy')
+      // The API marks replaced runs; this keeps "only the newest is Live" even
+      // if it did not.
+      const code = withReplacedRuns(data.deployments).filter((d) => !d.purpose || d.purpose === 'deploy')
       setManagedRuns(data.deployments.length - code.length)
       setDeployments(code)
     } catch {
@@ -388,14 +400,13 @@ export function DeploymentsPanel() {
   }, [selectedId, fetchDetail])
 
   const handleDelete = async (id: string) => {
-    if (
-      !window.confirm(
-        'Delete this deployment record?\n\nIt removes the build log and stage ' +
-          'history. The site itself is not touched.'
-      )
-    ) {
-      return
-    }
+    const ok = await confirmDelete({
+      title: 'Delete this deployment record?',
+      body: 'It removes the build log and stage history. The site itself is not touched.',
+      cta: 'Delete record',
+      destructive: true,
+    })
+    if (!ok) return
     setDeleteLoading(true)
     try {
       await apiFetch(`/deployments/${id}`, { method: 'DELETE' })
@@ -492,8 +503,12 @@ export function DeploymentsPanel() {
 
     // Only a real Git commit can be returned to (never a placeholder value).
     const targetCommit = shortCommit(rollbackTarget?.commit)
+    // Rollback is offered on a replaced deployment with a real commit, never
+    // on the live one (that is what is already running).
+    const canRollBack = ROLLBACK_SUPPORTED && canRollBackTo({ status: currentStatus, commit: detail.commit })
     return (
       <div className="space-y-4">
+        {deleteConfirmDialog}
         <AlertDialog
           open={!!rollbackTarget}
           onOpenChange={(open) => !open && !rollbackLoading && setRollbackTarget(null)}
@@ -598,9 +613,10 @@ export function DeploymentsPanel() {
                     </a>
                   </Button>
                 )}
-                {/* Only a successful deployment with a real commit is a version
-                    worth returning to; a failed one never ran. */}
-                {isLive && (
+                {/* Only a replaced deployment with a real commit is a version
+                    worth returning to: a failed one never ran, and the live
+                    one is what is running now. */}
+                {canRollBack && (
                   <Button
                     variant="outline"
                     size="sm"
@@ -829,6 +845,7 @@ export function DeploymentsPanel() {
         </div>
       </div>
 
+      {deleteConfirmDialog}
       {deployments.length === 0 ? (
         <Card>
           <CardContent className="flex flex-col items-center justify-center py-12 text-center">

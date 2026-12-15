@@ -5,6 +5,7 @@ import { requireProjectAccess } from '@/lib/project-access'
 import { publicUrlOrNull } from '@/lib/site-address'
 import { logScrubberFor } from '@/lib/log-scrub'
 import { isAdmin } from '@/lib/security'
+import { effectiveRunStatus } from '@/lib/deploy-history'
 
 export async function GET(
   request: Request,
@@ -44,6 +45,8 @@ export async function GET(
     const access = await requireProjectAccess(decoded, deployment.projectId, 'view')
     if (!access.ok) return access.response
     const scrub = await logScrubberFor(deployment.projectId, isAdmin(decoded.role))
+    // An older 'live' row with a newer live run of the same site was replaced.
+    const status = await effectiveRunStatus(deployment)
 
     return NextResponse.json({
       deployment: {
@@ -51,7 +54,7 @@ export async function GET(
         projectId: deployment.projectId,
         commit: deployment.commit,
         branch: deployment.branch,
-        status: deployment.status,
+        status,
         buildLog: scrub(deployment.buildLog),
         deployUrl: publicUrlOrNull(deployment.deployUrl),
         duration: deployment.duration,

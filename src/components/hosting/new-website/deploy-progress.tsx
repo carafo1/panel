@@ -83,7 +83,7 @@ const PHASES: Array<{ id: string; label: string; description: string; stages: st
   },
 ]
 
-const DONE_STATUSES = ['live', 'completed', 'success', 'succeeded']
+const DONE_STATUSES = ['live', 'superseded', 'completed', 'success', 'succeeded']
 
 /**
  * A WordPress site is installed, not built: the same phases in its words

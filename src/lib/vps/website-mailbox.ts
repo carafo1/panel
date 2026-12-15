@@ -4,16 +4,14 @@
  */
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { findWebsiteSubscription } from '@/lib/plan-limits'
 import { friendlyMailcowError, MAIL_SERVER_NOT_CONFIGURED } from '@/lib/mailcow'
 import type { MailboxPlanLimits } from './website-mailbox-policy'
 
 /** The owner's current plan limits for website mailboxes (null: no plan). */
 export async function ownerMailboxPlan(ownerId: string): Promise<MailboxPlanLimits | null> {
-  const sub = await db.subscription.findFirst({
-    where: { userId: ownerId, status: { in: ['active', 'trialing', 'past_due'] } },
-    orderBy: { createdAt: 'desc' },
-    include: { plan: true },
-  })
+  // The website-hosting plan only: an email plan never sets hosting limits.
+  const sub = await findWebsiteSubscription(ownerId)
   if (!sub?.plan) return null
   const p = sub.plan
   return {

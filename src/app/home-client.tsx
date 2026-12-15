@@ -92,7 +92,7 @@ function Dashboard() {
   const { user, logout, markEmailVerified } = useAuthStore()
   const t = useTranslations('shell')
   const tNav = useTranslations('nav')
-  const MOBILE_LABEL: Partial<Record<DashboardTab, string>> = { overview: 'mobileHome', deployments: 'mobileDeploy', assistant: 'mobileAi' }
+  const MOBILE_LABEL: Partial<Record<DashboardTab, string>> = { overview: 'mobileHome', hosting: 'mobileWebsites', assistant: 'mobileAi' }
 
   // Links from emails (?verify_token, ?email_change, ?team_invite) are
   // handled once by HomeClient (useEmailLinks) for signed-in and signed-out
@@ -141,11 +141,13 @@ function Dashboard() {
     )
   }
 
-  // Mobile bottom nav items (5 key tabs)
+  // Mobile bottom nav items (5 key tabs). Websites opens the website list
+  // (the Hosting tab), with the same icon the sidebar uses for it. It
+  // replaced a "Deploy" item: most sites are not deployed from Git, and the
+  // list was already a separate item, so one entry now covers both.
   const MOBILE_NAV_ITEMS: { id: DashboardTab; label: string; icon: React.ElementType }[] = [
     { id: 'overview', label: 'Home', icon: LayoutDashboard },
-    { id: 'hosting', label: 'Hosting', icon: Server },
-    { id: 'deployments', label: 'Deploy', icon: Rocket },
+    { id: 'hosting', label: 'Websites', icon: Server },
     { id: 'domains', label: 'Domains', icon: Globe },
     { id: 'settings', label: 'Settings', icon: Settings },
     { id: 'assistant', label: 'AI', icon: Sparkles },
@@ -312,7 +314,7 @@ function Dashboard() {
         </div>
 
         {/* Mobile Bottom Navigation */}
-        <nav className="fixed bottom-0 start-0 end-0 z-30 bg-card/95 backdrop-blur-sm border-t lg:hidden safe-area-inset-bottom transition-all duration-300">
+        <nav aria-label={t('mobileNav')} className="fixed bottom-0 start-0 end-0 z-30 bg-card/95 backdrop-blur-sm border-t lg:hidden safe-area-inset-bottom transition-all duration-300">
           <div className="flex items-center justify-around px-1 py-1">
             {MOBILE_NAV_ITEMS.map((item) => {
               const Icon = item.icon
@@ -320,6 +322,8 @@ function Dashboard() {
               return (
                 <button
                   key={item.id}
+                  type="button"
+                  aria-current={isActive ? 'page' : undefined}
                   onClick={() => setDashboardTab(item.id)}
                   className={`flex flex-col items-center justify-center gap-0.5 px-3 py-2 rounded-lg min-w-[56px] transition-all duration-200 mobile-nav-indicator ${
                     isActive
@@ -328,7 +332,7 @@ function Dashboard() {
                   }`}
                 >
                   <div className={`transition-transform duration-200 ${isActive ? 'scale-110' : ''}`}>
-                    <Icon className="size-5" />
+                    <Icon className="size-5" aria-hidden />
                   </div>
                   <span className="text-[10px] font-medium">{tNav(MOBILE_LABEL[item.id] ?? item.id)}</span>
                 </button>

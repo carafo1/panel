@@ -22,6 +22,29 @@ import {
 } from '@/components/ui/alert-dialog'
 import { cn } from '@/lib/utils'
 
+/**
+ * These dialogs open from code, not from a Radix Trigger, so Radix has no
+ * element to give focus back to on close and it would land on <body>.
+ * Remember what had focus when the dialog was requested and return there,
+ * so keyboard and screen-reader users stay where they were.
+ */
+function useFocusReturn() {
+  const opener = useRef<HTMLElement | null>(null)
+  const remember = useCallback(() => {
+    const el = typeof document !== 'undefined' ? document.activeElement : null
+    opener.current = el instanceof HTMLElement && el !== document.body ? el : null
+  }, [])
+  const onCloseAutoFocus = useCallback((e: Event) => {
+    const el = opener.current
+    opener.current = null
+    if (el && el.isConnected) {
+      e.preventDefault()
+      el.focus()
+    }
+  }, [])
+  return { remember, onCloseAutoFocus }
+}
+
 export interface ConfirmOptions {
   title: string
   body?: ReactNode
@@ -33,6 +56,7 @@ export interface ConfirmOptions {
 export function useConfirmDialog(): [(opts: ConfirmOptions) => Promise<boolean>, ReactNode] {
   const [opts, setOpts] = useState<ConfirmOptions | null>(null)
   const resolver = useRef<((v: boolean) => void) | null>(null)
+  const { remember: rememberFocus, onCloseAutoFocus: returnFocus } = useFocusReturn()
 
   const settle = useCallback((value: boolean) => {
     resolver.current?.(value)
@@ -43,15 +67,16 @@ export function useConfirmDialog(): [(opts: ConfirmOptions) => Promise<boolean>,
   const confirm = useCallback((next: ConfirmOptions) => {
     // A second request replaces the first, which counts as cancelled.
     resolver.current?.(false)
+    rememberFocus()
     setOpts(next)
     return new Promise<boolean>((resolve) => {
       resolver.current = resolve
     })
-  }, [])
+  }, [rememberFocus])
 
   const dialog = (
     <AlertDialog open={opts !== null} onOpenChange={(open) => !open && settle(false)}>
-      <AlertDialogContent>
+      <AlertDialogContent onCloseAutoFocus={returnFocus}>
         <AlertDialogHeader>
           <AlertDialogTitle>{opts?.title}</AlertDialogTitle>
           {opts?.body && <AlertDialogDescription>{opts.body}</AlertDialogDescription>}
@@ -89,6 +114,7 @@ export function useReasonDialog(): [(opts: ReasonOptions) => Promise<string | nu
   const [opts, setOpts] = useState<ReasonOptions | null>(null)
   const [reason, setReason] = useState('')
   const resolver = useRef<((v: string | null) => void) | null>(null)
+  const { remember: rememberFocus, onCloseAutoFocus: returnFocus } = useFocusReturn()
 
   const settle = useCallback((value: string | null) => {
     resolver.current?.(value)
@@ -99,19 +125,20 @@ export function useReasonDialog(): [(opts: ReasonOptions) => Promise<string | nu
 
   const ask = useCallback((next: ReasonOptions) => {
     resolver.current?.(null)
+    rememberFocus()
     setReason('')
     setOpts(next)
     return new Promise<string | null>((resolve) => {
       resolver.current = resolve
     })
-  }, [])
+  }, [rememberFocus])
 
   const min = opts?.minLength ?? 3
   const valid = reason.trim().length >= min
 
   const dialog = (
     <AlertDialog open={opts !== null} onOpenChange={(open) => !open && settle(null)}>
-      <AlertDialogContent>
+      <AlertDialogContent onCloseAutoFocus={returnFocus}>
         <AlertDialogHeader>
           <AlertDialogTitle>{opts?.title}</AlertDialogTitle>
           {opts?.body && <AlertDialogDescription>{opts.body}</AlertDialogDescription>}

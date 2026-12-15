@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
 import { requireProjectAccess } from '@/lib/project-access'
+import { canDeployFromGit, PIPELINE_NOT_GIT_MESSAGE } from '@/lib/site-type'
+import { PIPELINE_SITE_SELECT } from '@/lib/pipeline-runner'
 
 export async function GET(
   request: Request,
@@ -36,8 +38,8 @@ export async function GET(
             id: true,
             name: true,
             slug: true,
-            framework: true,
             status: true,
+            ...PIPELINE_SITE_SELECT,
           },
         },
         runs: {
@@ -69,7 +71,16 @@ export async function GET(
         triggerEvents: pipeline.triggerEvents,
         lastRunAt: pipeline.lastRunAt?.toISOString() || null,
         lastRunStatus: pipeline.lastRunStatus,
-        project: pipeline.project,
+        project: {
+          id: pipeline.project.id,
+          name: pipeline.project.name,
+          slug: pipeline.project.slug,
+          framework: pipeline.project.framework,
+          status: pipeline.project.status,
+        },
+        // Kept and listed, but it never runs on a site not deployed from Git.
+        canRun: canDeployFromGit(pipeline.project),
+        blockedReason: canDeployFromGit(pipeline.project) ? null : PIPELINE_NOT_GIT_MESSAGE,
         runs: pipeline.runs.map((r) => ({
           id: r.id,
           status: r.status,

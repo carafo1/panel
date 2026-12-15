@@ -16,6 +16,7 @@
  */
 import crypto from 'crypto'
 import { db } from '@/lib/db'
+import { findWebsiteSubscription } from '@/lib/plan-limits'
 import { isAdmin } from '@/lib/security'
 import { tldFromDomain } from '@/lib/pricing'
 import { isCustomDomainBacked } from '@/lib/mailcow-tenant'
@@ -39,11 +40,8 @@ export function zoneNameFor(host: string): string {
 
 async function planFeatures(ownerId: string, role?: string) {
   if (role && isAdmin(role)) return { cdn: true, underAttack: true, planName: null as string | null }
-  const sub = await db.subscription.findFirst({
-    where: { userId: ownerId, status: { in: ['active', 'trialing', 'past_due'] } },
-    orderBy: { createdAt: 'desc' },
-    include: { plan: { select: { name: true, cdnIntegration: true, ddosLevel: true } } },
-  })
+  // The website-hosting plan only: an email plan never sets hosting limits.
+  const sub = await findWebsiteSubscription(ownerId)
   if (!sub?.plan) return { cdn: true, underAttack: true, planName: null }
   return { cdn: sub.plan.cdnIntegration, underAttack: !!sub.plan.ddosLevel, planName: sub.plan.name }
 }

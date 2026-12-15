@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { authenticateRequestFresh } from '@/lib/auth'
 import { db } from '@/lib/db'
 import { getCurrentUsage, checkPlanLimits } from '@/lib/usage'
+import { findWebsiteSubscription } from '@/lib/plan-limits'
 import { getProjectResourceUsage } from '@/lib/vps/resources'
 
 /**
@@ -25,17 +26,12 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: 'Unauthorised' }, { status: 401 })
     }
 
+    // The plan shown here is the website-hosting plan (lib/website-plan): an
+    // email plan never sets website limits, even when it is newer.
     const [usage, limits, sub] = await Promise.all([
       getCurrentUsage(auth.userId),
       checkPlanLimits(auth.userId),
-      db.subscription.findFirst({
-        where: {
-          userId: auth.userId,
-          status: { in: ['active', 'trialing', 'past_due'] },
-        },
-        orderBy: { createdAt: 'desc' },
-        include: { plan: true },
-      }),
+      findWebsiteSubscription(auth.userId),
     ])
 
     // Live per-site container metrics. Best-effort: a stopped or unreachable
@@ -83,6 +79,8 @@ export async function GET(request: Request) {
         planName: limits.planName,
         checks: limits.checks,
         overCount: limits.overCount,
+        // False: no website-hosting plan, so a website limit of 0.
+        websitesIncluded: limits.websitesIncluded,
       },
       // ── Raw measured totals ────────────────────────────────────────
       consumed: usage

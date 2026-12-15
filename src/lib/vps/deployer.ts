@@ -46,11 +46,12 @@ import { uploadRoot } from '../migration/uploads'
 import { db } from '@/lib/db'
 import { STACK_DEFINITIONS, getStackDefinition } from '@/lib/stacks'
 import { isValidEnvKey, yamlQuoted, safeRuntimeVersion, safeDocumentRoot } from '@/lib/safe-values'
-import { runPreDeployChecks } from '@/lib/pipeline-runner'
+import { projectCanRunPipelines, runPreDeployChecks } from '@/lib/pipeline-runner'
 import { getDeploymentMethod, type DeploymentMethodId } from '@/lib/deployment-methods'
 import { encrypt, decrypt } from '@/lib/encryption'
 import { broadcastDeploymentLog, broadcastDeploymentStatus } from '@/lib/realtime'
 import { announceDeployment } from '@/lib/deploy-events'
+import { supersedePreviousLive } from '@/lib/deploy-history'
 import { siteUrl } from '@/lib/site-address'
 import { intendedSiteHost } from '@/lib/site-domain'
 import {
@@ -988,6 +989,7 @@ async function verifyHttpUpstream(
  * run as live that the panel had already given up on.
  */
 async function markDeploymentLive(
+  projectId: string,
   deploymentId: string,
   data: { buildLog: string; deployUrl: string | null; duration: number }
 ): Promise<boolean> {
@@ -995,7 +997,10 @@ async function markDeploymentLive(
     where: { id: deploymentId, status: { in: ACTIVE_DEPLOY_STATUSES } },
     data: { status: 'live', ...data },
   })
-  return res.count > 0
+  if (res.count === 0) return false
+  // Only one run serves the site: earlier live ones are now replaced.
+  await supersedePreviousLive(projectId, deploymentId)
+  return true
 }
 
 // ─── NEW: Method-based deploy pipeline ───────────────────────────────────
@@ -1118,6 +1123,7 @@ async function deployMethodProject(
         duration: Math.round((Date.now() - start) / 1000),
       },
     })
+    await supersedePreviousLive(projectId, deploymentId)
 
     return {
       ok: true,
@@ -1547,10 +1553,15 @@ async function deployMethodProject(
   // Count only pipelines that actually gate, so the stage is skipped (rather
   // than running and finding nothing) for a project whose pipelines are merely
   // active. See gatesDeploys in lib/pipeline-runner.
-  const gatingRows = await db.pipeline.findMany({
-    where: { projectId, status: 'active' },
-    select: { triggerEvents: true },
-  })
+  // A site not deployed from Git never runs its pipelines (lib/site-type
+  // canDeployFromGit), so they cannot gate its deploys either.
+  const pipelinesRun = await projectCanRunPipelines(projectId)
+  const gatingRows = pipelinesRun
+    ? await db.pipeline.findMany({
+        where: { projectId, status: 'active' },
+        select: { triggerEvents: true },
+      })
+    : []
   const gating = gatingRows.filter((p) => {
     try {
       const parsed = JSON.parse(p.triggerEvents)
@@ -1578,9 +1589,11 @@ async function deployMethodProject(
         if (res.ran > 0) stageLog(`All checks passed across ${res.ran} pipeline(s).`)
       })
     },
-    gating === 0
-      ? { skip: true, skipReason: 'No pipeline is set to gate deployments' }
-      : {}
+    !pipelinesRun
+      ? { skip: true, skipReason: 'Pipelines run only for websites deployed from Git' }
+      : gating === 0
+        ? { skip: true, skipReason: 'No pipeline is set to gate deployments' }
+        : {}
   )
 
   // Start container.
@@ -1856,7 +1869,7 @@ async function deployMethodProject(
     },
   })
 
-  const stillActive = await markDeploymentLive(deploymentId, {
+  const stillActive = await markDeploymentLive(projectId, deploymentId, {
     buildLog: buildLog.join('\n'),
     deployUrl: siteUrl(project),
     duration: Math.round((Date.now() - start) / 1000),
@@ -1975,6 +1988,7 @@ async function deployLegacyProject(
         duration: Math.round((Date.now() - start) / 1000),
       },
     })
+    await supersedePreviousLive(projectId, deploymentId)
     return {
       ok: true,
       projectId,
@@ -2210,7 +2224,7 @@ async function deployLegacyProject(
     },
   })
 
-  const stillActive = await markDeploymentLive(deploymentId, {
+  const stillActive = await markDeploymentLive(projectId, deploymentId, {
     buildLog: buildLog.join('\n'),
     deployUrl: siteUrl(project),
     duration: Math.round((Date.now() - start) / 1000),

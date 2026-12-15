@@ -23,7 +23,7 @@
     "settings": "الإعدادات",
     "assistant": "المساعد الذكي",
     "mobileHome": "الرئيسية",
-    "mobileDeploy": "النشر",
+    "mobileWebsites": "المواقع",
     "mobileAi": "المساعد"
   },
   "shell": {
@@ -38,7 +38,8 @@
     "closeMenu": "إغلاق القائمة",
     "rights": "© {year} Apsamo Panel. جميع الحقوق محفوظة.",
     "systemStatus": "حالة الأنظمة",
-    "helpCenter": "مركز المساعدة"
+    "helpCenter": "مركز المساعدة",
+    "mobileNav": "الأقسام الرئيسية"
   },
   "banners": {
     "serviceIssue": "مشكلة في الخدمة:",

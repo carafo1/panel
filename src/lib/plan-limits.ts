@@ -20,13 +20,37 @@
  *   - null or 0 on a limit column means UNLIMITED, matching the rest of the
  *     catalogue. Treating 0 as "none allowed" would lock out every plan whose
  *     unlimited resources are stored as 0.
- *   - No active subscription means no plan to enforce. Free/legacy accounts are
- *     not silently capped at someone else's numbers; that is a business
- *     decision, not something to infer here.
+ *   - Limits come from the customer's website-hosting plan only
+ *     (lib/website-plan): the newest active, trialing or past-due subscription
+ *     whose plan is a hosting plan. An email plan never changes them, even
+ *     when it is newer.
+ *   - Websites: no hosting plan means a limit of 0 ("Your plan doesn't
+ *     include websites"). Other resources: no hosting plan means nothing to
+ *     enforce, as before; they all belong to a website anyway.
  *   - Admins are never limited.
  */
 import { db } from './db'
 import { isAdmin } from './security'
+import {
+  LIVE_SUBSCRIPTION_STATUSES,
+  NO_WEBSITE_PLAN_CODE,
+  NO_WEBSITE_PLAN_MESSAGE,
+  pickWebsiteSubscription,
+} from './website-plan'
+
+/**
+ * The subscription whose plan sets the customer's hosting limits: the newest
+ * live one on a website-hosting plan, or null. Every place that used to pick
+ * "the newest live subscription" for a hosting limit goes through this.
+ */
+export async function findWebsiteSubscription(userId: string) {
+  const subs = await db.subscription.findMany({
+    where: { userId, status: { in: [...LIVE_SUBSCRIPTION_STATUSES] } },
+    orderBy: { createdAt: 'desc' },
+    include: { plan: true },
+  })
+  return pickWebsiteSubscription(subs)
+}
 
 /** Resources that can be capped by a plan, mapped to their Plan column. */
 export type LimitedResource =
@@ -127,14 +151,24 @@ export async function checkLimit(
     return { allowed: true, limit: null, used: 0, planName: null }
   }
 
-  const sub = await db.subscription.findFirst({
-    where: { userId, status: { in: ['active', 'trialing', 'past_due'] } },
-    orderBy: { createdAt: 'desc' },
-    include: { plan: true },
-  })
+  const sub = await findWebsiteSubscription(userId)
 
-  // No plan, nothing to enforce.
   if (!sub?.plan) {
+    // No website-hosting plan: no websites at all (limit 0).
+    if (resource === 'websites') {
+      const used = await countUsage(userId, resource)
+      return {
+        allowed: false,
+        limit: 0,
+        used,
+        planName: null,
+        response: Response.json(
+          { error: NO_WEBSITE_PLAN_MESSAGE, code: NO_WEBSITE_PLAN_CODE, resource, limit: 0, used },
+          { status: 403 }
+        ),
+      }
+    }
+    // Anything else: nothing to enforce.
     return { allowed: true, limit: null, used: 0, planName: null }
   }
 
@@ -239,11 +273,7 @@ export async function checkOverage(
 
   if (opts.role && isAdmin(opts.role)) return none
 
-  const sub = await db.subscription.findFirst({
-    where: { userId, status: { in: ['active', 'trialing', 'past_due'] } },
-    orderBy: { createdAt: 'desc' },
-    include: { plan: true },
-  })
+  const sub = await findWebsiteSubscription(userId)
   if (!sub?.plan) return none
 
   const rawLimit = (sub.plan as unknown as Record<string, unknown>)[

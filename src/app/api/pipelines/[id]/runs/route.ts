@@ -2,8 +2,10 @@ import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
 import { requireProjectAccess } from '@/lib/project-access'
+import { PIPELINE_NOT_GIT_MESSAGE } from '@/lib/site-type'
 import {
   executePipelineRun,
+  projectCanRunPipelines,
   queuedStageResults,
   reconcileStaleRuns,
   type PipelineStageDef,
@@ -119,6 +121,15 @@ export async function POST(
 
     const access = await requireProjectAccess(decoded, pipeline.projectId, 'deploy')
     if (!access.ok) return access.response
+
+    // Kept and listed, but a pipeline on a site that is not deployed from Git
+    // never runs (lib/site-type canDeployFromGit).
+    if (!(await projectCanRunPipelines(pipeline.projectId))) {
+      return NextResponse.json(
+        { error: PIPELINE_NOT_GIT_MESSAGE, code: 'pipeline_site_not_git' },
+        { status: 409 }
+      )
+    }
 
     if (pipeline.status !== 'active') {
       return NextResponse.json(

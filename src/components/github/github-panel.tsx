@@ -74,7 +74,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { apiFetch } from '@/store/auth-store'
-import { usesDeployPipeline } from '@/lib/site-type'
+import { canDeployFromGit } from '@/lib/site-type'
 
 // ─── Types ─────────────────────────────────────────────────────────
 
@@ -1441,8 +1441,7 @@ export default function GithubPanel() {
       // (lib/github-deploy-link). Existing connections stay listed so they
       // can still be disconnected.
       const gitCapable = (p: ProjectWithIntegration) =>
-        !!p.githubIntegration ||
-        (usesDeployPipeline(p) && (!p.deploymentSource || p.deploymentSource === 'git'))
+        !!p.githubIntegration || canDeployFromGit(p)
       setHiddenProjects(projectsWithIntegration.filter((p) => !gitCapable(p)).length)
       setProjects(projectsWithIntegration.filter(gitCapable))
     } catch {

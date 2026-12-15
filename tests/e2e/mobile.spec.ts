@@ -38,25 +38,29 @@ test('bottom navigation reaches the main sections without sideways scrolling', a
     await expect.poll(() => drawerIsOpen(page)).toBe(false)
   }
 
-  // The bottom bar is the last navigation landmark on the page.
-  const bottomNav = page.getByRole('navigation').last()
+  // The bottom bar is a named navigation landmark.
+  const bottomNav = page.getByRole('navigation', { name: 'Main sections' })
   await expect(bottomNav.getByRole('button', { name: 'Home' })).toBeVisible()
+  // Websites (the website list) replaced the old Deploy item; one entry only.
+  await expect(bottomNav.getByRole('button', { name: 'Deploy', exact: true })).toHaveCount(0)
+  await expect(bottomNav.getByRole('button', { name: 'Hosting', exact: true })).toHaveCount(0)
   await expectNoSidewaysScroll(page, 'Overview')
 
   for (const [label, title] of [
-    ['Hosting', 'Hosting'],
+    ['Websites', 'Hosting'],
     ['Domains', 'Domains'],
     ['Settings', 'Settings'],
     ['AI', 'AI Assistant'],
   ] as const) {
     await bottomNav.getByRole('button', { name: label, exact: true }).tap()
+    await expect(bottomNav.getByRole('button', { name: label, exact: true })).toHaveAttribute('aria-current', 'page')
     await expect(page.getByRole('main').getByRole('heading', { level: 2 }).first()).toHaveText(title)
     await page.waitForLoadState('networkidle')
     await expectNoSidewaysScroll(page, title)
     health.expectClean(`on ${title} at phone width`)
   }
 
-  await bottomNav.getByRole('button', { name: 'Hosting', exact: true }).tap()
+  await bottomNav.getByRole('button', { name: 'Websites', exact: true }).tap()
   await page.getByText(SITE.name).tap()
   await expect(page.getByRole('heading', { name: SITE.name })).toBeVisible()
   await page.waitForLoadState('networkidle')
