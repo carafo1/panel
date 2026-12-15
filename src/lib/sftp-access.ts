@@ -4,6 +4,7 @@
  */
 import crypto from 'crypto'
 import { db } from '@/lib/db'
+import { findWebsiteSubscription } from '@/lib/plan-limits'
 import { CONNECT_HOSTNAME } from '@/lib/brand-config'
 import { isAdmin } from '@/lib/security'
 import { parsePublicKey, SshKeyError } from '@/lib/ssh-keys'
@@ -82,11 +83,8 @@ function parseIds(raw: string): string[] {
 
 export async function planAllowsSsh(ownerId: string, role?: string) {
   if (role && isAdmin(role)) return { allowed: true, planName: null as string | null }
-  const sub = await db.subscription.findFirst({
-    where: { userId: ownerId, status: { in: ['active', 'trialing', 'past_due'] } },
-    orderBy: { createdAt: 'desc' },
-    include: { plan: { select: { name: true, sshAccess: true } } },
-  })
+  // The website-hosting plan only: an email plan never sets hosting limits.
+  const sub = await findWebsiteSubscription(ownerId)
   if (!sub?.plan) return { allowed: true, planName: null }
   return { allowed: sub.plan.sshAccess, planName: sub.plan.name }
 }

@@ -13,7 +13,24 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { EmptyState, ErrorState, InlineSpinner, StatusBadge, ToneBadge, fmtDate, fmtDateTime, relTime, useOperatorNav } from '../ui'
 import { fmtBytes, type WebsiteDetail } from './types'
-import { managedAppName, runPurpose, runTitle, shortCommit, triggerShort } from '@/lib/site-type'
+import { deployStatusLabel, managedAppName, runPurpose, runTitle, shortCommit, triggerShort } from '@/lib/site-type'
+
+/** A deployment's status: only the newest successful run is "Live"; older ones are "Replaced". */
+function DeployStatusBadge({ status }: { status: string }) {
+  const tone =
+    status === 'live'
+      ? 'success'
+      : status === 'failed' || status === 'rolled_back'
+        ? 'danger'
+        : status === 'building' || status === 'deploying' || status === 'queued'
+          ? 'warning'
+          : 'neutral'
+  return (
+    <ToneBadge tone={tone} title={status === 'superseded' ? 'Succeeded, then replaced by a newer deployment' : undefined}>
+      {deployStatusLabel(status)}
+    </ToneBadge>
+  )
+}
 
 type Props = { data: WebsiteDetail }
 
@@ -64,7 +81,7 @@ export function DeploymentsTab({ data, pipeline = true }: Props & { pipeline?: b
       <ul className="divide-y rounded-lg border text-sm">
         {w.deployments.map((d) => (
           <li key={d.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5">
-            <StatusBadge status={d.status} />
+            <DeployStatusBadge status={d.status} />
             {pipeline ? (
               <span className="font-mono text-xs">
                 {d.branch}

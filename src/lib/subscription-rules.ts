@@ -31,18 +31,10 @@ export const PLAN_CHANGEABLE_STATUSES = ['active', 'trialing'] as const
 /** Invoice type for a prorated upgrade that applies only once it is paid. */
 export const PLAN_CHANGE_INVOICE_TYPE = 'plan_change'
 
-export type ProductType = 'hosting' | 'email' | 'domain'
-
-/** Known email plan slugs, for rows created before Plan.planType existed. */
-const LEGACY_EMAIL_SLUG = /(^email[-_])|([-_]email$)/i
-
-/** The product family a plan belongs to. */
-export function productTypeOf(plan: { planType?: string | null; slug?: string | null } | null | undefined): ProductType {
-  const t = (plan?.planType || '').toLowerCase()
-  if (t === 'email' || t === 'domain') return t
-  if (plan?.slug && LEGACY_EMAIL_SLUG.test(plan.slug)) return 'email'
-  return 'hosting'
-}
+// The product family of a plan lives in lib/website-plan (pure, so the
+// new-website wizard can use the same rule); re-exported for existing callers.
+import { productTypeOf, type ProductType } from '@/lib/website-plan'
+export { productTypeOf, type ProductType }
 
 /**
  * True only for a subscription Stripe really bills. Checkout used to stamp a

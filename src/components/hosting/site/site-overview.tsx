@@ -138,7 +138,9 @@ function UsageBar({ label, used, total, unit }: { label: string; used: number; t
 }
 
 const DEPLOY_WORDS: Record<string, { text: string; tone: Tone }> = {
-  live: { text: 'Succeeded', tone: 'ok' },
+  live: { text: 'Live', tone: 'ok' },
+  // Succeeded, then replaced by a newer deployment.
+  superseded: { text: 'Replaced', tone: 'muted' },
   failed: { text: 'Failed', tone: 'bad' },
   building: { text: 'In progress', tone: 'warn' },
   deploying: { text: 'In progress', tone: 'warn' },

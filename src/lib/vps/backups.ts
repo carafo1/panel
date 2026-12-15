@@ -35,6 +35,7 @@ import { createReadStream } from 'fs'
 import { copyFile, stat } from 'fs/promises'
 import type { Readable } from 'stream'
 import { db } from '@/lib/db'
+import { findWebsiteSubscription } from '@/lib/plan-limits'
 import { encrypt, decrypt } from '@/lib/encryption'
 import {
   withConnection,
@@ -1495,14 +1496,8 @@ export async function pruneBackups(
   })
   if (!project) return { deleted: 0, retainedDays: null, maxKept: null, policy: 'none' }
 
-  const sub = await db.subscription.findFirst({
-    where: {
-      userId: project.userId,
-      status: { in: ['active', 'trialing', 'past_due'] },
-    },
-    orderBy: { createdAt: 'desc' },
-    include: { plan: true },
-  })
+  // The website-hosting plan only: an email plan never sets hosting limits.
+  const sub = await findWebsiteSubscription(project.userId)
 
   const retentionDays = sub?.plan?.backupRetentionDays ?? null
   const maxBackups = sub?.plan?.maxBackups ?? null

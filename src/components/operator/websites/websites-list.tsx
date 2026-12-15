@@ -28,7 +28,7 @@ import {
   relTime,
   useOperatorNav,
 } from '../ui'
-import { siteTypeLabel } from '@/lib/site-type'
+import { isSuccessfulRun, siteTypeLabel } from '@/lib/site-type'
 import { fmtMB, type WebsiteListResponse, type WebsiteRow } from './types'
 
 const SORTS = [
@@ -73,7 +73,7 @@ function Deploy({ w }: { w: WebsiteRow }) {
   if (!w.lastDeploy) return <span className="text-xs text-muted-foreground">Never</span>
   return (
     <span className="flex items-center gap-1.5 whitespace-nowrap text-xs" title={fmtDateTime(w.lastDeploy.at)}>
-      {w.lastDeploy.status !== 'live' && <StatusBadge status={w.lastDeploy.status} />}
+      {!isSuccessfulRun(w.lastDeploy.status) && <StatusBadge status={w.lastDeploy.status} />}
       <span className="text-muted-foreground">{relTime(w.lastDeploy.at)}</span>
     </span>
   )

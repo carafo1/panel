@@ -23,7 +23,7 @@
     "settings": "Settings",
     "assistant": "AI Assistant",
     "mobileHome": "Home",
-    "mobileDeploy": "Deploy",
+    "mobileWebsites": "Websites",
     "mobileAi": "AI"
   },
   "shell": {
@@ -38,7 +38,8 @@
     "closeMenu": "Close menu",
     "rights": "© {year} Apsamo Panel. All rights reserved.",
     "systemStatus": "System status",
-    "helpCenter": "Help center"
+    "helpCenter": "Help center",
+    "mobileNav": "Main sections"
   },
   "banners": {
     "serviceIssue": "Service issue:",

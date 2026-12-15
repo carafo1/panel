@@ -11,7 +11,10 @@
  *
  *   - The LIVE deployment cannot be deleted. It is the record of what is
  *     actually running; removing it would leave the panel unable to say what
- *     is deployed, and the deploy history is what rollback reads.
+ *     is deployed, and the deploy history is what rollback reads. Only the
+ *     newest successful run is live: an older one was replaced (status
+ *     'superseded', or an old 'live' row with a newer live run, see
+ *     lib/deploy-history) and is not serving the site.
  *   - The most recent successful deployment cannot be deleted while it is the
  *     only rollback target. Deleting the thing you would roll back TO is a
  *     decision people make at the worst possible moment.
@@ -24,6 +27,7 @@ import { authenticateRequest } from '@/lib/auth'
 import { logAudit } from '@/lib/audit'
 import { requireProjectAccess } from '@/lib/project-access'
 import { withRateLimit } from '@/lib/rate-limit'
+import { effectiveRunStatus } from '@/lib/deploy-history'
 
 async function deleteHandler(
   request: Request,
@@ -56,7 +60,10 @@ async function deleteHandler(
   const access = await requireProjectAccess(user, deployment.projectId, 'deploy')
   if (!access.ok) return access.response
 
-  if (deployment.status === 'live') {
+  // A replaced run (even one still stored as 'live' from before superseding
+  // existed) is not serving the site, so only the current live one is kept.
+  const status = await effectiveRunStatus(deployment)
+  if (status === 'live') {
     return NextResponse.json(
       {
         error:
@@ -68,7 +75,7 @@ async function deleteHandler(
     )
   }
 
-  if (deployment.status === 'building' || deployment.status === 'deploying') {
+  if (status === 'building' || status === 'deploying') {
     return NextResponse.json(
       {
         error: 'This deployment is still running. Wait for it to finish.',
@@ -80,12 +87,12 @@ async function deleteHandler(
 
   // Keep at least one rollback target. Someone tidying up should not be able to
   // remove the only thing they could roll back to.
-  if (deployment.status === 'rolled_back' || deployment.status === 'succeeded') {
+  if (status === 'rolled_back' || status === 'succeeded' || status === 'superseded') {
     const others = await db.deployment.count({
       where: {
         projectId: deployment.projectId,
         id: { not: deployment.id },
-        status: { in: ['live', 'rolled_back', 'succeeded'] },
+        status: { in: ['live', 'superseded', 'rolled_back', 'succeeded'] },
       },
     })
     if (others === 0) {
@@ -113,7 +120,7 @@ async function deleteHandler(
     metadata: {
       projectId: deployment.projectId,
       project: deployment.project?.name,
-      status: deployment.status,
+      status,
       createdAt: deployment.createdAt,
     },
   }).catch(() => {})

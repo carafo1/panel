@@ -49,7 +49,9 @@ import {
   Zap,
   GripVertical,
   RotateCcw,
+  AlertTriangle,
 } from 'lucide-react'
+import { canDeployFromGit, PIPELINE_NOT_GIT_MESSAGE, type SiteTypeInput } from '@/lib/site-type'
 import {
   Card,
   CardContent,
@@ -166,6 +168,9 @@ interface Pipeline {
   lastRunAt?: string | null
   lastRunStatus?: string | null
   project: PipelineProject
+  /** False for a pipeline on a site not deployed from Git: kept, never run. */
+  canRun?: boolean
+  blockedReason?: string | null
   lastRun?: {
     id: string
     status: string
@@ -178,10 +183,9 @@ interface Pipeline {
   updatedAt: string
 }
 
-interface Project {
+interface Project extends SiteTypeInput {
   id: string
   name: string
-  subdomain: string
   status: string
 }
 
@@ -437,6 +441,27 @@ function PipelineStatusBadge({ status }: { status: string }) {
       <span className={`size-1.5 rounded-full ${getStatusColor(status)}`} />
       {c.label}
     </span>
+  )
+}
+
+// ── Not deployed from Git ────────────────────────────────────────────
+
+/**
+ * Shown on a pipeline whose website is not deployed from Git. The pipeline is
+ * kept (nothing is deleted) but never runs, manually or as a deploy gate.
+ */
+function PipelineBlockedNote({ reason, compact = false }: { reason?: string | null; compact?: boolean }) {
+  return (
+    <p
+      className={`flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300 ${
+        compact ? 'mt-2 px-2.5 py-1.5 text-xs' : 'px-3 py-2.5 text-sm'
+      }`}
+    >
+      <AlertTriangle className={compact ? 'mt-px size-3.5 shrink-0' : 'mt-0.5 size-4 shrink-0'} aria-hidden />
+      <span>
+        <span className="font-medium">Won’t run.</span> {reason || PIPELINE_NOT_GIT_MESSAGE}
+      </span>
+    </p>
   )
 }
 
@@ -1578,8 +1603,17 @@ export default function PipelinesPanel() {
     }
   }
 
+  // Only websites deployed from Git can have pipelines (the GitHub panel's
+  // rule, lib/site-type canDeployFromGit).
+  const gitProjects = projects.filter((p) => canDeployFromGit(p))
+  const hiddenProjects = projects.length - gitProjects.length
+
   // ── Trigger manual run ─────────────────────────────────────────────
   const handleTriggerRun = async (pipeline: Pipeline) => {
+    if (pipeline.canRun === false) {
+      toast.error('This pipeline cannot run', { description: pipeline.blockedReason || PIPELINE_NOT_GIT_MESSAGE })
+      return
+    }
     if (pipeline.status !== 'active') {
       toast.error('Pipeline must be active to trigger a run')
       return
@@ -1744,6 +1778,7 @@ export default function PipelinesPanel() {
                           {stages.length} stage{stages.length !== 1 ? 's' : ''}
                         </span>
                       </div>
+                      {pipeline.canRun === false && <PipelineBlockedNote reason={pipeline.blockedReason} compact />}
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
@@ -1781,7 +1816,7 @@ export default function PipelinesPanel() {
                             <Eye className="size-3.5 me-2" />
                             View Details
                           </DropdownMenuItem>
-                          {pipeline.status === 'active' && (
+                          {pipeline.status === 'active' && pipeline.canRun !== false && (
                             <DropdownMenuItem
                               onClick={(e) => {
                                 e.stopPropagation()
@@ -1825,15 +1860,17 @@ export default function PipelinesPanel() {
                               Resume
                             </DropdownMenuItem>
                           )}
-                          <DropdownMenuItem
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              handleDuplicatePipeline(pipeline)
-                            }}
-                          >
-                            <Copy className="size-3.5 me-2" />
-                            Duplicate
-                          </DropdownMenuItem>
+                          {pipeline.canRun !== false && (
+                            <DropdownMenuItem
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                handleDuplicatePipeline(pipeline)
+                              }}
+                            >
+                              <Copy className="size-3.5 me-2" />
+                              Duplicate
+                            </DropdownMenuItem>
+                          )}
                           <DropdownMenuItem
                             className="text-red-600 focus:text-red-600"
                             onClick={(e) => {
@@ -1945,7 +1982,8 @@ export default function PipelinesPanel() {
                 <Button
                   size="sm"
                   onClick={() => handleTriggerRun(selectedPipeline)}
-                  disabled={triggeringRun}
+                  disabled={triggeringRun || selectedPipeline.canRun === false}
+                  title={selectedPipeline.canRun === false ? (selectedPipeline.blockedReason ?? PIPELINE_NOT_GIT_MESSAGE) : undefined}
                   className="bg-indigo-600 hover:bg-indigo-700 h-8"
                 >
                   {triggeringRun ? (
@@ -1983,10 +2021,12 @@ export default function PipelinesPanel() {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem onClick={() => handleDuplicatePipeline(selectedPipeline)}>
-                  <Copy className="size-3.5 me-2" />
-                  Duplicate
-                </DropdownMenuItem>
+                {selectedPipeline.canRun !== false && (
+                  <DropdownMenuItem onClick={() => handleDuplicatePipeline(selectedPipeline)}>
+                    <Copy className="size-3.5 me-2" />
+                    Duplicate
+                  </DropdownMenuItem>
+                )}
                 <DropdownMenuItem
                   className="text-red-600 focus:text-red-600"
                   onClick={() => {
@@ -2001,6 +2041,8 @@ export default function PipelinesPanel() {
             </DropdownMenu>
           </div>
         </div>
+
+        {selectedPipeline.canRun === false && <PipelineBlockedNote reason={selectedPipeline.blockedReason} />}
 
         {/* Pipeline Info + Trigger Config */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -2367,7 +2409,7 @@ export default function PipelinesPanel() {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            {selectedPipeline?.status === 'active' && selectedPipeline && (
+            {selectedPipeline?.status === 'active' && selectedPipeline && selectedPipeline.canRun !== false && (
               <Button
                 size="sm"
                 onClick={() => handleTriggerRun(selectedPipeline)}
@@ -2569,18 +2611,25 @@ export default function PipelinesPanel() {
                   <SelectValue placeholder="Select a project" />
                 </SelectTrigger>
                 <SelectContent>
-                  {projects.map((project) => (
+                  {gitProjects.map((project) => (
                     <SelectItem key={project.id} value={project.id}>
                       {project.name}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
-              {projects.length === 0 && (
+              {gitProjects.length === 0 ? (
                 <p className="text-xs text-muted-foreground">
-                  No projects found. Create a project first in the Hosting section.
+                  {hiddenProjects > 0
+                    ? 'None of your websites is deployed from Git. Pipelines run only for websites deployed from a Git repository.'
+                    : 'No websites yet. Create a website deployed from Git first, in Hosting.'}
                 </p>
-              )}
+              ) : hiddenProjects > 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  {hiddenProjects === 1 ? '1 website is' : `${hiddenProjects} websites are`} not listed: pipelines run only
+                  for websites deployed from Git.
+                </p>
+              ) : null}
             </div>
             <div className="space-y-2">
               <Label htmlFor="pipeline-desc">Description (optional)</Label>

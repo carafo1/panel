@@ -138,7 +138,7 @@ export function WebsiteActions({ data, reload }: { data: WebsiteDetail; reload: 
               onClick={() =>
                 void run('stop', {
                   title: `Stop ${w.name}?`,
-                  body: 'The site goes offline. The customer can start it again themselves. To keep it offline, suspend it instead.',
+                  body: 'Visitors will see it offline until it is started again. The customer can start it themselves; to keep it offline, suspend it instead.',
                   cta: 'Stop website',
                   destructive: true,
                   placeholder,

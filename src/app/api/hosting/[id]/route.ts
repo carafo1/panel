@@ -10,6 +10,7 @@ import { emitWebhookEvent } from '@/lib/webhook-delivery'
 import { validateGitUrl } from '@/lib/vps/deploy-safety'
 import { toggleSsl } from '@/lib/vps/ssl'
 import { siteHostname, publicUrlOrNull } from '@/lib/site-address'
+import { withReplacedRuns } from '@/lib/site-type'
 
 export async function GET(
   request: Request,
@@ -209,7 +210,8 @@ export async function GET(
           storageGB: project.server.storageGB,
         } : null,
         firstDeploymentId: firstDeployment?.id ?? null,
-        deployments: project.deployments.map((d) => ({
+        // Only the newest successful run is live; older ones read as replaced.
+        deployments: withReplacedRuns(project.deployments).map((d) => ({
           id: d.id,
           commit: d.commit,
           branch: d.branch,

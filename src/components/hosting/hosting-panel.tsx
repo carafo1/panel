@@ -92,6 +92,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuLabel,
 } from '@/components/ui/dropdown-menu'
+import { useConfirmDialog } from '@/components/hosting/confirm-dialog'
 
 // Types
 interface Project {
@@ -274,6 +275,7 @@ function statusColor(status: string) {
       return 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400'
     case 'stopped':
     case 'rolled_back':
+    case 'superseded':
       return 'bg-gray-100 text-gray-600 dark:bg-gray-800/30 dark:text-gray-400'
     case 'error':
     case 'failed':
@@ -329,6 +331,9 @@ function deployStatusIcon(status: string) {
   switch (status) {
     case 'live':
       return <CheckCircle2 className="size-4 text-indigo-500" />
+    case 'superseded':
+      // Succeeded, then replaced by a newer deployment.
+      return <CheckCircle2 className="size-4 text-muted-foreground" />
     case 'building':
     case 'deploying':
       return <Loader2 className="size-4 text-yellow-500 animate-spin" />
@@ -757,6 +762,8 @@ export default function HostingPanel() {
   const [bulkAction, setBulkAction] = useState<'deploy' | 'stop' | 'restart' | 'delete' | null>(null)
   const [bulkLoading, setBulkLoading] = useState(false)
   const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = useState(false)
+  // Stopping takes sites offline, so a bulk stop is confirmed first.
+  const [confirmBulk, bulkConfirmDialog] = useConfirmDialog()
   /** Bulk delete: the name typed for each selected website, by id. */
   const [bulkConfirmNames, setBulkConfirmNames] = useState<Record<string, string>>({})
 
@@ -872,6 +879,27 @@ export default function HostingPanel() {
     if (action === 'delete') {
       setBulkDeleteConfirmOpen(true)
       return
+    }
+
+    if (action === 'stop') {
+      const n = ids.length
+      const one = n === 1 ? projects.find((p) => p.id === ids[0]) : undefined
+      const ok = await confirmBulk(
+        one
+          ? {
+              title: `Stop ${one.name}?`,
+              body: 'Visitors will see it offline until you start it again.',
+              cta: 'Stop website',
+              destructive: true,
+            }
+          : {
+              title: `Stop ${n} websites?`,
+              body: 'Visitors will see them offline until you start them again.',
+              cta: `Stop ${n} websites`,
+              destructive: true,
+            }
+      )
+      if (!ok) return
     }
 
     setBulkLoading(true)
@@ -1373,6 +1401,8 @@ export default function HostingPanel() {
           setImportsKey((k) => k + 1)
         }}
       />
+
+      {bulkConfirmDialog}
 
       {/* Bulk Delete Confirmation */}
       <AlertDialog

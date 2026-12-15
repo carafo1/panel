@@ -137,6 +137,7 @@ import {
 } from './site-areas'
 import { describeSiteStatus, TONE_CLASSES, SETTLED_PROJECT_STATUSES } from './site-status'
 import { SiteOverview } from './site-overview'
+import { useConfirmDialog } from '@/components/hosting/confirm-dialog'
 import { SiteMailCard } from './site-mail-card'
 // One date style across the website page (the overview uses the same helpers).
 import { formatDate, InlineError, timeAgo } from './shared'
@@ -328,6 +329,7 @@ function statusColor(status: string) {
       return 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400'
     case 'stopped':
     case 'rolled_back':
+    case 'superseded':
       return 'bg-gray-100 text-gray-600 dark:bg-gray-800/30 dark:text-gray-400'
     case 'error':
     case 'failed':
@@ -348,9 +350,13 @@ const PROCESS_STATE_LABEL: Record<string, string> = {
   not_found: 'Not found on the server',
 }
 
-/** A deployment's status, in words (a finished one is not "live" forever). */
+/**
+ * A deployment's status, in words. Only the newest successful deployment is
+ * "Live"; an older one was replaced (lib/site-type withReplacedRuns).
+ */
 const DEPLOY_STATUS_LABEL: Record<string, string> = {
-  live: 'Succeeded',
+  live: 'Live',
+  superseded: 'Replaced',
   failed: 'Failed',
   building: 'Building',
   deploying: 'Deploying',
@@ -362,6 +368,9 @@ function deployStatusIcon(status: string) {
   switch (status) {
     case 'live':
       return <CheckCircle2 className="size-4 text-indigo-500" />
+    case 'superseded':
+      // Succeeded, then replaced by a newer deployment.
+      return <CheckCircle2 className="size-4 text-muted-foreground" />
     case 'building':
     case 'deploying':
       return <Loader2 className="size-4 text-yellow-500 animate-spin" />
@@ -696,6 +705,8 @@ export function ProjectDetailView({
   const [logContent, setLogContent] = useState('')
   const [logLoading, setLogLoading] = useState(false)
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
+  // Stopping takes the site offline, so it is confirmed first.
+  const [confirmStop, stopConfirmDialog] = useConfirmDialog()
   const [deleting, setDeleting] = useState(false)
   const [deleteConfirmText, setDeleteConfirmText] = useState('')
 
@@ -1365,6 +1376,14 @@ export function ProjectDetailView({
   }
 
   const handleContainerStop = async () => {
+    const name = project?.name ?? 'this website'
+    const ok = await confirmStop({
+      title: `Stop ${name}?`,
+      body: 'Visitors will see it offline until you start it again.',
+      cta: 'Stop website',
+      destructive: true,
+    })
+    if (!ok) return
     setContainerActionLoading(true)
     try {
       const res = await fetch(`/api/hosting/${projectId}/container/stop`, {
@@ -2917,6 +2936,8 @@ export function ProjectDetailView({
         onRefresh={() => handleFetchContainerLogs(logTail)}
         containerName={containerInfo?.container?.name || project.name}
       />
+
+      {stopConfirmDialog}
 
       {/* Delete Confirmation Dialog */}
       <AlertDialog

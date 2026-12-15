@@ -45,6 +45,8 @@ import {
   offsiteOverview,
   offsiteReadiness,
   openOffsiteArchive,
+  applySystemLocalRetention,
+  backupSeries,
   pruneRemoteObjects,
   runOffsiteSweep,
   uploadLocalPath,
@@ -613,16 +615,51 @@ describe('system and mail uploads (scripts/offsite-upload.ts)', () => {
     expect(log.filter((l) => l.method === 'PUT').length).toBe(puts) // nothing uploaded twice
   })
 
-  it('retention deletes system objects older than OFFSITE_KEEP_DAYS but always keeps the newest', async () => {
-    const old = await db.offsiteObject.findUnique({ where: { key: 'Apsamo Backup/system/apsamo-backup-20261201-030000.tar.gz.enc' } })
-    await db.offsiteObject.update({ where: { id: old!.id }, data: { uploadedAt: new Date(Date.now() - 40 * DAY) } })
-    await db.offsiteObject.updateMany({ where: { kind: 'mail' }, data: { uploadedAt: new Date(Date.now() - 400 * DAY) } })
-    const n = await pruneRemoteObjects()
-    expect(n).toBeGreaterThanOrEqual(1)
-    expect(store.has('Apsamo Backup/system/apsamo-backup-20261201-030000.tar.gz.enc')).toBe(false)
-    expect((await db.offsiteObject.findUnique({ where: { id: old!.id } }))!.status).toBe('deleted')
-    // The only (newest) mail copy survives even though it is "400 days old".
-    expect(store.has('Apsamo Backup/mail/mailcow-2026-12-01-03-30-00.tar.gz.enc')).toBe(true)
+  it('backup series come from the file name without its timestamp', () => {
+    expect(backupSeries('system', '/opt/apsamo/backups/apsamo-backup-20261215-030001.tar.gz')).toBe('system:apsamo-backup')
+    expect(backupSeries('system', 'Apsamo Backup/system/pre-update-20261215-040958.tar.gz')).toBe('system:pre-update')
+    expect(backupSeries('mail', '/var/backups/mailcow/data/mailcow-2026-12-15-03-30-08')).toBe('mail:mailcow')
+    expect(backupSeries('mail', 'Apsamo Backup/mail/mailcow-2026-12-15-03-30-08.tar.gz.enc')).toBe('mail:mailcow')
+    // Legacy website archives are named by date: one series for the kind.
+    expect(backupSeries('website-legacy', 'Apsamo Backup/websites/x/2026-01-01T00-00-00-000Z-a.tar.gz')).toBe('website-legacy')
+  })
+
+  it('Bunny keeps the newest 3 of each series (nightly and pre-update separately); the server keeps the newest confirmed one', async () => {
+    const dir = process.env.BACKUP_DIR!
+    mkdirSync(dir, { recursive: true })
+    const nightly = ['20270101', '20270102', '20270103', '20270104', '20270105'].map((d) => join(dir, `apsamo-backup-${d}-030000.tar.gz`))
+    const pre = ['20270101-120000', '20270102-120000'].map((t) => join(dir, `pre-update-${t}.tar.gz`))
+    for (const p of [...nightly, ...pre]) {
+      writeFileSync(p, randomBytes(200))
+      expect(await offsiteCli(['--kind', 'system', p])).toBe(0)
+    }
+    // Uploaded in reverse order: the timestamp in the name decides, not upload time.
+    await pruneRemoteObjects()
+    const stored = (await db.offsiteObject.findMany({ where: { kind: 'system', status: 'stored' } })).map((o) => o.key.split('/').pop()!)
+    const storedNightly = stored.filter((k) => k.startsWith('apsamo-backup-')).sort()
+    expect(storedNightly.map((k) => k.slice(14, 22))).toEqual(['20270103', '20270104', '20270105'])
+    expect(stored.filter((k) => k.startsWith('pre-update-')).length).toBeGreaterThanOrEqual(2) // pre-update is its own series
+    for (const k of storedNightly) expect([...store.keys()].some((x) => x.endsWith('/' + k))).toBe(true)
+    expect([...store.keys()].some((x) => x.includes('apsamo-backup-20270101'))).toBe(false)
+    // The only mail copy stays.
+    expect(await db.offsiteObject.count({ where: { kind: 'mail', status: 'stored' } })).toBeGreaterThanOrEqual(1)
+
+    // Server: newest 1 per series, only copies confirmed in Bunny.
+    const unconfirmed = join(dir, 'apsamo-backup-20261130-030000.tar.gz')
+    writeFileSync(unconfirmed, randomBytes(50))
+    await db.offsiteObject.create({ data: { kind: 'system', localPath: unconfirmed, key: 'Apsamo Backup/system/apsamo-backup-20261130-030000.tar.gz', status: 'failed' } })
+    process.env.BACKUP_LOCAL_KEEP = '1'
+    try {
+      const removed = await applySystemLocalRetention()
+      expect(removed).toBeGreaterThanOrEqual(5)
+    } finally {
+      process.env.BACKUP_LOCAL_KEEP = '2'
+    }
+    expect(existsSync(nightly[4])).toBe(true)
+    for (const p of nightly.slice(0, 4)) expect(existsSync(p)).toBe(false)
+    expect(existsSync(pre[1])).toBe(true)
+    expect(existsSync(pre[0])).toBe(false)
+    expect(existsSync(unconfirmed)).toBe(true) // not in Bunny: never removed
   })
 })
 

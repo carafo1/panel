@@ -9,7 +9,7 @@ import { encrypt } from '@/lib/encryption'
 import { logAudit } from '@/lib/audit'
 import { deployProject } from '@/lib/vps'
 import { validateGitUrl } from '@/lib/vps/deploy-safety'
-import { isAdmin } from '@/lib/security'
+import { enforceLimit, findWebsiteSubscription } from '@/lib/plan-limits'
 import { getDeploymentMethod, type DeploymentMethodId } from '@/lib/deployment-methods'
 import { emitWebhookEvent } from '@/lib/webhook-delivery'
 import { resolveSiteDomainChoice, internalSiteKey } from '@/lib/site-domain'
@@ -212,33 +212,15 @@ async function handleWizardCreate(
   }
 
   // ── Plan limits ───────────────────────────────────────────────────
-  const subscription = await db.subscription.findFirst({
-    where: { userId: decoded.userId, status: 'active' },
-    include: { plan: true },
-  })
-  // SECURITY/BILLING: without an active plan the limit check below was skipped
-  // entirely, so any newly registered account could create unlimited websites
-  // for free (and every website is a foothold on the shared host). Staff can
+  // One rule for the wizard, the import and the usage display
+  // (lib/plan-limits + lib/website-plan): only a website-hosting plan that is
+  // active, trialing or past due sets the limit, and without one the limit is
+  // 0. SECURITY/BILLING: a newly registered account cannot create websites
+  // for free (every website is a foothold on the shared host). Staff can
   // still create sites (e.g. for customers or testing).
-  if (!subscription && !isAdmin(decoded.role)) {
-    return NextResponse.json(
-      { error: 'An active hosting plan is required to create a website.' },
-      { status: 402 }
-    )
-  }
-  if (subscription && subscription.plan) {
-    const projectCount = await db.project.count({
-      where: { userId: decoded.userId },
-    })
-    if (subscription.plan.projects > 0 && projectCount >= subscription.plan.projects) {
-      return NextResponse.json(
-        {
-          error: `Project limit reached (${subscription.plan.projects} projects on ${subscription.plan.name} plan)`,
-        },
-        { status: 403 }
-      )
-    }
-  }
+  const denied = await enforceLimit(decoded.userId, 'websites', { role: decoded.role })
+  if (denied) return denied
+  const subscription = await findWebsiteSubscription(decoded.userId)
 
   // ── Domain resolution ─────────────────────────────────────────────
   // A website is only ever served on a real domain: one in the account, or
@@ -662,21 +644,9 @@ async function handleLegacyCreate(
     repoUrl = git.url
   }
 
-  const subscription = await db.subscription.findFirst({
-    where: { userId: decoded.userId, status: 'active' },
-    include: { plan: true },
-  })
-  if (subscription && subscription.plan) {
-    const projectCount = await db.project.count({
-      where: { userId: decoded.userId },
-    })
-    if (subscription.plan.projects > 0 && projectCount >= subscription.plan.projects) {
-      return NextResponse.json(
-        { error: `Project limit reached (${subscription.plan.projects} projects on ${subscription.plan.name} plan)` },
-        { status: 403 }
-      )
-    }
-  }
+  // Same plan rule as the wizard path (lib/plan-limits).
+  const denied = await enforceLimit(decoded.userId, 'websites', { role: decoded.role })
+  if (denied) return denied
 
   // Same rule as the wizard: a real domain is required.
   const choice = await resolveSiteDomainChoice({

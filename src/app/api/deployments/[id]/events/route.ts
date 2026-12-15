@@ -20,7 +20,7 @@ import { publicUrlOrNull } from '@/lib/site-address'
  * header. (A `?token=` query parameter used to be accepted; a login token in
  * a URL ends up in proxy and server access logs, so it no longer is.)
  */
-const TERMINAL = new Set(['live', 'failed', 'rolled_back', 'cancelled'])
+const TERMINAL = new Set(['live', 'superseded', 'failed', 'rolled_back', 'cancelled'])
 const POLL_MS = 2000
 const MAX_STREAM_MS = 30 * 60 * 1000
 
