@@ -119,6 +119,62 @@ test('the WordPress section lists plugins and themes', async ({ page, health }) 
   await expect(wp.getByText('Twenty Twenty-Four')).toBeVisible()
 })
 
+test('the WordPress users section adds, changes and removes a user', async ({ page, health }) => {
+  allowMailToast(health)
+  await openWebsite(page)
+  await openArea(page, 'WordPress')
+  const wp = await reveal(page, 'wordpress')
+  const notice = (text: string | RegExp) => page.getByRole('region', { name: /Notifications/ }).getByText(text)
+
+  // Loaded on demand, not with the WordPress overview.
+  await wp.getByRole('button', { name: 'Manage users' }).click()
+  const list = wp.getByRole('list', { name: 'WordPress users' })
+  const userRow = (login: string) => list.getByRole('listitem').filter({ hasText: login })
+  await expect(userRow('erin')).toHaveCount(1)
+  await expect(userRow('erin').getByText('Administrator')).toBeVisible()
+
+  // The only administrator cannot be removed.
+  await wp.getByRole('button', { name: 'Actions for erin' }).click()
+  await expect(page.getByRole('menuitem', { name: /Only administrator/ })).toBeDisabled()
+  await page.keyboard.press('Escape')
+
+  // One-click sign-in: the demo server makes the link but does not open it.
+  await userRow('erin').getByRole('button', { name: 'Sign in to wp-admin as erin' }).click()
+  await expect(notice(/single-use sign-in link for erin/)).toBeVisible()
+
+  // Add a user with a generated password, shown once.
+  await wp.getByRole('button', { name: 'Add user' }).click()
+  const add = page.getByRole('dialog', { name: 'Add a WordPress user' })
+  await add.getByLabel('Username', { exact: true }).fill('e2e-writer')
+  await add.getByLabel('Email', { exact: true }).fill('writer@example.com')
+  await add.getByRole('combobox', { name: 'Role' }).click()
+  await page.getByRole('option', { name: 'Editor' }).click()
+  await add.getByRole('button', { name: 'Add user' }).click()
+  const shown = page.getByRole('dialog', { name: 'Password for e2e-writer' })
+  await expect(shown.getByRole('textbox', { name: 'Generated password' })).toHaveValue(/^[A-Za-z0-9_-]{24}$/)
+  await shown.getByRole('button', { name: 'Done' }).click()
+  await expect(userRow('e2e-writer').getByText('Editor')).toBeVisible()
+
+  // Change the role.
+  await wp.getByRole('button', { name: 'Actions for e2e-writer' }).click()
+  await page.getByRole('menuitem', { name: 'Change role' }).click()
+  const roleDialog = page.getByRole('dialog', { name: 'Change role of e2e-writer' })
+  await roleDialog.getByRole('combobox', { name: 'Role' }).click()
+  await page.getByRole('option', { name: 'Author' }).click()
+  await roleDialog.getByRole('button', { name: 'Change role' }).click()
+  await expect(notice('e2e-writer is now author. (demo)')).toBeVisible()
+  await expect(userRow('e2e-writer').getByText('Author')).toBeVisible()
+
+  // Remove, giving the content to the administrator.
+  await wp.getByRole('button', { name: 'Actions for e2e-writer' }).click()
+  await page.getByRole('menuitem', { name: 'Remove user' }).click()
+  const confirm = page.getByRole('alertdialog', { name: 'Remove e2e-writer?' })
+  await expect(confirm.getByRole('combobox', { name: 'Give their content to' })).toContainText('erin')
+  await confirm.getByRole('button', { name: 'Remove user' }).click()
+  await expect(notice(/e2e-writer removed/)).toBeVisible()
+  await expect(userRow('e2e-writer')).toHaveCount(0)
+})
+
 test('a domain stored as both primary and domain row is listed once', async ({ page, health }) => {
   allowMailToast(health)
   await openWebsite(page)

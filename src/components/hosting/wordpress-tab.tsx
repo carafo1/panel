@@ -3,7 +3,8 @@
 /**
  * Website → WordPress. Manage a WordPress site without wp-admin or a terminal:
  * core updates, plugins, themes, maintenance and debug mode, caches, a safe
- * find-and-replace (preview first) and an admin password reset.
+ * find-and-replace (preview first), an admin password reset and WordPress
+ * users (wordpress-users.tsx).
  * Backed by /api/hosting/[id]/wordpress (WP-CLI on the server).
  */
 import { useCallback, useEffect, useState } from 'react'
@@ -28,6 +29,7 @@ import {
   Puzzle,
 } from 'lucide-react'
 import { useConfirmDialog } from '@/components/hosting/confirm-dialog'
+import { WordPressUsers } from '@/components/hosting/wordpress-users'
 import { toast } from 'sonner'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -326,6 +328,9 @@ export function WordPressTab({ projectId }: { projectId: string }) {
           </div>
           <ExtList kind="theme" items={data.themes} />
         </section>
+
+        {/* Users (loaded on demand, not part of the overview) */}
+        <WordPressUsers projectId={projectId} />
 
         {/* Tools */}
         <section className="space-y-3">

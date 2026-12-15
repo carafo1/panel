@@ -25,7 +25,7 @@ import type { ProjectPermission } from '@/lib/project-access'
 import { siteHostname, isPlatformHostname } from '@/lib/site-address'
 
 /** WordPress's own siteurl, unless it is a retired platform address. */
-function publicSiteUrl(raw: string | undefined, host: string | null): string | null {
+export function publicSiteUrl(raw: string | undefined, host: string | null): string | null {
   const v = (raw || '').trim()
   if (v) {
     try {
@@ -118,10 +118,23 @@ export interface WpActionResult {
   replacements?: number
 }
 
-/** Who may do what (lib/project-access permission ladder). */
-export function wpActionPermission(action: WpAction): ProjectPermission {
+/** WordPress user management (lib/vps/wordpress-users.ts). */
+export const WP_USER_ACTIONS = ['user_create', 'user_set_role', 'user_set_password', 'user_delete', 'user_sign_in'] as const
+export type WpUserAction = (typeof WP_USER_ACTIONS)[number]
+
+/**
+ * Who may do what (lib/project-access permission ladder).
+ *
+ * WordPress users are accounts with credentials on the site, like FTP
+ * accounts, mailboxes and the phpMyAdmin sign-in, so changing them (and the
+ * one-click wp-admin sign-in) needs 'data', as those do. Listing them is
+ * read-only and needs 'view' (the overview already shows administrators).
+ */
+export function wpActionPermission(action: WpAction | WpUserAction | 'user_list'): ProjectPermission {
+  if (action === 'user_list') return 'view'
   if (action === 'reset_admin_password') return 'owner'
   if (action === 'search_replace') return 'data'
+  if ((WP_USER_ACTIONS as readonly string[]).includes(action)) return 'data'
   return 'configure'
 }
 
@@ -148,7 +161,7 @@ function needText(value: string | undefined, label: string): string {
 
 // ─── Project lookup ────────────────────────────────────────────────────────
 
-async function loadSite(projectId: string) {
+export async function loadSite(projectId: string) {
   const project = await db.project.findUnique({
     where: { id: projectId },
     include: { server: true },
@@ -167,11 +180,30 @@ async function loadSite(projectId: string) {
   return { project, demo }
 }
 
-type Site = Awaited<ReturnType<typeof loadSite>>['project']
+export type Site = Awaited<ReturnType<typeof loadSite>>['project']
 
-/** Run a WP-CLI shell script against the site. Throws SiteToolError on failure. */
-async function runWp(site: Site, script: string, timeoutMs = 120_000, secrets: string[] = []) {
+/** Exit code of runWp's container check when the site's container is not running. */
+export const WP_NOT_RUNNING_EXIT = 97
+
+/**
+ * Run a WP-CLI shell script against the site. Throws SiteToolError on failure.
+ *
+ * `requireRunning` first checks that the site's own container is running and
+ * refuses with an honest message when it is not (WP-CLI would otherwise run
+ * against the files of a stopped site and fail with a database error).
+ */
+export async function runWp(
+  site: Site,
+  script: string,
+  timeoutMs = 120_000,
+  secrets: string[] = [],
+  opts: { requireRunning?: boolean } = {}
+) {
+  const running = opts.requireRunning
+    ? `[ "$(docker inspect -f '{{.State.Running}}' ${shellQuote(site.containerName!)} 2>/dev/null)" = true ] || exit ${WP_NOT_RUNNING_EXIT}; `
+    : ''
   const cmd =
+    running +
     `docker run --rm --network deployhub --user 33:33 ` +
     // The site container's volumes: WordPress core lives in its own
     // /var/www/html volume. Mounting only deployPath (wp-content + config)
@@ -194,13 +226,21 @@ async function runWp(site: Site, script: string, timeoutMs = 120_000, secrets: s
     console.error('[wordpress] could not reach the server:', (err as Error).message)
     throw new SiteToolError('The server could not be reached. Please try again.', 502)
   }
-  let out = `${result.stdout}${result.stderr}`
+  if (opts.requireRunning && result.exitCode === WP_NOT_RUNNING_EXIT) {
+    throw new SiteToolError('This website is not running, so WordPress cannot be reached. Start it from the Container tab and try again.', 409)
+  }
+  return { output: redactSecrets(`${result.stdout}${result.stderr}`, secrets).trim(), exitCode: result.exitCode }
+}
+
+/** Replace every secret in `text` with ***. */
+export function redactSecrets(text: string, secrets: string[]): string {
+  let out = text
   for (const s of secrets) if (s) out = out.split(s).join('***')
-  return { output: out.trim(), exitCode: result.exitCode }
+  return out
 }
 
 /** The last meaningful line of WP-CLI output, for an error message. */
-function lastLine(out: string): string {
+export function lastLine(out: string): string {
   const lines = out.split('\n').map((l) => l.trim()).filter(Boolean)
   const err = [...lines].reverse().find((l) => /^(Error|Warning):/i.test(l))
   return (err || lines[lines.length - 1] || 'WordPress reported an error').slice(0, 300)
@@ -236,7 +276,7 @@ interface DemoWp {
 }
 const demoSites = new Map<string, DemoWp>()
 
-function demoState(projectId: string): DemoWp {
+export function demoState(projectId: string): DemoWp {
   let s = demoSites.get(projectId)
   if (!s) {
     const ext = (name: string, title: string, status: string, version: string, upd?: string): WpExtension => ({

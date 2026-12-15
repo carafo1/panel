@@ -595,7 +595,7 @@ export function sanitiseCommand(command: string): string {
       .replace(/(\s-p)('[^']+'|"[^"]+"|[^\s'"/][^\s'"]*)/g, '$1***')
       // long-form flags
       .replace(
-        /(--(?:admin_)?(?:password|token|secret|api[-_]?key)[= ])('[^']*'|"[^"]*"|\S+)/gi,
+        /(--(?:admin_|user_)?(?:password|pass|token|secret|api[-_]?key)[= ])('[^']*'|"[^"]*"|\S+)/gi,
         '$1***'
       )
       // echo 'user:password' | chpasswd
