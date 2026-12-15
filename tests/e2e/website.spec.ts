@@ -42,7 +42,8 @@ const AREAS: Array<{ tab: string; sections: string[]; advanced?: string[] }> = [
     sections: [],
     // A WordPress site is installed, not deployed: no Deployments tool (lib/site-type).
     // WordPress without environment variables: no Environment tool.
-    advanced: ['Status & logs', 'Terminal', 'Cron jobs', 'Resource usage', 'IP blocker', 'Settings'],
+    // A WordPress site has PHP settings (lib/php-settings phpSiteKind).
+    advanced: ['Status & logs', 'Terminal', 'Cron jobs', 'Resource usage', 'IP blocker', 'PHP', 'Settings'],
   },
 ]
 
@@ -88,7 +89,8 @@ test('every management area on the website page loads without errors', async ({ 
         await expect(section).not.toBeEmpty()
       }
       for (const tool of area.advanced ?? []) {
-        await panel.getByRole('tab', { name: tool }).click()
+        // Tool tabs are named by label then description; match the label at the start.
+        await panel.getByRole('tab', { name: new RegExp('^' + tool.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) }).click()
         await page.waitForLoadState('networkidle')
       }
       await expect(page.getByText('Something went wrong')).toHaveCount(0)
@@ -411,4 +413,79 @@ test('WordPress cron jobs: the empty state explains WP-Cron and adds the 15-minu
   await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click()
   await expect(empty).toBeVisible()
   health.expectClean('after adding and removing the WordPress cron job')
+})
+
+test('PHP settings: a version change asks first, saves, and offers Apply settings and the way back', async ({ page, health }) => {
+  allowMailToast(health)
+  await openWebsite(page)
+  // WordPress owners find PHP from the WordPress area too.
+  await openArea(page, 'WordPress')
+  await page.getByRole('button', { name: 'Open PHP settings' }).click()
+  await expect(page).toHaveURL(/#php$/)
+  const card = await reveal(page, 'php-settings')
+  await expect(card.locator('[data-slot="badge"]')).toHaveText('PHP 8.2')
+
+  // Out of the plan: refused before anything is sent.
+  const memory = card.getByRole('textbox', { name: 'Memory per request' })
+  await memory.fill('99999')
+  await expect(card.getByText(/Between 64 and \d+ on this plan/)).toBeVisible()
+  await expect(card.getByRole('button', { name: 'Save PHP settings' })).toBeDisabled()
+  await memory.fill('384')
+
+  await card.getByRole('combobox', { name: 'PHP version' }).click()
+  await page.getByRole('option', { name: 'PHP 8.3' }).click()
+  await expect(card.getByText(/support PHP 8\.3, and take a backup first/)).toBeVisible()
+  await card.getByRole('button', { name: 'Save PHP settings' }).click()
+  const ask = page.getByRole('alertdialog', { name: 'Switch to PHP 8.3?' })
+  await ask.getByRole('button', { name: 'Save PHP 8.3' }).click()
+  await expect(toast(page, 'PHP settings saved')).toBeVisible()
+
+  await expect(card.getByText('Saved, not applied yet.')).toBeVisible()
+  await expect(card.getByRole('button', { name: 'Apply settings now' })).toBeVisible()
+  await expect(card.locator('[data-slot="badge"]')).toHaveText('PHP 8.3')
+
+  // The way back: the previous version is one click away.
+  await card.getByRole('button', { name: 'Switch back to PHP 8.2' }).click()
+  await card.getByRole('button', { name: 'Save PHP settings' }).click()
+  await page.getByRole('alertdialog', { name: 'Switch to PHP 8.2?' }).getByRole('button', { name: 'Save PHP 8.2' }).click()
+  await expect(card.locator('[data-slot="badge"]')).toHaveText('PHP 8.2')
+  health.expectClean('after saving PHP settings')
+})
+
+test('a folder is password-protected and unprotected; the PHP error log searches', async ({ page, health }) => {
+  allowMailToast(health)
+  health.allow(/^http: 409 POST \/api\/hosting\/[^/]+\/php\/protected-folders$/, 'wp-admin asks for a confirmation first (409 CONFIRM_REQUIRED), asserted below')
+  await openWebsite(page, '#protected-folders')
+  const folders = await reveal(page, 'protected-folders')
+  await expect(folders.getByText('No folders are password-protected')).toBeVisible()
+
+  await folders.getByRole('button', { name: 'Protect a folder' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Protect a folder' })
+  await dialog.getByRole('textbox', { name: 'Folder' }).fill('../etc')
+  await expect(dialog.getByText(/must be inside your website/)).toBeVisible()
+  await dialog.getByRole('textbox', { name: 'Folder' }).fill('wp-admin')
+  await dialog.getByRole('textbox', { name: 'Username' }).fill('e2e-client')
+  await dialog.getByRole('button', { name: 'Generate' }).click()
+  await dialog.getByRole('button', { name: 'Protect folder' }).click()
+  // wp-admin asks for a confirmation first (admin-ajax.php stays open).
+  await expect(dialog.getByRole('alert')).toContainText('admin-ajax.php')
+  await dialog.getByRole('checkbox', { name: 'I understand, protect it anyway' }).check()
+  await dialog.getByRole('button', { name: 'Protect folder' }).click()
+  await expect(toast(page, 'Folder protected')).toBeVisible()
+  await expect(dialog).toBeHidden()
+  await expect(folders.getByText('/wp-admin', { exact: true })).toBeVisible()
+
+  await folders.getByRole('button', { name: 'Remove e2e-client from /wp-admin' }).click()
+  await page.getByRole('alertdialog', { name: 'Remove the password from /wp-admin?' }).getByRole('button', { name: 'Remove password' }).click()
+  await expect(toast(page, 'Password removed')).toBeVisible()
+  await expect(folders.getByText('No folders are password-protected')).toBeVisible()
+
+  const log = await reveal(page, 'php-error-log')
+  await expect(log.getByRole('log', { name: 'PHP error log lines' })).toContainText('PHP Fatal error')
+  await log.getByRole('textbox', { name: 'Search the log' }).fill('Deprecated')
+  await log.getByRole('button', { name: 'Search', exact: true }).click()
+  await expect(log.getByRole('log', { name: 'PHP error log lines' })).not.toContainText('PHP Fatal error')
+  await expect(log.locator('mark').first()).toHaveText(/Deprecated/i)
+  await expect(log.getByRole('link', { name: 'Download' })).toHaveAttribute('href', /download=1&q=Deprecated/)
+  health.expectClean('after using protected folders and the error log')
 })

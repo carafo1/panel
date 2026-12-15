@@ -65,7 +65,7 @@ import { useEmailLinks } from '@/components/auth/use-email-links'
 import { apiFetch } from '@/store/auth-store'
 import { OperatorShell } from '@/components/operator/operator-shell'
 import { isOperator } from '@/lib/roles'
-import { isDeveloperSection, showsDeveloperSection, visibleNavItems } from '@/lib/developer-sections'
+import { isDeveloperSection, menuNavItems, showsDeveloperSection } from '@/lib/developer-sections'
 import { HiddenSectionNote } from '@/components/dashboard/hidden-section-note'
 
 // ── Sidebar nav items ──────────────────────────────────────────────────
@@ -104,14 +104,18 @@ function Dashboard() {
   // website built from source, or with something already in them
   // (lib/developer-sections). The counts come with /api/auth/me.
   const developerTools = user?.developerTools
-  const navItems = visibleNavItems(NAV_ITEMS, developerTools)
+  // Sign-in answers carry the counts; until a user object has them the
+  // sections stay out of the menu rather than flash in and out.
+  const navItems = menuNavItems(NAV_ITEMS, developerTools)
   // Opened without being in the menu (a deep link): say why above it.
   const hiddenSection =
-    isDeveloperSection(dashboardTab) && !showsDeveloperSection(dashboardTab, developerTools) ? dashboardTab : null
+    isDeveloperSection(dashboardTab) && developerTools !== undefined && !showsDeveloperSection(dashboardTab, developerTools)
+      ? dashboardTab
+      : null
 
-  // A fresh sign-in sets the user from the login answer, which carries no
-  // counts: fetch /api/auth/me once so the menu does not show sections that
-  // do not apply until the next reload.
+  // Sign-in answers include the counts (developerTools). A user object
+  // without them (another way in, an older server) fetches /api/auth/me once
+  // so the menu settles without a reload.
   const countedFor = useRef<string | null>(null)
   useEffect(() => {
     if (!user?.id || user.developerTools !== undefined || countedFor.current === user.id) return

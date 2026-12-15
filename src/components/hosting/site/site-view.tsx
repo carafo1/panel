@@ -140,6 +140,8 @@ import { describeSiteStatus, TONE_CLASSES, SETTLED_PROJECT_STATUSES } from './si
 import { SiteOverview } from './site-overview'
 import { useConfirmDialog } from '@/components/hosting/confirm-dialog'
 import { SiteMailCard } from './site-mail-card'
+import { PhpTab } from './php-tab'
+import { currentPhpVersion, phpSiteKind } from '@/lib/php-settings'
 // One date style across the website page (the overview uses the same helpers).
 import { formatDate, InlineError, timeAgo } from './shared'
 
@@ -195,6 +197,8 @@ interface ProjectDetail extends Project {
   /** 'imported' while an imported site waits for its import to finish. */
   deploymentSource?: string | null
   lastDeployedAt?: string | null
+  /** PHP version for PHP sites (lib/php-settings currentPhpVersion). */
+  runtimeVersion?: string | null
   websiteDomains?: { id: string; domain: string; isPrimary: boolean; sslEnabled: boolean; sslStatus: string; verified: boolean }[]
   websiteBackupsCount?: number
   resourceStorageGB?: number | null
@@ -764,6 +768,8 @@ export function ProjectDetailView({
   const kindRef = useRef<ReturnType<typeof siteKind>>(null)
   // False for a managed WordPress site: no deploy history or GitHub tools.
   const pipelineRef = useRef(true)
+  // The site has PHP settings (Advanced → PHP), lib/php-settings.
+  const phpRef = useRef(false)
   const kindResolved = useRef(false)
   // The area the address bar named when the site opened (a deep link or a
   // reload). Read once: the unmount cleanup below drops the hash, and in
@@ -789,7 +795,12 @@ export function ProjectDetailView({
   // Links such as <a href="#cron"> (or editing the address bar) switch area.
   useEffect(() => {
     const onHash = () =>
-      setLoc(resolveHash(window.location.hash, kindRef.current, pipelineRef.current, { wordpress: kindRef.current === 'wordpress' }))
+      setLoc(
+        resolveHash(window.location.hash, kindRef.current, pipelineRef.current, {
+          wordpress: kindRef.current === 'wordpress',
+          php: phpRef.current,
+        })
+      )
     window.addEventListener('hashchange', onHash)
     return () => {
       window.removeEventListener('hashchange', onHash)
@@ -838,8 +849,10 @@ export function ProjectDetailView({
         kindResolved.current = true
         kindRef.current = siteKind(data.project)
         pipelineRef.current = usesDeployPipeline(data.project)
+        phpRef.current = !!phpSiteKind(data.project)
         const first = resolveHash(window.location.hash || initialHash, kindRef.current, pipelineRef.current, {
           wordpress: kindRef.current === 'wordpress',
+          php: phpRef.current,
         })
         locRef.current = first
         setLoc(first)
@@ -1516,11 +1529,15 @@ export function ProjectDetailView({
   const isWordPress = kind === 'wordpress'
   // WordPress: no Environment tool unless the site already has variables
   // (it reads wp-config.php); a deep link to it still opens it.
+  const phpKind = phpSiteKind(project)
   const advancedSections = advancedSectionsFor(pipeline, {
     wordpress: isWordPress,
     hasEnvVars: envVars.length > 0,
+    php: !!phpKind,
     current: loc.advanced,
   })
+  // A run (install, settings change or deploy) is starting or in progress.
+  const runBusy = deploying || (!!latestDeployment && DEPLOY_IN_PROGRESS.has(latestDeployment.status))
 
   const runStatusAction = () => {
     if (meaning.action === 'view-deploy-log' && latestDeployment) handleViewLogs(latestDeployment)
@@ -1736,6 +1753,19 @@ export function ProjectDetailView({
         {kind === 'wordpress' && (
           <TabsContent value="wordpress">
             <section id="wordpress"><WordPressTab projectId={project.id} /></section>
+            {phpKind && (
+              // PHP lives under Advanced; WordPress owners look for it here.
+              <div className="mt-6 flex flex-col gap-3 rounded-lg border border-dashed bg-muted/30 p-4 text-sm sm:flex-row sm:items-center">
+                <Settings className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                <p className="flex-1 text-muted-foreground">
+                  <span className="font-medium text-foreground">PHP {currentPhpVersion(project.runtimeVersion)}</span>
+                  {' · '}Upload size, memory limit, password-protected folders and the PHP error log.
+                </p>
+                <Button type="button" variant="outline" size="sm" onClick={() => goTo('advanced', 'php')}>
+                  Open PHP settings
+                </Button>
+              </div>
+            )}
           </TabsContent>
         )}
         {kind === 'apptools' && (
@@ -2421,6 +2451,19 @@ export function ProjectDetailView({
         </CardContent>
       </Card>
               </TabsContent>
+              {phpKind && (
+                <TabsContent value="php">
+                  <section id="php">
+                    <PhpTab
+                      projectId={project.id}
+                      applyLabel={words.action}
+                      onApply={handleDeploy}
+                      applyBusy={runBusy}
+                      lastDeployedAt={project.lastDeployedAt ?? null}
+                    />
+                  </section>
+                </TabsContent>
+              )}
               <TabsContent value="container">
       {/* Container Status (VPS-UI) */}
       <Card id="container" className="scroll-mt-32">

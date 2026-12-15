@@ -43,7 +43,7 @@ import { useAppStore, type DashboardTab } from '@/store/app-store'
 import { useAuthStore } from '@/store/auth-store'
 import { isOperator } from '@/lib/roles'
 import { OPERATOR_SECTIONS } from '@/components/operator/operator-nav'
-import { showsDeveloperSection, visibleNavItems } from '@/lib/developer-sections'
+import { menuNavItems, menuShowsDeveloperSection } from '@/lib/developer-sections'
 
 // ── Custom event the palette dispatches to ask other panels to open
 //    their "create" dialogs (e.g. HostingPanel listens for
@@ -88,8 +88,8 @@ export function CommandPalette() {
   const navItems: NavItem[] = operator
     ? OPERATOR_SECTIONS.map((s) => ({ id: s.id as DashboardTab, label: s.label, icon: s.icon, hint: s.hint }))
     : // Developer sections only where they apply (lib/developer-sections), as in the sidebar.
-      visibleNavItems(NAV_ITEMS.filter((item) => !item.adminOnly), user?.developerTools)
-  const showDeploy = !operator && showsDeveloperSection('deployments', user?.developerTools)
+      menuNavItems(NAV_ITEMS.filter((item) => !item.adminOnly), user?.developerTools)
+  const showDeploy = !operator && menuShowsDeveloperSection('deployments', user?.developerTools)
   const { theme, setTheme } = useTheme()
 
   // ── Keyboard shortcut: Cmd+K / Ctrl+K ──────────────────────────────

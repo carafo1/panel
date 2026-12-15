@@ -556,6 +556,7 @@ model Project {
   cronJobs           CronJob[]
   ftpAccounts        FtpAccount[]
   redirects          Redirect[]
+  folderProtections  FolderProtection[]
   ipBlocks           IpBlock[]
   sftpAccess         SftpAccess?
   cdnZones           CdnZone[]
@@ -2084,6 +2085,30 @@ model Redirect {
 
   project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
+  @@index([projectId])
+}
+
+/// One username allowed into a password-protected folder of a website
+/// (HTTP basic auth, lib/folder-protection). The rows are the source of truth;
+/// the site's .htaccess block and .htpasswd file are written from them (live
+/// for WordPress, at the next deploy for a PHP site).
+///
+/// passwordHash is a bcrypt ($2y$) htpasswd hash made on the server. NEVER
+/// select it into a response payload. Additive table: dropping it (and the
+/// Project.folderProtections back-relation) reverses the change completely.
+model FolderProtection {
+  id           String   @id @default(cuid())
+  projectId    String
+  /// Folder relative to the web root, no leading or trailing slash; "" = the whole website.
+  path         String
+  username     String
+  passwordHash String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  project      Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, path, username])
   @@index([projectId])
 }
 
