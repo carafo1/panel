@@ -1,0 +1,108 @@
+/**
+ * Which developer sections a customer's menu shows.
+ * ================================================
+ *
+ * Deployments, GitHub, Pipelines and Webhooks only mean something for a
+ * website that is built and released from its source (lib/site-type
+ * usesDeployPipeline). A customer whose websites are all managed WordPress
+ * installs has nothing to deploy, no repository to connect and no pipeline
+ * that would run, so the sections are left out of their menu, command
+ * palette and quick actions.
+ *
+ * Existing data is never hidden: a section stays visible while the customer
+ * has something in it (a pipeline, a GitHub connection, a webhook), whatever
+ * their websites are.
+ *
+ * A deep link to a hidden section (?tab=pipelines, an old bookmark) still
+ * opens it, with a short explanation (components/dashboard/hidden-section-note).
+ *
+ * The counts come from /api/auth/me (`developerTools`, see
+ * developerToolsSummary in app/api/auth/me). Pure and dependency-free so the
+ * rule is unit-tested (tests/unit/developer-sections.test.ts).
+ */
+
+export type DeveloperSection = 'deployments' | 'github' | 'pipelines' | 'webhooks'
+
+export const DEVELOPER_SECTIONS: readonly DeveloperSection[] = ['deployments', 'github', 'pipelines', 'webhooks']
+
+/** What the account has, counted on the server. */
+export interface DeveloperToolsSummary {
+  /** Websites the customer can see that use the deploy pipeline. */
+  pipelineSites: number
+  /** Pipelines on websites the customer can see. */
+  pipelines: number
+  /** GitHub connections (account-level or on a visible website). */
+  githubConnections: number
+  /** Webhooks the customer created. */
+  webhooks: number
+}
+
+export function isDeveloperSection(tab: string | null | undefined): tab is DeveloperSection {
+  return DEVELOPER_SECTIONS.includes((tab || '') as DeveloperSection)
+}
+
+/**
+ * Is this section in the customer's menu?
+ *
+ * Unknown summary (an older API response, or not loaded yet): shown. Hiding
+ * a section the customer may be using is worse than showing one they do not
+ * need.
+ */
+export function showsDeveloperSection(
+  section: DeveloperSection,
+  summary: DeveloperToolsSummary | null | undefined
+): boolean {
+  if (!summary) return true
+  if (summary.pipelineSites > 0) return true
+  switch (section) {
+    case 'pipelines':
+      return summary.pipelines > 0
+    case 'github':
+      return summary.githubConnections > 0
+    case 'webhooks':
+      return summary.webhooks > 0
+    case 'deployments':
+      // Deploy history exists only for pipeline sites; a WordPress site's
+      // installs and settings changes are shown on the site itself.
+      return false
+  }
+}
+
+/**
+ * Keep the items of a navigation list that the customer should see. Items
+ * that are not developer sections always stay.
+ */
+export function visibleNavItems<T extends { id: string }>(
+  items: readonly T[],
+  summary: DeveloperToolsSummary | null | undefined
+): T[] {
+  return items.filter((item) => !isDeveloperSection(item.id) || showsDeveloperSection(item.id, summary))
+}
+
+/**
+ * True when the account has no pipeline websites at all: the dashboard then
+ * talks about WordPress activity instead of deployments.
+ */
+export function hasPipelineSites(summary: DeveloperToolsSummary | null | undefined): boolean {
+  return !summary || summary.pipelineSites > 0
+}
+
+/** Why a hidden section is not in the menu, for the deep-link note. */
+export const HIDDEN_SECTION_NOTE: Record<DeveloperSection, { title: string; body: string }> = {
+  deployments: {
+    title: 'Deployments is not in your menu',
+    body: 'Your websites are managed WordPress sites. They are not built from source code, so there is no deploy history. Installs, settings changes and WordPress updates are shown on each website.',
+  },
+  github: {
+    title: 'GitHub is not in your menu',
+    body: 'Your websites are managed WordPress sites, which are not deployed from a Git repository. GitHub becomes useful when you add a website built from your own code.',
+  },
+  pipelines: {
+    title: 'Pipelines is not in your menu',
+    body: 'Pipelines run only for websites deployed from a Git repository. Your websites are managed WordPress sites, so a pipeline would have nothing to run.',
+  },
+  webhooks: {
+    title: 'Webhooks is not in your menu',
+    body: 'Webhooks send events (deploys, domains, new websites) to another service you run. They are a developer tool, so they stay out of the menu while all your websites are managed WordPress sites. You can still add one here.',
+  },
+}

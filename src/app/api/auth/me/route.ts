@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { authenticateRequest } from '@/lib/auth'
+import { developerToolsSummary } from '@/lib/developer-tools'
 
 export async function GET(request: Request) {
   try {
@@ -61,6 +62,12 @@ export async function GET(request: Request) {
       supportSession = { adminEmail: admin?.email ?? null }
     }
 
+    // What decides whether the menu shows Deployments, GitHub, Pipelines and
+    // Webhooks (lib/developer-sections). Customers only; null when it could
+    // not be counted, which the client reads as "show everything".
+    const isStaff = (user.role === 'admin' || user.role === 'super_admin') && !decoded.impersonatedBy
+    const developerTools = isStaff ? null : await developerToolsSummary(user.id).catch(() => null)
+
     return NextResponse.json({
       user: {
         supportSession,
@@ -91,6 +98,7 @@ export async function GET(request: Request) {
             ? user.emailChangeRequest.newEmail
             : null,
         createdAt: user.createdAt,
+        developerTools,
         subscriptions: user.subscriptions.map((sub) => ({
           id: sub.id,
           status: sub.status,

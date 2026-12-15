@@ -52,6 +52,19 @@ export const PLAIN_ADMIN = {
   totpSecret: 'KRSXG5CTMVRXEZLUKRSXG5CTMVRXEZLU',
 } as const
 
+/**
+ * A customer whose only website is WordPress but who already has a webhook:
+ * the Webhooks section must stay in their menu (existing data is never
+ * hidden), while Deployments, GitHub and Pipelines do not appear.
+ */
+export const WEBHOOK_CUSTOMER = {
+  id: 'e2e-webhook-customer',
+  name: 'Wanda Webhook',
+  email: 'e2e-webhook@example.test',
+  password: 'E2e-Webhook-Pass-5173!',
+  projectId: 'e2e-webhook-wp-site',
+} as const
+
 export const PLAN = { id: 'e2e-plan', name: 'E2E Starter', slug: 'e2e-starter' } as const
 
 /**

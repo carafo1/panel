@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { isGitSourced, managedAppName, runPurpose, runTitle, triggerLabel } from '@/lib/site-type'
+import { hostingLocationLabel } from '@/lib/hosting-location'
 import type { AdvancedId, AreaId, SiteKind } from './site-areas'
 import { formatDate, jsonHeaders, timeAgo } from './shared'
 import type { SiteDeployment, SiteProject, SiteSslInfo } from './site-view'
@@ -383,7 +384,7 @@ export function SiteOverview({
         <dl className="grid grid-cols-1 gap-x-8 gap-y-2 rounded-xl border bg-card p-4 text-sm sm:grid-cols-2 sm:p-5">
           <DetailRow label="Address">{primaryDomain ?? NO_DOMAIN_LABEL}</DetailRow>
           {/* Internal server names ("Localhost (this server)") mean nothing to a customer: show where the site is hosted. */}
-          <DetailRow label="Hosted in">{project.server ? regionLabel(project.server.region) : 'Not assigned yet'}</DetailRow>
+          <DetailRow label="Hosted in">{project.server ? project.server.label ?? hostingLocationLabel(project.server) : 'Not assigned yet'}</DetailRow>
           <DetailRow label="Created">{formatDate(project.createdAt)}</DetailRow>
           {pipeline && isGitSourced(project) && (
             <DetailRow label="Auto-deploy">
@@ -410,15 +411,3 @@ function DetailRow({ label, children }: { label: string; children: ReactNode }) 
   )
 }
 
-/** Customer wording for a server region code such as "eu-central". */
-function regionLabel(region: string | null | undefined): string {
-  const r = (region || '').toLowerCase()
-  const known: Record<string, string> = {
-    'eu-central': 'Europe (Central)',
-    'eu-west': 'Europe (West)',
-    'us-east': 'United States (East)',
-    'us-west': 'United States (West)',
-    'af-east': 'Africa (East)',
-  }
-  return known[r] || (region ? region : 'Our data centre')
-}

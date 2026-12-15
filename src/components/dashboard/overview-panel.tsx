@@ -3,7 +3,24 @@
 import { useState, useEffect } from 'react'
 import { useAuthStore } from '@/store/auth-store'
 import { useAppStore, type DashboardTab } from '@/store/app-store'
-import { deployStatusLabel, isSuccessfulRun, runTitle, withReplacedRuns, type RunPurpose } from '@/lib/site-type'
+import {
+  deployStatusLabel,
+  isSuccessfulRun,
+  isWordPressSite,
+  runTitle,
+  usesDeployPipeline,
+  withReplacedRuns,
+  type RunPurpose,
+} from '@/lib/site-type'
+import {
+  activityMessage,
+  hideResolvedBackupFailures,
+  isSilentAction,
+  wordpressActivity,
+  type ActivityEntry,
+  type WordPressActivityDay,
+} from '@/lib/activity'
+import { ActivityBars } from '@/components/dashboard/activity-bars'
 import { NO_WEBSITE_PLAN_MESSAGE } from '@/lib/website-plan'
 import { Badge } from '@/components/ui/badge'
 import {
@@ -25,6 +42,8 @@ import {
   Wifi,
   Layers,
   ChevronRight,
+  Puzzle,
+  Archive,
 } from 'lucide-react'
 
 /** One plan quota vs what the customer actually consumes. */
@@ -82,7 +101,25 @@ export default function OverviewPanel() {
    */
   const [uptime, setUptime] = useState<{ pct: number; monitors: number } | null>(null)
   const [deployments, setDeployments] = useState<Array<{ id: string; status: string; createdAt: string; purpose?: RunPurpose; project?: { name: string } }>>([])
-  const [activityTimeline, setActivityTimeline] = useState<Array<{ id: string; type: string; message: string; time: string; status: string }>>([])
+  const [activityTimeline, setActivityTimeline] = useState<ActivityEntry[]>([])
+  /**
+   * What kind of websites the customer has (lib/site-type): only coded or
+   * Git-built ones ('pipeline'), only managed WordPress ('wordpress'), or
+   * both ('mixed'). No websites at all counts as 'wordpress': nothing is
+   * deployed, and the menu has no Deployments section then either.
+   */
+  const [siteMix, setSiteMix] = useState<'pipeline' | 'wordpress' | 'mixed'>('pipeline')
+  /** Managed WordPress websites, for "Plugins & updates". */
+  const [wpSites, setWpSites] = useState<Array<{ id: string; name: string }>>([])
+  /** WordPress installs, settings changes and updates, last 7 days. */
+  const [wpActivity, setWpActivity] = useState<{
+    days: WordPressActivityDay[]
+    changes: number
+    updates: number
+    failed: number
+  } | null>(null)
+  /** Which chart a customer with both kinds of website is looking at. */
+  const [chartView, setChartView] = useState<'deployments' | 'wordpress'>('deployments')
   const [planInfo, setPlanInfo] = useState<{ name: string; storage: string; bandwidth: string; projects: number } | null>(null)
 
   // Chart data: deployments per day for last 7 days
@@ -128,7 +165,27 @@ export default function OverviewPanel() {
           setUsage(await usageRes.json().catch(() => null))
         }
 
-        const projCount = Array.isArray(projData.projects) ? projData.projects.length : 0
+        const projList: Array<{
+          id: string
+          name: string
+          deploymentMethod?: string | null
+          stack?: string | null
+          framework?: string | null
+          deploymentSource?: string | null
+          sourceProvider?: string | null
+          repoUrl?: string | null
+          lastBackupAt?: string | null
+        }> = Array.isArray(projData.projects) ? projData.projects : []
+        const projCount = projList.length
+        const pipelineCount = projList.filter((p) => usesDeployPipeline(p)).length
+        const wordpress = projList.filter((p) => isWordPressSite(p) && !usesDeployPipeline(p))
+        const mix = pipelineCount === 0 ? 'wordpress' : wordpress.length > 0 ? 'mixed' : 'pipeline'
+        setSiteMix(mix)
+        setWpSites(wordpress.map((p) => ({ id: p.id, name: p.name })))
+        const projectName = new Map(projList.map((p) => [p.id, p.name]))
+        const lastBackupAt: Record<string, string | null> = Object.fromEntries(
+          projList.map((p) => [p.id, p.lastBackupAt ?? null])
+        )
         const domCount = Array.isArray(domData.domains) ? domData.domains.length : 0
         // The API already marks replaced runs; withReplacedRuns keeps the
         // "only the newest is Live" rule even if it did not.
@@ -227,23 +284,47 @@ export default function OverviewPanel() {
         // renders an honest empty chart instead of invented deployments.
         setChartData(days)
 
-        // Build activity timeline from automation logs + deployments + domains
-        const timeline: Array<{ id: string; type: string; message: string; time: string; status: string }> = []
+        // WordPress activity: installs and settings changes (the runs above)
+        // plus WordPress updates from the audit log. The audit log holds the
+        // caller's own actions, so updates a team mate ran are not counted.
+        if (wordpress.length > 0) {
+          let updates: Array<{ createdAt: string; action: string; status?: string }> = []
+          const auditRes = await fetch('/api/audit-logs?action=project.wordpress.&limit=200', { headers }).catch(() => null)
+          if (auditRes?.ok) {
+            const auditData = await auditRes.json().catch(() => ({ logs: [] }))
+            updates = Array.isArray(auditData.logs) ? auditData.logs : []
+          }
+          setWpActivity(wordpressActivity(allRuns, updates))
+        } else {
+          setWpActivity(wordpressActivity([], []))
+        }
+        if (mix === 'wordpress') setChartView('wordpress')
 
-        // From automation logs
+        // Build activity timeline from automation logs + deployments + domains
+        const timeline: ActivityEntry[] = []
+
+        // From automation logs, in customer words.
         const logs = Array.isArray(logData.logs) ? logData.logs : []
-        logs.forEach((log: { id: string; eventType: string; action: string; status: string; createdAt: string; error?: string }) => {
+        logs.forEach((log: { id: string; eventType: string; action: string; status: string; createdAt: string; projectId?: string | null; error?: string }) => {
+          if (isSilentAction(log.action)) return
           let type = 'automation'
-          if (log.action?.includes('deploy') || log.eventType?.includes('hosting')) type = 'deployment'
+          if (log.action === 'create_backup') type = 'backup'
+          else if (log.action?.includes('deploy') || log.eventType?.includes('hosting')) type = 'deployment'
           else if (log.action?.includes('domain') || log.action?.includes('dns')) type = 'domain'
           else if (log.eventType?.includes('payment')) type = 'payment'
           else if (log.action?.includes('ssl')) type = 'ssl'
 
-          const message = log.action
-            ? log.action.replace(/_/g, ' ').replace(/\b\w/g, (c: string) => c.toUpperCase())
-            : log.eventType?.replace(/_/g, ' ').replace(/\b\w/g, (c: string) => c.toUpperCase()) || 'Automation event'
-
-          timeline.push({ id: `log-${log.id}`, type, message, time: log.createdAt, status: log.status })
+          const words = activityMessage(log.action, log.eventType)
+          const site = log.projectId ? projectName.get(log.projectId) : undefined
+          timeline.push({
+            id: `log-${log.id}`,
+            type,
+            message: site ? `${site}: ${words}` : words,
+            time: log.createdAt,
+            status: log.status,
+            projectId: log.projectId ?? null,
+            action: log.action,
+          })
         })
 
         // From deployments, installs and settings changes, each in its own words.
@@ -278,7 +359,8 @@ export default function OverviewPanel() {
           seen.add(item.id)
           return true
         })
-        setActivityTimeline(unique.slice(0, 10))
+        // A failed backup is old news once a later backup of that site worked.
+        setActivityTimeline(hideResolvedBackupFailures(unique, lastBackupAt).slice(0, 10))
       } catch {
         // Silently handle
       } finally {
@@ -330,6 +412,7 @@ export default function OverviewPanel() {
       case 'automation': return { icon: Zap, color: 'text-indigo-600', bg: 'bg-indigo-50', dot: 'bg-indigo-500' }
       case 'payment': return { icon: CreditCard, color: 'text-indigo-700', bg: 'bg-indigo-50', dot: 'bg-indigo-400' }
       case 'ssl': return { icon: Shield, color: 'text-indigo-600', bg: 'bg-indigo-100', dot: 'bg-indigo-500' }
+      case 'backup': return { icon: Archive, color: 'text-indigo-700', bg: 'bg-indigo-50', dot: 'bg-indigo-400' }
       default: return { icon: Activity, color: 'text-gray-600', bg: 'bg-gray-100', dot: 'bg-gray-500' }
     }
   }
@@ -356,8 +439,57 @@ export default function OverviewPanel() {
     }
   }
 
+  /**
+   * Open a website on one of its areas (#wordpress, #backups): the hosting
+   * panel reads ?project= and the site page reads the hash when they mount.
+   */
+  const openSite = (projectId: string, area: string) => {
+    const url = new URL(window.location.href)
+    url.searchParams.set('tab', 'hosting')
+    url.searchParams.set('project', projectId)
+    url.hash = area
+    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
+    setDashboardTab('hosting')
+  }
+  // "Plugins & updates": the one WordPress site's tab, or the website list.
+  const openWordPress = () => (wpSites.length === 1 ? openSite(wpSites[0].id, 'wordpress') : setDashboardTab('hosting'))
+
+  const wpTotal = wpActivity ? wpActivity.changes + wpActivity.updates + wpActivity.failed : 0
+  // Customers without a website built from source see WordPress activity
+  // where deployments would be: the same seven days, only what is recorded.
+  const activityCard = {
+    title: wpSites.length > 0 ? 'WordPress activity' : 'Site activity',
+    value: wpTotal,
+    icon: Puzzle,
+    gradient: 'from-indigo-500 to-indigo-700',
+    iconBg: 'bg-indigo-500/20',
+    trend:
+      wpActivity && wpActivity.failed > 0
+        ? `${wpActivity.failed} did not finish this week`
+        : wpTotal > 0
+          ? 'In the last 7 days'
+          : wpSites.length > 0
+            ? 'No changes this week'
+            : 'No websites yet',
+    trendUp: false,
+    trendBad: !!wpActivity && wpActivity.failed > 0,
+    tab: 'hosting' as DashboardTab,
+    onClick: wpSites.length > 0 ? openWordPress : undefined,
+  }
+
   // Stat cards config
-  const statCards = [
+  const statCards: Array<{
+    title: string
+    value: number | string
+    icon: React.ElementType
+    gradient: string
+    iconBg: string
+    trend: string
+    trendUp: boolean
+    trendBad: boolean
+    tab: DashboardTab
+    onClick?: () => void
+  }> = [
     {
       title: 'Websites',
       value: projectsCount,
@@ -390,7 +522,7 @@ export default function OverviewPanel() {
       trendBad: false,
       tab: 'domains' as DashboardTab,
     },
-    {
+    siteMix === 'wordpress' ? activityCard : {
       title: 'Deployments',
       value: deploymentsCount,
       icon: Rocket,
@@ -424,15 +556,21 @@ export default function OverviewPanel() {
   ]
 
   // Quick actions
-  const quickActions = [
+  const quickActions: Array<{ label: string; desc: string; icon: React.ElementType; tab: DashboardTab; gradient: string; onClick?: () => void }> = [
     { label: 'New website', desc: 'WordPress, upload or Git', icon: Server, tab: 'hosting' as DashboardTab, gradient: 'group-hover:from-indigo-500 group-hover:to-indigo-600' },
     { label: 'Register Domain', desc: 'Search & register domains', icon: Globe, tab: 'domains' as DashboardTab, gradient: 'group-hover:from-indigo-400 group-hover:to-indigo-500' },
-    { label: 'View Deployments', desc: 'Recent deployment history', icon: Rocket, tab: 'deployments' as DashboardTab, gradient: 'group-hover:from-indigo-600 group-hover:to-indigo-700' },
+    siteMix === 'wordpress'
+      ? {
+          label: 'Plugins & updates',
+          desc: wpSites.length === 1 ? `WordPress tab of ${wpSites[0].name}` : wpSites.length > 1 ? 'Pick a website, then WordPress' : 'Add a WordPress website first',
+          icon: Puzzle,
+          tab: 'hosting' as DashboardTab,
+          gradient: 'group-hover:from-indigo-600 group-hover:to-indigo-700',
+          onClick: wpSites.length > 0 ? openWordPress : undefined,
+        }
+      : { label: 'View Deployments', desc: 'Recent deployment history', icon: Rocket, tab: 'deployments' as DashboardTab, gradient: 'group-hover:from-indigo-600 group-hover:to-indigo-700' },
     { label: 'Manage Billing', desc: 'Plans & invoices', icon: CreditCard, tab: 'billing' as DashboardTab, gradient: 'group-hover:from-indigo-500 group-hover:to-indigo-400' },
   ]
-
-  // Max chart value for scaling
-  const maxChartVal = Math.max(...chartData.map((d) => d.success + d.failed), 1)
 
   return (
     <div className="space-y-6">
@@ -460,7 +598,8 @@ export default function OverviewPanel() {
           return (
             <button
               key={card.title}
-              onClick={() => setDashboardTab(card.tab)}
+              type="button"
+              onClick={() => (card.onClick ? card.onClick() : setDashboardTab(card.tab))}
               className={`relative bg-card border rounded-xl p-5 flex items-center gap-4 hover:shadow-md transition-all text-start group overflow-hidden stat-card-hover ${
                 mounted ? 'animate-stagger-in' : 'opacity-0'
               }`}
@@ -509,58 +648,64 @@ export default function OverviewPanel() {
         })}
       </div>
 
-      {/* Section 3: Deployment Activity Chart */}
-      <div className={`bg-card border rounded-xl p-5 ${mounted ? 'animate-fade-in-up' : 'opacity-0'}`} style={{ animationDelay: '0.5s' }}>
-        <div className="flex items-center justify-between mb-4">
+      {/* Section 3: Activity chart. Deployments for websites built from
+          source, WordPress activity for managed WordPress sites; a customer
+          with both picks one. */}
+      <section
+        aria-labelledby="activity-chart-heading"
+        className={`bg-card border rounded-xl p-5 ${mounted ? 'animate-fade-in-up' : 'opacity-0'}`}
+        style={{ animationDelay: '0.5s' }}
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
           <div>
-            <h2 className="text-lg font-semibold">Deployment Activity</h2>
-            <p className="text-sm text-muted-foreground">Last 7 days</p>
+            <h2 id="activity-chart-heading" className="text-lg font-semibold">
+              {chartView === 'wordpress' ? (wpSites.length > 0 ? 'WordPress Activity' : 'Site Activity') : 'Deployment Activity'}
+            </h2>
+            <p className="text-sm text-muted-foreground">
+              {chartView === 'wordpress' ? 'Installs, settings changes and WordPress updates · last 7 days' : 'Last 7 days'}
+            </p>
           </div>
-          <div className="flex items-center gap-4 text-xs">
-            <div className="flex items-center gap-1.5">
-              <div className="size-2.5 rounded-sm bg-indigo-500" />
-              <span className="text-muted-foreground">Success</span>
+          {siteMix === 'mixed' && (
+            <div role="group" aria-label="Activity to show" className="inline-flex rounded-lg border p-0.5 text-xs">
+              {(['deployments', 'wordpress'] as const).map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  aria-pressed={chartView === v}
+                  onClick={() => setChartView(v)}
+                  className={`rounded-md px-2.5 py-1 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                    chartView === v ? 'bg-muted text-foreground' : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {v === 'deployments' ? 'Deployments' : 'WordPress'}
+                </button>
+              ))}
             </div>
-            <div className="flex items-center gap-1.5">
-              <div className="size-2.5 rounded-sm bg-red-500" />
-              <span className="text-muted-foreground">Failed</span>
-            </div>
-          </div>
+          )}
         </div>
-        <div className="flex items-end gap-2 sm:gap-3 h-40">
-          {chartData.map((day) => {
-            const successH = maxChartVal > 0 ? (day.success / maxChartVal) * 100 : 0
-            const failedH = maxChartVal > 0 ? (day.failed / maxChartVal) * 100 : 0
-            return (
-              <div key={day.day} className="flex-1 flex flex-col items-center gap-1 group/bar relative">
-                {/* Tooltip */}
-                <div className="absolute -top-8 bg-foreground text-background text-[10px] px-2 py-1 rounded-md opacity-0 group-hover/bar:opacity-100 transition-opacity whitespace-nowrap z-10 pointer-events-none">
-                  {day.success} success{day.failed > 0 ? `, ${day.failed} failed` : ''}
-                </div>
-                <div className="flex items-end gap-0.5 w-full h-32">
-                  {/* Success bar */}
-                  <div className="flex-1 flex flex-col justify-end">
-                    <div
-                      className="bg-indigo-500 rounded-t-sm transition-all duration-500 min-h-[2px]"
-                      style={{ height: `${Math.max(successH, 2)}%` }}
-                    />
-                  </div>
-                  {/* Failed bar */}
-                  {day.failed > 0 && (
-                    <div className="flex-1 flex flex-col justify-end">
-                      <div
-                        className="bg-red-500 rounded-t-sm transition-all duration-500 min-h-[2px]"
-                        style={{ height: `${Math.max(failedH, 2)}%` }}
-                      />
-                    </div>
-                  )}
-                </div>
-                <span className="text-[11px] text-muted-foreground font-medium">{day.day}</span>
-              </div>
-            )
-          })}
-        </div>
-      </div>
+        {chartView === 'wordpress' ? (
+          <ActivityBars
+            label="WordPress activity, last 7 days"
+            emptyText="No installs, settings changes or updates in the last 7 days."
+            series={[
+              { key: 'updates', label: 'Updates', className: 'bg-indigo-500' },
+              { key: 'changes', label: 'Installs & settings', className: 'bg-indigo-300 dark:bg-indigo-400/60' },
+              { key: 'failed', label: 'Did not finish', className: 'bg-red-500' },
+            ]}
+            days={(wpActivity?.days ?? []).map((d) => ({ day: d.day, date: d.date, values: { updates: d.updates, changes: d.changes, failed: d.failed } }))}
+          />
+        ) : (
+          <ActivityBars
+            label="Deployments, last 7 days"
+            emptyText="No deployments in the last 7 days."
+            series={[
+              { key: 'success', label: 'Success', className: 'bg-indigo-500' },
+              { key: 'failed', label: 'Failed', className: 'bg-red-500' },
+            ]}
+            days={chartData.map((d) => ({ day: d.day, date: d.day, values: { success: d.success, failed: d.failed } }))}
+          />
+        )}
+      </section>
 
       {/* ── Section 4a: Subscription Usage (plan quotas) ─────────────────
           These are BILLING limits from the purchased plan, compared against
@@ -711,12 +856,15 @@ export default function OverviewPanel() {
       <div className={`bg-card border rounded-xl p-5 ${mounted ? 'animate-fade-in-up' : 'opacity-0'}`} style={{ animationDelay: '0.7s' }}>
         <div className="flex items-center justify-between mb-4">
           <h2 className="text-lg font-semibold">Recent Activity</h2>
-          <button
-            onClick={() => setDashboardTab('deployments')}
-            className="text-xs text-indigo-600 hover:text-indigo-700 font-medium flex items-center gap-0.5 transition-colors"
-          >
-            All deployments <ChevronRight className="size-3" />
-          </button>
+          {siteMix !== 'wordpress' && (
+            <button
+              type="button"
+              onClick={() => setDashboardTab('deployments')}
+              className="text-xs text-indigo-600 hover:text-indigo-700 font-medium flex items-center gap-0.5 transition-colors"
+            >
+              All deployments <ChevronRight className="size-3" aria-hidden />
+            </button>
+          )}
         </div>
         {activityTimeline.length === 0 ? (
           <div className="p-8 text-center">
@@ -764,7 +912,8 @@ export default function OverviewPanel() {
             return (
               <button
                 key={action.label}
-                onClick={() => setDashboardTab(action.tab)}
+                type="button"
+                onClick={() => (action.onClick ? action.onClick() : setDashboardTab(action.tab))}
                 className="group bg-card border rounded-xl p-4 flex items-center gap-3 hover:border-indigo-300 hover:shadow-md transition-all text-start relative overflow-hidden"
               >
                 {/* Gradient hover overlay */}

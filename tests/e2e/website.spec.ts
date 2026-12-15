@@ -41,7 +41,8 @@ const AREAS: Array<{ tab: string; sections: string[]; advanced?: string[] }> = [
     tab: 'Advanced',
     sections: [],
     // A WordPress site is installed, not deployed: no Deployments tool (lib/site-type).
-    advanced: ['Environment', 'Status & logs', 'Terminal', 'Cron jobs', 'Resource usage', 'IP blocker', 'Settings'],
+    // WordPress without environment variables: no Environment tool.
+    advanced: ['Status & logs', 'Terminal', 'Cron jobs', 'Resource usage', 'IP blocker', 'Settings'],
   },
 ]
 
@@ -369,4 +370,45 @@ test('the website header shows only the real domain, never a platform address', 
   await expect(header.getByRole('link', { name: new RegExp(SITE.customDomain.replace(/\./g, '\.')) })).toBeVisible()
   await expect(header.getByText(SITE.subdomain)).toHaveCount(0)
   await expect(page.getByText(SITE.subdomain)).toHaveCount(0)
+})
+
+test('WordPress terminal explains what it is for, with example commands', async ({ page, health }) => {
+  allowMailToast(health)
+  await page.goto(`/?tab=hosting&project=${SITE.id}#terminal`)
+  await expect(page.getByRole('heading', { name: SITE.name })).toBeVisible()
+  const hint = page.getByTestId('wordpress-terminal-hint')
+  await expect(hint).toContainText('WordPress folder')
+  await expect(hint.getByRole('listitem')).toHaveCount(4)
+  await expect(hint).toContainText('ls wp-content/plugins')
+
+  // During a session the examples fill the command line (never run on their own).
+  await page.getByRole('button', { name: 'Start session' }).click()
+  const examples = page.getByRole('group', { name: 'Example commands' })
+  await examples.getByRole('button', { name: 'php -v' }).click()
+  await expect(page.getByRole('textbox', { name: 'Command' })).toHaveValue('php -v')
+  health.expectClean('in the WordPress terminal')
+})
+
+test('WordPress cron jobs: the empty state explains WP-Cron and adds the 15-minute job in one click', async ({ page, health }) => {
+  allowMailToast(health)
+  await page.goto(`/?tab=hosting&project=${SITE.id}#cron`)
+  await expect(page.getByRole('heading', { name: SITE.name })).toBeVisible()
+  const empty = page.getByTestId('wordpress-cron-empty')
+  await expect(empty).toContainText('WordPress has its own scheduler')
+
+  await empty.getByRole('button', { name: 'Run WordPress tasks every 15 minutes' }).click()
+  const cron = page.locator('#cron')
+  const row = cron.getByRole('row').filter({ hasText: '*/15 * * * *' })
+  await expect(row).toContainText('Run due WordPress tasks')
+
+  // The job was created through the real cron API.
+  const jobs = (await (await page.request.get(`/api/hosting/${SITE.id}/cron`)).json()).jobs as Array<{ id: string; command: string }>
+  const job = jobs.find((j) => j.command.includes('wp-cron.php'))
+  expect(job, 'the WordPress job').toBeTruthy()
+
+  // Leave the shared site as it was.
+  await row.getByRole('button', { name: /^Delete job/ }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click()
+  await expect(empty).toBeVisible()
+  health.expectClean('after adding and removing the WordPress cron job')
 })

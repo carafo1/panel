@@ -37,6 +37,7 @@ import {
   GitCommit,
   Github,
   Globe,
+  Info,
   Key,
   LayoutDashboard,
   Loader2,
@@ -199,9 +200,12 @@ interface ProjectDetail extends Project {
   resourceStorageGB?: number | null
   server?: {
     id: string
-    name: string
+    /** Internal server name: admins only (never shown to customers). */
+    name?: string
     ip?: string
     region: string
+    /** Customer wording for where the site is hosted (lib/hosting-location). */
+    label?: string
     status: string
   } | null
 }
@@ -784,7 +788,8 @@ export function ProjectDetailView({
 
   // Links such as <a href="#cron"> (or editing the address bar) switch area.
   useEffect(() => {
-    const onHash = () => setLoc(resolveHash(window.location.hash, kindRef.current, pipelineRef.current))
+    const onHash = () =>
+      setLoc(resolveHash(window.location.hash, kindRef.current, pipelineRef.current, { wordpress: kindRef.current === 'wordpress' }))
     window.addEventListener('hashchange', onHash)
     return () => {
       window.removeEventListener('hashchange', onHash)
@@ -833,7 +838,9 @@ export function ProjectDetailView({
         kindResolved.current = true
         kindRef.current = siteKind(data.project)
         pipelineRef.current = usesDeployPipeline(data.project)
-        const first = resolveHash(window.location.hash || initialHash, kindRef.current, pipelineRef.current)
+        const first = resolveHash(window.location.hash || initialHash, kindRef.current, pipelineRef.current, {
+          wordpress: kindRef.current === 'wordpress',
+        })
         locRef.current = first
         setLoc(first)
         if (initialHash) {
@@ -1506,7 +1513,14 @@ export function ProjectDetailView({
   const latestDeployment = project.deployments[0] ?? null
   const canDeploy = project.access?.canDeploy !== false
   const isStagingCopy = project.environment === 'staging'
-  const advancedSections = advancedSectionsFor(pipeline)
+  const isWordPress = kind === 'wordpress'
+  // WordPress: no Environment tool unless the site already has variables
+  // (it reads wp-config.php); a deep link to it still opens it.
+  const advancedSections = advancedSectionsFor(pipeline, {
+    wordpress: isWordPress,
+    hasEnvVars: envVars.length > 0,
+    current: loc.advanced,
+  })
 
   const runStatusAction = () => {
     if (meaning.action === 'view-deploy-log' && latestDeployment) handleViewLogs(latestDeployment)
@@ -2260,6 +2274,17 @@ export function ProjectDetailView({
           </div>
         </CardHeader>
         <CardContent>
+          {isWordPress && (
+            <div role="note" className="mb-4 flex items-start gap-2 rounded-lg border bg-muted/40 p-3 text-sm">
+              <Info className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
+              <p className="text-muted-foreground">
+                WordPress reads its settings from <span className="font-mono text-foreground">wp-config.php</span>, not from
+                these variables. They reach the site only if wp-config.php reads them with{' '}
+                <span className="font-mono text-foreground">getenv()</span>. Edit wp-config.php in Files to change a
+                WordPress setting.
+              </p>
+            </div>
+          )}
           {envDrift?.pending && (
             <div className="mb-4 flex flex-col gap-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm dark:border-amber-900/50 dark:bg-amber-950/20 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex items-start gap-2">
@@ -2554,10 +2579,10 @@ export function ProjectDetailView({
       </Card>
               </TabsContent>
               <TabsContent value="terminal">
-                <section id="terminal"><TerminalTab projectId={project.id} /></section>
+                <section id="terminal"><TerminalTab projectId={project.id} wordpress={isWordPress} /></section>
               </TabsContent>
               <TabsContent value="cron">
-                <section id="cron"><CronTab projectId={project.id} /></section>
+                <section id="cron"><CronTab projectId={project.id} wordpress={isWordPress} /></section>
               </TabsContent>
               <TabsContent value="resources">
                 <section id="resources"><ResourcesTab projectId={project.id} /></section>

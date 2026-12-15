@@ -22,6 +22,7 @@ import {
   type MigrationSourceType,
 } from '@/lib/migration'
 import { toMigrationView } from '@/lib/migration/view'
+import { hostingLocationLabel } from '@/lib/hosting-location'
 
 /**
  * Create-and-import.
@@ -345,7 +346,7 @@ export async function POST(request: Request) {
           domain: choice.domain,
           pendingDomain,
           status: project.status,
-          server: { id: server.id, name: server.name, region: server.region },
+          server: { id: server.id, region: server.region, label: hostingLocationLabel(server) },
         },
         migration: created ? toMigrationView(created as never) : { id: migrationId },
         message: 'Website created — import started',
