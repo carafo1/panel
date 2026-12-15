@@ -43,6 +43,7 @@ import { useAppStore, type DashboardTab } from '@/store/app-store'
 import { useAuthStore } from '@/store/auth-store'
 import { isOperator } from '@/lib/roles'
 import { OPERATOR_SECTIONS } from '@/components/operator/operator-nav'
+import { showsDeveloperSection, visibleNavItems } from '@/lib/developer-sections'
 
 // ── Custom event the palette dispatches to ask other panels to open
 //    their "create" dialogs (e.g. HostingPanel listens for
@@ -86,7 +87,9 @@ export function CommandPalette() {
   const operator = isOperator(user?.role) && !user?.supportSession
   const navItems: NavItem[] = operator
     ? OPERATOR_SECTIONS.map((s) => ({ id: s.id as DashboardTab, label: s.label, icon: s.icon, hint: s.hint }))
-    : NAV_ITEMS.filter((item) => !item.adminOnly)
+    : // Developer sections only where they apply (lib/developer-sections), as in the sidebar.
+      visibleNavItems(NAV_ITEMS.filter((item) => !item.adminOnly), user?.developerTools)
+  const showDeploy = !operator && showsDeveloperSection('deployments', user?.developerTools)
   const { theme, setTheme } = useTheme()
 
   // ── Keyboard shortcut: Cmd+K / Ctrl+K ──────────────────────────────
@@ -201,6 +204,8 @@ export function CommandPalette() {
               <span className="text-xs text-muted-foreground">Search & register a new domain</span>
             </div>
           </CommandItem>
+          </>)}
+          {showDeploy && (
           <CommandItem onSelect={handleDeployProject} value="deploy project deployment">
             <Rocket className="size-4 text-indigo-600" />
             <div className="flex flex-col">
@@ -208,7 +213,7 @@ export function CommandPalette() {
               <span className="text-xs text-muted-foreground">View deployment history</span>
             </div>
           </CommandItem>
-          </>)}
+          )}
           <CommandItem onSelect={handleToggleTheme} value="toggle theme dark light mode">
             {theme === 'dark' ? (
               <Sun className="size-4 text-amber-500" />

@@ -4,6 +4,7 @@ import { authenticateRequest } from '@/lib/auth'
 import { isAdmin } from '@/lib/security'
 import { accessibleProjectsWhere } from '@/lib/project-access'
 import { siteHostname, publicUrlOrNull } from '@/lib/site-address'
+import { hostingLocationLabel } from '@/lib/hosting-location'
 
 export async function GET(request: Request) {
   try {
@@ -83,6 +84,14 @@ export async function GET(request: Request) {
         websiteDomains: { select: { domain: true, isPrimary: true, verified: true } },
         team: { select: { id: true, name: true } },
         _count: { select: { deployments: true } },
+        // The newest backup that finished, so the dashboard can drop a failed
+        // backup from Recent activity once a later one succeeded.
+        websiteBackups: {
+          where: { status: 'completed' },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: { createdAt: true },
+        },
       },
       orderBy,
     })
@@ -128,16 +137,17 @@ export async function GET(request: Request) {
         : {}),
       sslCertStatus: p.sslCertStatus,
       lastDeployedAt: p.lastDeployedAt?.toISOString() ?? null,
-      // SECURITY: hide server IP from non-admin customers — only return
-      // the server name + region (cosmetic info shown in the UI).
+      // SECURITY: customers get neither the server IP nor its internal name
+      // ("local", "netcup-2"): only the region and a friendly label.
       server: p.server
         ? {
             id: p.server.id,
-            name: p.server.name,
-            ...(userIsAdmin ? { ip: p.server.ip } : {}),
+            ...(userIsAdmin ? { name: p.server.name, ip: p.server.ip } : {}),
             region: p.server.region,
+            label: hostingLocationLabel(p.server),
           }
         : null,
+      lastBackupAt: p.websiteBackups[0]?.createdAt.toISOString() ?? null,
       // A summary only — the full row carried the raw build log (container
       // names, server paths) into every customer's website list.
       lastDeployment: p.deployments[0]

@@ -27,6 +27,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { toast } from 'sonner'
 import { InlineError } from '@/components/hosting/site/shared'
+import { WORDPRESS_CRON_TEMPLATE, WORDPRESS_ROOT } from '@/lib/wordpress-tools'
 import {
   Clock,
   Play,
@@ -241,15 +242,17 @@ interface IpBlockRule {
 // 1. CronTab
 // ═══════════════════════════════════════════════════════════════════════
 
+// Jobs run at most every 5 minutes (lib/vps/cron CRON_MIN_INTERVAL_MINUTES).
 const CRON_PRESETS: { label: string; expression: string }[] = [
-  { label: 'Every minute', expression: '* * * * *' },
+  { label: 'Every 5 minutes', expression: '*/5 * * * *' },
+  { label: 'Every 15 minutes', expression: '*/15 * * * *' },
   { label: 'Hourly', expression: '0 * * * *' },
   { label: 'Daily (3am)', expression: '0 3 * * *' },
   { label: 'Weekly (Sun 3am)', expression: '0 3 * * 0' },
   { label: 'Monthly (1st 3am)', expression: '0 3 1 * *' },
 ]
 
-export function CronTab({ projectId }: { projectId: string }) {
+export function CronTab({ projectId, wordpress = false }: { projectId: string; wordpress?: boolean }) {
   const [jobs, setJobs] = useState<CronJob[]>([])
   const [loading, setLoading] = useState(true)
   const [createOpen, setCreateOpen] = useState(false)
@@ -298,8 +301,33 @@ export function CronTab({ projectId }: { projectId: string }) {
     fetchJobs()
   }, [fetchJobs])
 
+  // WordPress: one click adds a job that runs WordPress's due scheduled
+  // tasks every 15 minutes (lib/wordpress-tools), through the same API.
+  const [addingTemplate, setAddingTemplate] = useState(false)
+  const addWordPressTemplate = async () => {
+    setAddingTemplate(true)
+    try {
+      const res = await fetch(`/api/hosting/${projectId}/cron`, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ ...WORDPRESS_CRON_TEMPLATE }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (res.ok) {
+        toast.success('WordPress tasks now run every 15 minutes')
+        fetchJobs()
+      } else {
+        toast.error(data.error || 'The job could not be created')
+      }
+    } catch {
+      toast.error('Network error creating the job')
+    } finally {
+      setAddingTemplate(false)
+    }
+  }
+
   const openCreate = () => {
-    setExpression('* * * * *')
+    setExpression('*/15 * * * *')
     setCommand('')
     setDescription('')
     setEditJob(null)
@@ -496,6 +524,33 @@ export function CronTab({ projectId }: { projectId: string }) {
           </div>
         ) : loadError ? (
           <InlineError title="Could not load the cron jobs" message={loadError} onRetry={() => fetchJobs()} />
+        ) : jobs.length === 0 && wordpress ? (
+          <div className="py-8 text-center" data-testid="wordpress-cron-empty">
+            <Clock className="size-10 mx-auto mb-3 text-muted-foreground opacity-30" aria-hidden />
+            <p className="text-sm font-medium">No cron jobs</p>
+            <p className="mx-auto mt-1 max-w-md text-xs text-muted-foreground">
+              WordPress has its own scheduler for scheduled posts, plugin tasks and update checks, but it only runs
+              when someone visits the site, so on a quiet site those tasks run late. A cron job can run whatever is
+              due every 15 minutes, visitors or not.
+            </p>
+            <div className="mt-4 flex flex-col items-center justify-center gap-2 sm:flex-row">
+              <Button className={primaryBtn} size="sm" onClick={addWordPressTemplate} disabled={addingTemplate}>
+                {addingTemplate ? (
+                  <Loader2 className="size-3.5 me-1 animate-spin" aria-hidden />
+                ) : (
+                  <Plus className="size-3.5 me-1" aria-hidden />
+                )}
+                Run WordPress tasks every 15 minutes
+              </Button>
+              <Button variant="outline" size="sm" onClick={openCreate} disabled={addingTemplate}>
+                Create a custom job
+              </Button>
+            </div>
+            <p className="mt-3 text-[11px] text-muted-foreground">
+              Runs <span className="font-mono">{WORDPRESS_ROOT}/wp-cron.php</span> as the web server user. You can
+              pause or delete it at any time.
+            </p>
+          </div>
         ) : jobs.length === 0 ? (
           <div className="text-center py-10 text-muted-foreground">
             <Clock className="size-10 mx-auto mb-3 opacity-30" />
@@ -681,7 +736,7 @@ export function CronTab({ projectId }: { projectId: string }) {
               <Label htmlFor="cron-cmd">Command</Label>
               <Textarea
                 id="cron-cmd"
-                placeholder="e.g. php /app/artisan schedule:run"
+                placeholder={wordpress ? `e.g. php ${WORDPRESS_ROOT}/wp-cron.php` : 'e.g. php /app/artisan schedule:run'}
                 value={command}
                 onChange={(e) => setCommand(e.target.value)}
                 className="font-mono text-sm min-h-[80px]"
@@ -691,7 +746,7 @@ export function CronTab({ projectId }: { projectId: string }) {
               <Label htmlFor="cron-desc">Description (optional)</Label>
               <Input
                 id="cron-desc"
-                placeholder="e.g. Laravel scheduler"
+                placeholder={wordpress ? 'e.g. Run due WordPress tasks' : 'e.g. Laravel scheduler'}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
               />

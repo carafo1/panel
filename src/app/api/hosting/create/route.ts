@@ -18,6 +18,7 @@ import {
   getServerIps,
   VERIFY_PREFIX,
 } from '@/lib/custom-domains'
+import { hostingLocationLabel } from '@/lib/hosting-location'
 
 /**
  * Create-Website Wizard API
@@ -455,7 +456,7 @@ async function handleWizardCreate(
       branch: body.gitBranch || 'main',
       status: 'queued',
       triggeredBy: 'user',
-      buildLog: `🚀 Provisioned project ${project.name} (${method.name})\nTriggering deployment on ${server.name}…`,
+      buildLog: `🚀 Provisioned project ${project.name} (${method.name})\nTriggering deployment…`,
     },
   })
 
@@ -556,11 +557,12 @@ async function handleWizardCreate(
         resourceCpuCores: planResources.cpuCores,
         resourceRamMB: planResources.ramMB,
         resourceStorageGB: planResources.storageGB,
+        // The public IP is needed for DNS; the internal server name is not.
         server: {
           id: server.id,
-          name: server.name,
           ip: server.ip,
           region: server.region,
+          label: hostingLocationLabel(server),
         },
       },
       deployment: {
@@ -739,7 +741,7 @@ async function handleLegacyCreate(
       branch: branch || 'main',
       status: 'queued',
       triggeredBy: 'user',
-      buildLog: `🚀 Provisioned project ${project.name}\nTriggering deployment on ${server.name}…`,
+      buildLog: `🚀 Provisioned project ${project.name}\nTriggering deployment…`,
     },
   })
 
@@ -825,11 +827,12 @@ async function handleLegacyCreate(
         pendingDomain,
         sslEnabled: project.sslEnabled,
         autoDeploy: project.autoDeploy,
+        // The public IP is needed for DNS; the internal server name is not.
         server: {
           id: server.id,
-          name: server.name,
           ip: server.ip,
           region: server.region,
+          label: hostingLocationLabel(server),
         },
       },
       deployment: {

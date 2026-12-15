@@ -55,22 +55,49 @@ export const ADVANCED_SECTIONS: AdvancedDef[] = [
   { id: 'settings', label: 'Settings', description: 'Auto-deploy, delete website' },
 ]
 
+/** What else, besides the deploy pipeline, decides the Advanced tools. */
+export interface AdvancedOptions {
+  /** A WordPress site (siteKind 'wordpress'). */
+  wordpress?: boolean
+  /** The site already has environment variables. */
+  hasEnvVars?: boolean
+  /** Shown even when it would be left out (the tool the address bar names). */
+  current?: AdvancedId
+}
+
+/**
+ * Environment variables for a WordPress site: WordPress reads its settings
+ * from wp-config.php, not from variables, so the tool is left out unless the
+ * site already has some (then it shows, with a note).
+ */
+export function showsEnvironment(opts: AdvancedOptions = {}): boolean {
+  return !opts.wordpress || !!opts.hasEnvVars
+}
+
 /**
  * Advanced tools for a site. A managed WordPress site that is not built from
  * Git has no deploy history, build logs, GitHub or auto-deploy (lib/site-type
  * usesDeployPipeline): its runs are installs and settings changes, and its
  * updates live in the WordPress tab.
  */
-export function advancedSectionsFor(pipeline: boolean): AdvancedDef[] {
-  if (pipeline) return ADVANCED_SECTIONS
-  return ADVANCED_SECTIONS.filter((s) => s.id !== 'deployments').map((s) =>
-    s.id === 'settings' ? { ...s, description: 'Delete website' } : s
-  )
+export function advancedSectionsFor(pipeline: boolean, opts: AdvancedOptions = {}): AdvancedDef[] {
+  const env = showsEnvironment(opts) || opts.current === 'environment'
+  return ADVANCED_SECTIONS.filter((s) => {
+    if (s.id === 'deployments') return pipeline
+    if (s.id === 'environment') return env
+    return true
+  }).map((s) => {
+    if (s.id === 'settings' && !pipeline) return { ...s, description: 'Delete website' }
+    if (opts.wordpress && s.id === 'terminal') return { ...s, description: 'Files and PHP on the command line' }
+    if (opts.wordpress && s.id === 'cron') return { ...s, description: 'Run WordPress tasks on time' }
+    return s
+  })
 }
 
 /** The Advanced tool opened when none is named. */
-export function defaultAdvanced(pipeline: boolean): AdvancedId {
-  return pipeline ? 'deployments' : 'environment'
+export function defaultAdvanced(pipeline: boolean, opts: AdvancedOptions = {}): AdvancedId {
+  if (pipeline) return 'deployments'
+  return showsEnvironment(opts) ? 'environment' : 'container'
 }
 
 /**
@@ -137,19 +164,25 @@ export function resolveHash(
   hash: string | null | undefined,
   kind: SiteKind,
   /** False for a managed site without deploy history (see advancedSectionsFor). */
-  pipeline = true
+  pipeline = true,
+  /** Decides the default tool (see defaultAdvanced). */
+  opts: AdvancedOptions = {}
 ): AreaLocation {
   const id = (hash || '').replace(/^#/, '').trim().toLowerCase()
   const hit = SECTION_TO_AREA[id]
-  const fallback: AreaLocation = { area: 'overview', advanced: defaultAdvanced(pipeline), section: null }
+  const fallback: AreaLocation = { area: 'overview', advanced: defaultAdvanced(pipeline, opts), section: null }
   if (!hit) return fallback
   const available = areasFor(kind).some((a) => a.id === hit.area)
   if (!available) return fallback
-  if (hit.advanced && !advancedSectionsFor(pipeline).some((s) => s.id === hit.advanced)) return fallback
+  // A deep link to a tool that is left out for this site but harmless to
+  // open (#environment on WordPress) still opens it: the page explains it.
+  if (hit.advanced && !advancedSectionsFor(pipeline, { ...opts, current: hit.advanced }).some((s) => s.id === hit.advanced)) {
+    return fallback
+  }
   const isStackedSection = hit.area !== 'advanced' && id !== hit.area
   return {
     area: hit.area,
-    advanced: hit.advanced ?? defaultAdvanced(pipeline),
+    advanced: hit.advanced ?? defaultAdvanced(pipeline, opts),
     section: isStackedSection ? id : null,
   }
 }

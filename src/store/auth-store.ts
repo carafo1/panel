@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { readReferralCode } from '@/lib/referral-capture'
+import type { DeveloperToolsSummary } from '@/lib/developer-sections'
 
 export interface User {
   id: string
@@ -17,6 +18,11 @@ export interface User {
   onboardingPending?: boolean
   /** New address waiting for confirmation from its inbox. */
   pendingEmail?: string | null
+  /**
+   * What decides whether the menu shows the developer sections
+   * (lib/developer-sections). Absent or null: show them all.
+   */
+  developerTools?: DeveloperToolsSummary | null
 }
 
 /** Result returned by `login`. Either a fully-authed user or a 2FA challenge. */

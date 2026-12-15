@@ -15,7 +15,7 @@
 import { mkdirSync, rmSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import bcrypt from 'bcryptjs'
-import { ADMIN, PLAIN_ADMIN, CUSTOMER, OTHER_TENANT, PLAN, SITE } from './fixtures'
+import { ADMIN, PLAIN_ADMIN, CUSTOMER, OTHER_TENANT, PLAN, SITE, WEBHOOK_CUSTOMER } from './fixtures'
 import { E2E_DB_FILE, E2E_DIR, e2eEnv } from './env'
 
 const DAY = 24 * 60 * 60 * 1000
@@ -74,7 +74,7 @@ export async function seed(): Promise<void> {
       },
     })
 
-    for (const u of [CUSTOMER, OTHER_TENANT]) {
+    for (const u of [CUSTOMER, OTHER_TENANT, WEBHOOK_CUSTOMER]) {
       await db.user.create({
         data: {
           id: u.id,
@@ -185,6 +185,31 @@ export async function seed(): Promise<void> {
         status: 'running',
         subdomain: 'other-tenant-shop.apsamo.test',
         deployPath: '/opt/apsamo/sites/other-tenant-shop',
+      },
+    })
+
+    // WordPress only, plus an existing webhook (see WEBHOOK_CUSTOMER).
+    await db.project.create({
+      data: {
+        id: WEBHOOK_CUSTOMER.projectId,
+        userId: WEBHOOK_CUSTOMER.id,
+        name: 'Wanda Bakery',
+        slug: 'wanda-bakery',
+        framework: 'wordpress',
+        stack: 'wordpress',
+        deploymentMethod: 'wordpress',
+        status: 'running',
+        subdomain: 'wanda-bakery.apsamo.test',
+        deployPath: '/opt/apsamo/sites/wanda-bakery',
+      },
+    })
+    await db.webhook.create({
+      data: {
+        userId: WEBHOOK_CUSTOMER.id,
+        name: 'Order sync',
+        url: 'https://hooks.example.test/apsamo',
+        secret: 'e2e-only-webhook-secret',
+        events: JSON.stringify(['project.created']),
       },
     })
   } finally {

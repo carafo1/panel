@@ -65,6 +65,8 @@ import { useEmailLinks } from '@/components/auth/use-email-links'
 import { apiFetch } from '@/store/auth-store'
 import { OperatorShell } from '@/components/operator/operator-shell'
 import { isOperator } from '@/lib/roles'
+import { isDeveloperSection, showsDeveloperSection, visibleNavItems } from '@/lib/developer-sections'
+import { HiddenSectionNote } from '@/components/dashboard/hidden-section-note'
 
 // ── Sidebar nav items ──────────────────────────────────────────────────
 // Customers only: operators get the operator console (components/operator).
@@ -89,7 +91,7 @@ const NAV_ITEMS: { id: DashboardTab; label: string; icon: React.ElementType }[] 
 // ── Dashboard with sidebar ─────────────────────────────────────────────
 function Dashboard() {
   const { dashboardTab, setDashboardTab, sidebarOpen, setSidebarOpen } = useAppStore()
-  const { user, logout, markEmailVerified } = useAuthStore()
+  const { user, logout, markEmailVerified, loadUser } = useAuthStore()
   const t = useTranslations('shell')
   const tNav = useTranslations('nav')
   const MOBILE_LABEL: Partial<Record<DashboardTab, string>> = { overview: 'mobileHome', hosting: 'mobileWebsites', assistant: 'mobileAi' }
@@ -98,9 +100,38 @@ function Dashboard() {
   // handled once by HomeClient (useEmailLinks) for signed-in and signed-out
   // visitors alike.
 
+  // Deployments, GitHub, Pipelines and Webhooks only for customers with a
+  // website built from source, or with something already in them
+  // (lib/developer-sections). The counts come with /api/auth/me.
+  const developerTools = user?.developerTools
+  const navItems = visibleNavItems(NAV_ITEMS, developerTools)
+  // Opened without being in the menu (a deep link): say why above it.
+  const hiddenSection =
+    isDeveloperSection(dashboardTab) && !showsDeveloperSection(dashboardTab, developerTools) ? dashboardTab : null
+
+  // A fresh sign-in sets the user from the login answer, which carries no
+  // counts: fetch /api/auth/me once so the menu does not show sections that
+  // do not apply until the next reload.
+  const countedFor = useRef<string | null>(null)
+  useEffect(() => {
+    if (!user?.id || user.developerTools !== undefined || countedFor.current === user.id) return
+    countedFor.current = user.id
+    void loadUser()
+  }, [user?.id, user?.developerTools, loadUser])
+
+  // Leaving a section where websites, pipelines, GitHub connections or
+  // webhooks can be added or removed: recount, so the menu follows.
+  const previousTab = useRef(dashboardTab)
+  useEffect(() => {
+    const left = previousTab.current
+    previousTab.current = dashboardTab
+    if (left !== dashboardTab && (left === 'hosting' || isDeveloperSection(left))) void loadUser()
+  }, [dashboardTab, loadUser])
+
   const renderPanel = () => {
     return (
       <div key={dashboardTab} className="tab-panel-enter">
+        {hiddenSection && <HiddenSectionNote section={hiddenSection} />}
         {(() => {
           switch (dashboardTab) {
             case 'overview':
@@ -186,12 +217,14 @@ function Dashboard() {
 
         {/* Nav */}
         <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-          {NAV_ITEMS.map((item) => {
+          {navItems.map((item) => {
             const Icon = item.icon
             const isActive = dashboardTab === item.id
             return (
               <button
                 key={item.id}
+                type="button"
+                aria-current={isActive ? 'page' : undefined}
                 onClick={() => {
                   setDashboardTab(item.id)
                   setSidebarOpen(false)

@@ -11,6 +11,7 @@ import { validateGitUrl } from '@/lib/vps/deploy-safety'
 import { toggleSsl } from '@/lib/vps/ssl'
 import { siteHostname, publicUrlOrNull } from '@/lib/site-address'
 import { withReplacedRuns } from '@/lib/site-type'
+import { hostingLocationLabel } from '@/lib/hosting-location'
 
 export async function GET(
   request: Request,
@@ -200,14 +201,21 @@ export async function GET(
         lastDeployment,
         server: project.server ? {
           id: project.server.id,
-          name: project.server.name,
-          // SECURITY: hide server IP from non-admin customers
-          ...(userIsAdmin ? { ip: project.server.ip } : {}),
+          // SECURITY: customers get neither the server IP, its internal name
+          // ("local", "netcup-2") nor the host's capacity: a region, a
+          // friendly label and whether it is up.
+          ...(userIsAdmin
+            ? {
+                name: project.server.name,
+                ip: project.server.ip,
+                cpuCores: project.server.cpuCores,
+                ramGB: project.server.ramGB,
+                storageGB: project.server.storageGB,
+              }
+            : {}),
           region: project.server.region,
+          label: hostingLocationLabel(project.server),
           status: project.server.status,
-          cpuCores: project.server.cpuCores,
-          ramGB: project.server.ramGB,
-          storageGB: project.server.storageGB,
         } : null,
         firstDeploymentId: firstDeployment?.id ?? null,
         // Only the newest successful run is live; older ones read as replaced.

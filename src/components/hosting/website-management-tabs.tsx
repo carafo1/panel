@@ -31,6 +31,7 @@ import { InlineError } from '@/components/hosting/site/shared'
 import { announceMailboxes, OPEN_MAILBOX_CREATE } from '@/components/hosting/site/mail-events'
 import { DomainConnectInstructions } from '@/components/hosting/domain-connect-instructions'
 import { normalizeDomainInput, splitHostname } from '@/components/hosting/domain-connect'
+import { WORDPRESS_ROOT, WORDPRESS_TERMINAL_EXAMPLES } from '@/lib/wordpress-tools'
 import {
   Database as DatabaseIcon,
   HardDrive,
@@ -1927,7 +1928,52 @@ interface TerminalLine {
   text: string
 }
 
-export function TerminalTab({ projectId }: { projectId: string }) {
+/**
+ * What the terminal is for on a WordPress site, with example commands. In the
+ * idle state the examples are a list; during a session they fill the input
+ * (never run on their own).
+ */
+function WordPressTerminalHint({ onPick, compact = false }: { onPick?: (command: string) => void; compact?: boolean }) {
+  if (compact) {
+    return (
+      <div className="mb-3 flex flex-wrap items-center gap-1.5" aria-label="Example commands" role="group">
+        <span className="text-xs text-muted-foreground me-1">Try:</span>
+        {WORDPRESS_TERMINAL_EXAMPLES.map((ex) => (
+          <button
+            key={ex.command}
+            type="button"
+            title={ex.description}
+            onClick={() => onPick?.(ex.command)}
+            className="rounded-md border bg-muted/50 px-2 py-1 font-mono text-[11px] hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {ex.command}
+          </button>
+        ))}
+      </div>
+    )
+  }
+  return (
+    <div className="mx-auto mt-5 max-w-lg text-start" data-testid="wordpress-terminal-hint">
+      <p className="text-xs text-muted-foreground">
+        The terminal opens in your WordPress folder (<span className="font-mono">{WORDPRESS_ROOT}</span>). Use it for
+        files and PHP: <span className="font-mono">wp-content</span> holds your themes, plugins and uploads, and{' '}
+        <span className="font-mono">wp-config.php</span> your site settings. Plugins, themes, users and updates are
+        easier in the WordPress tab.
+      </p>
+      <p className="mt-3 text-xs font-medium">Example commands</p>
+      <ul className="mt-1.5 divide-y rounded-lg border">
+        {WORDPRESS_TERMINAL_EXAMPLES.map((ex) => (
+          <li key={ex.command} className="flex flex-col gap-0.5 px-3 py-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+            <code className="font-mono text-xs">{ex.command}</code>
+            <span className="text-xs text-muted-foreground">{ex.description}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+export function TerminalTab({ projectId, wordpress = false }: { projectId: string; wordpress?: boolean }) {
   const [sessionId, setSessionId] = useState<string | null>(null)
   // A session starts only when the customer asks for one (opening the tab
   // used to start a shell straight away).
@@ -2143,12 +2189,15 @@ export function TerminalTab({ projectId }: { projectId: string }) {
           <p className="text-xs text-muted-foreground mt-1">
             {started
               ? 'Start a new session when you need it.'
-              : "Run commands on your website's files. A session starts only when you ask for one."}
+              : wordpress
+                ? 'Work with your WordPress files on the command line. A session starts only when you ask for one.'
+                : "Run commands on your website's files. A session starts only when you ask for one."}
           </p>
           <Button className={`${primaryBtn} mt-4`} size="sm" onClick={createSession}>
             <Plus className="size-3.5 me-1" aria-hidden />
             {started ? 'New session' : 'Start session'}
           </Button>
+          {wordpress && !started && <WordPressTerminalHint />}
         </CardContent>
       </Card>
     )
@@ -2164,7 +2213,9 @@ export function TerminalTab({ projectId }: { projectId: string }) {
               Terminal
             </CardTitle>
             <CardDescription className="mt-1">
-              A command line for your website's files.
+              {wordpress
+                ? 'A command line in your WordPress folder, for files and PHP.'
+                : "A command line for your website's files."}
             </CardDescription>
           </div>
           <div className="flex items-center gap-2">
@@ -2193,6 +2244,15 @@ export function TerminalTab({ projectId }: { projectId: string }) {
           </div>
         </div>
 
+        {wordpress && (
+          <WordPressTerminalHint
+            compact
+            onPick={(command) => {
+              setInput(command)
+              inputRef.current?.focus()
+            }}
+          />
+        )}
         <div className="rounded-lg border border-zinc-800 bg-zinc-950 overflow-hidden">
           <div className="flex items-center gap-1.5 px-3 py-1.5 bg-zinc-900 border-b border-zinc-800">
             <span className="size-2 rounded-full bg-red-500/80" />
@@ -2250,6 +2310,7 @@ export function TerminalTab({ projectId }: { projectId: string }) {
                 disabled={running}
                 spellCheck={false}
                 autoComplete="off"
+                aria-label="Command"
                 className="flex-1 bg-transparent border-0 outline-none text-zinc-100 font-mono text-xs"
                 placeholder={running ? 'running...' : ''}
               />
