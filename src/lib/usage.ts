@@ -51,7 +51,7 @@ function round2(n: number) {
 export async function collectUsageForUser(userId: string): Promise<UsageTotals> {
   const projects = await db.project.findMany({
     where: { userId },
-    select: { id: true, status: true },
+    select: { id: true, status: true, environment: true },
   })
 
   let diskMB = 0
@@ -96,7 +96,10 @@ export async function collectUsageForUser(userId: string): Promise<UsageTotals> 
     ramMB: round2(ramMB),
     cpuPercent: round2(cpuPercent),
     bandwidthMB: round2(bandwidthMB),
-    websites: projects.length,
+    // Same count as the plan limit (lib/plan-limits): a staging copy is part
+    // of its live site, not a website of its own. Its resource use above
+    // still counts.
+    websites: projects.filter((p) => p.environment === 'production').length,
     databases,
     emailAccounts: mailboxes,
     ftpAccounts,

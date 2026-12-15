@@ -13,6 +13,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { EmptyState, ErrorState, InlineSpinner, StatusBadge, ToneBadge, fmtDate, fmtDateTime, relTime, useOperatorNav } from '../ui'
 import { fmtBytes, type WebsiteDetail } from './types'
+import { managedAppName, runPurpose, runTitle, shortCommit, triggerShort } from '@/lib/site-type'
 
 type Props = { data: WebsiteDetail }
 
@@ -38,7 +39,7 @@ function DeploymentLog({ id, onClose }: { id: string | null; onClose: () => void
     <Dialog open={!!id} onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="max-h-[85vh] sm:max-w-3xl">
         <DialogHeader>
-          <DialogTitle>Deployment log</DialogTitle>
+          <DialogTitle>Run log</DialogTitle>
           <DialogDescription className="font-mono text-xs">{id}</DialogDescription>
         </DialogHeader>
         {error ? (
@@ -53,17 +54,30 @@ function DeploymentLog({ id, onClose }: { id: string | null; onClose: () => void
   )
 }
 
-export function DeploymentsTab({ data }: Props) {
+export function DeploymentsTab({ data, pipeline = true }: Props & { pipeline?: boolean }) {
   const [logId, setLogId] = useState<string | null>(null)
-  if (!data.website.deployments.length) return <EmptyState title="No deployments yet" />
+  const w = data.website
+  const app = managedAppName(w) ?? 'WordPress'
+  if (!w.deployments.length) return <EmptyState title={pipeline ? 'No deployments yet' : `${app} has not been installed yet`} />
   return (
     <>
       <ul className="divide-y rounded-lg border text-sm">
-        {data.website.deployments.map((d) => (
+        {w.deployments.map((d) => (
           <li key={d.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5">
             <StatusBadge status={d.status} />
-            <span className="font-mono text-xs">{d.branch}{d.commit ? ` · ${d.commit.slice(0, 10)}` : ''}</span>
-            <span className="text-xs text-muted-foreground">by {d.triggeredBy}{d.duration ? ` · ${d.duration}s` : ''}</span>
+            {pipeline ? (
+              <span className="font-mono text-xs">
+                {d.branch}
+                {shortCommit(d.commit) ? ` · ${shortCommit(d.commit)}` : ''}
+              </span>
+            ) : (
+              // An install or a settings change: no branch or commit exists.
+              <span className="text-xs font-medium">{runTitle(runPurpose(w, d.id === w.firstDeploymentId), d.status, app)}</span>
+            )}
+            <span className="text-xs text-muted-foreground">
+              {triggerShort(d.triggeredBy)}
+              {d.duration ? ` · ${d.duration}s` : ''}
+            </span>
             <span className="ms-auto text-xs text-muted-foreground" title={fmtDateTime(d.createdAt)}>
               {relTime(d.createdAt)}
             </span>
@@ -235,7 +249,7 @@ export function DomainsSslTab({ data }: Props) {
               {w.sslCertExpiry && <span>expires {fmtDate(w.sslCertExpiry)}</span>}
             </>
           ) : (
-            'No custom domain connected; the site is reached at its platform address.'
+            'No domain connected: visitors cannot reach this site until one is added and verified.'
           )}
         </p>
       </div>

@@ -40,7 +40,8 @@ const AREAS: Array<{ tab: string; sections: string[]; advanced?: string[] }> = [
   {
     tab: 'Advanced',
     sections: [],
-    advanced: ['Deployments', 'Environment', 'Container & logs', 'Terminal', 'Cron jobs', 'Resource usage', 'IP blocker', 'Settings'],
+    // A WordPress site is installed, not deployed: no Deployments tool (lib/site-type).
+    advanced: ['Environment', 'Status & logs', 'Terminal', 'Cron jobs', 'Resource usage', 'IP blocker', 'Settings'],
   },
 ]
 

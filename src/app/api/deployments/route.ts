@@ -3,6 +3,7 @@ import { db } from '@/lib/db'
 import { authenticateRequest } from '@/lib/auth'
 import { accessibleProjectsWhere } from '@/lib/project-access'
 import { publicUrlOrNull } from '@/lib/site-address'
+import { runPurpose } from '@/lib/site-type'
 
 export async function GET(request: Request) {
   try {
@@ -24,11 +25,27 @@ export async function GET(request: Request) {
             id: true,
             name: true,
             customDomain: true,
+            framework: true,
+            stack: true,
+            deploymentMethod: true,
+            deploymentSource: true,
+            sourceProvider: true,
+            repoUrl: true,
           },
         },
       },
       orderBy: { createdAt: 'desc' },
     })
+
+    // Each project's first run: a managed WordPress site's install. Every
+    // deployment of every visible project is in this list, so the oldest one
+    // per project is its first.
+    const firstRun = new Map<string, { id: string; at: number }>()
+    for (const d of deployments) {
+      const at = d.createdAt.getTime()
+      const cur = firstRun.get(d.projectId)
+      if (!cur || at < cur.at) firstRun.set(d.projectId, { id: d.id, at })
+    }
 
     return NextResponse.json({
       deployments: deployments.map((d) => ({
@@ -42,7 +59,9 @@ export async function GET(request: Request) {
         triggeredBy: d.triggeredBy,
         createdAt: d.createdAt,
         updatedAt: d.updatedAt,
-        project: d.project,
+        // install | apply (managed WordPress) | deploy (coded app or Git).
+        purpose: runPurpose(d.project, firstRun.get(d.projectId)?.id === d.id),
+        project: { id: d.project.id, name: d.project.name, customDomain: d.project.customDomain, framework: d.project.framework },
       })),
     })
   } catch (error) {

@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react'
 import { useAuthStore } from '@/store/auth-store'
 import { useAppStore, type DashboardTab } from '@/store/app-store'
+import { runTitle, type RunPurpose } from '@/lib/site-type'
 import { Badge } from '@/components/ui/badge'
 import {
   LayoutDashboard,
@@ -78,7 +79,7 @@ export default function OverviewPanel() {
    * none — the card then shows "—" rather than inventing a figure.
    */
   const [uptime, setUptime] = useState<{ pct: number; monitors: number } | null>(null)
-  const [deployments, setDeployments] = useState<Array<{ id: string; status: string; createdAt: string; project?: { name: string } }>>([])
+  const [deployments, setDeployments] = useState<Array<{ id: string; status: string; createdAt: string; purpose?: RunPurpose; project?: { name: string } }>>([])
   const [activityTimeline, setActivityTimeline] = useState<Array<{ id: string; type: string; message: string; time: string; status: string }>>([])
   const [planInfo, setPlanInfo] = useState<{ name: string; storage: string; bandwidth: string; projects: number } | null>(null)
 
@@ -127,13 +128,18 @@ export default function OverviewPanel() {
 
         const projCount = Array.isArray(projData.projects) ? projData.projects.length : 0
         const domCount = Array.isArray(domData.domains) ? domData.domains.length : 0
-        const depList = Array.isArray(depData.deployments) ? depData.deployments : []
+        const allRuns: Array<{ id: string; status: string; createdAt: string; purpose?: RunPurpose; project?: { name: string } }> =
+          Array.isArray(depData.deployments) ? depData.deployments : []
+        // Code deploys only: a WordPress install or settings change is not a
+        // deployment (lib/site-type), so it is not counted or charted as one.
+        const depList = allRuns.filter((d) => !d.purpose || d.purpose === 'deploy')
         const depCount = depList.length
 
         setProjectsCount(projCount)
         setDomainsCount(domCount)
         setDeploymentsCount(depCount)
-        setDeployments(depList.slice(0, 20))
+        // The success rate is over every deploy, so keep them all.
+        setDeployments(depList)
 
         // Actual creations in the last 7 days, from createdAt.
         const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000
@@ -203,9 +209,11 @@ export default function OverviewPanel() {
           const depDate = new Date(dep.createdAt).toISOString().split('T')[0]
           const dayEntry = days.find((d) => d.date === depDate)
           if (dayEntry) {
+            // Only finished deploys count: one still building is neither a
+            // success nor a failure yet.
             if (dep.status === 'failed' || dep.status === 'rolled_back') {
               dayEntry.failed++
-            } else {
+            } else if (dep.status === 'live') {
               dayEntry.success++
             }
           }
@@ -233,14 +241,13 @@ export default function OverviewPanel() {
           timeline.push({ id: `log-${log.id}`, type, message, time: log.createdAt, status: log.status })
         })
 
-        // From deployments
-        depList.slice(0, 5).forEach((d: { id: string; status: string; createdAt: string; project?: { name: string } }) => {
-          const projName = d.project?.name || 'Project'
-          const statusLabel = d.status === 'live' ? 'deployed successfully' : d.status === 'failed' ? 'deployment failed' : `deployment ${d.status}`
+        // From deployments, installs and settings changes, each in its own words.
+        allRuns.slice(0, 5).forEach((d) => {
+          const projName = d.project?.name || 'Website'
           timeline.push({
             id: `dep-${d.id}`,
             type: 'deployment',
-            message: `${projName} ${statusLabel}`,
+            message: `${projName}: ${runTitle(d.purpose ?? 'deploy', d.status)}`,
             time: d.createdAt,
             status: d.status,
           })
@@ -304,8 +311,9 @@ export default function OverviewPanel() {
   // measures build outcomes, not availability, and it fell back to a hardcoded
   // 99.9% for anyone with no deployments, so a brand-new account with nothing
   // hosted was shown "Uptime 99.9% — Excellent".
+  // Over finished deploys only: one still building has no outcome yet.
   const liveCount = deployments.filter((d) => d.status === 'live').length
-  const totalDep = deployments.length
+  const totalDep = deployments.filter((d) => d.status === 'live' || d.status === 'failed' || d.status === 'rolled_back').length
   const successPct = totalDep > 0 ? Math.round((liveCount / totalDep) * 100) : null
 
   // Timeline icon/color per type
@@ -342,7 +350,7 @@ export default function OverviewPanel() {
   // Stat cards config
   const statCards = [
     {
-      title: 'Projects',
+      title: 'Websites',
       value: projectsCount,
       icon: Server,
       gradient: 'from-indigo-500 to-indigo-600',
@@ -352,7 +360,7 @@ export default function OverviewPanel() {
           ? `+${newThisWeek.projects} this week`
           : projectsCount > 0
           ? 'No change this week'
-          : 'No projects yet',
+          : 'No websites yet',
       trendUp: newThisWeek.projects > 0,
       trendBad: false,
       tab: 'hosting' as DashboardTab,
@@ -408,7 +416,7 @@ export default function OverviewPanel() {
 
   // Quick actions
   const quickActions = [
-    { label: 'New Project', desc: 'Create hosting project', icon: Server, tab: 'hosting' as DashboardTab, gradient: 'group-hover:from-indigo-500 group-hover:to-indigo-600' },
+    { label: 'New website', desc: 'WordPress, upload or Git', icon: Server, tab: 'hosting' as DashboardTab, gradient: 'group-hover:from-indigo-500 group-hover:to-indigo-600' },
     { label: 'Register Domain', desc: 'Search & register domains', icon: Globe, tab: 'domains' as DashboardTab, gradient: 'group-hover:from-indigo-400 group-hover:to-indigo-500' },
     { label: 'View Deployments', desc: 'Recent deployment history', icon: Rocket, tab: 'deployments' as DashboardTab, gradient: 'group-hover:from-indigo-600 group-hover:to-indigo-700' },
     { label: 'Manage Billing', desc: 'Plans & invoices', icon: CreditCard, tab: 'billing' as DashboardTab, gradient: 'group-hover:from-indigo-500 group-hover:to-indigo-400' },
@@ -619,7 +627,7 @@ export default function OverviewPanel() {
         <div className={`bg-card border rounded-xl p-5 ${mounted ? 'animate-fade-in-up' : 'opacity-0'}`} style={{ animationDelay: '0.65s' }}>
           <h2 className="text-lg font-semibold mb-1">Hosting Resources</h2>
           <p className="text-xs text-muted-foreground mb-4">
-            Live resource use of your websites, measured from their containers.
+            Live resource use of each of your websites, measured on its server.
           </p>
           <div className="space-y-3">
             {usage.hosting.map((h) => (
@@ -630,7 +638,7 @@ export default function OverviewPanel() {
                     <span className="text-sm font-medium truncate">{h.name}</span>
                   </div>
                   <Badge variant={h.status === 'running' ? 'default' : 'secondary'} className="text-[10px] shrink-0">
-                    {h.status}
+                    {h.status === 'running' ? 'Live' : h.status.charAt(0).toUpperCase() + h.status.slice(1)}
                   </Badge>
                 </div>
                 {h.measured ? (
@@ -643,7 +651,7 @@ export default function OverviewPanel() {
                       <p className="text-muted-foreground">Memory</p>
                       <p className="font-semibold tabular-nums">
                         {(h.ramUsedMB ?? 0).toFixed(0)} MB
-                        {h.ramLimitMB ? <span className="text-muted-foreground font-normal"> / {h.ramLimitMB}</span> : null}
+                        {h.ramLimitMB ? <span className="text-muted-foreground font-normal"> / {h.ramLimitMB} MB</span> : null}
                       </p>
                     </div>
                     <div>
@@ -671,14 +679,14 @@ export default function OverviewPanel() {
             onClick={() => setDashboardTab('deployments')}
             className="text-xs text-indigo-600 hover:text-indigo-700 font-medium flex items-center gap-0.5 transition-colors"
           >
-            View all <ChevronRight className="size-3" />
+            All deployments <ChevronRight className="size-3" />
           </button>
         </div>
         {activityTimeline.length === 0 ? (
           <div className="p-8 text-center">
             <Activity className="size-8 text-muted-foreground mx-auto mb-2" />
             <p className="text-sm text-muted-foreground">No recent activity</p>
-            <p className="text-xs text-muted-foreground mt-1">Create a project or register a domain to get started</p>
+            <p className="text-xs text-muted-foreground mt-1">Create a website or register a domain to get started</p>
           </div>
         ) : (
           <div className="relative">

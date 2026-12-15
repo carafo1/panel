@@ -83,10 +83,10 @@ async function postHandler(request: Request) {
     result.state === 'awaiting_payment'
       ? `Invoice ${result.invoiceNumber} raised for ${cur} ${(result.balanceDue ?? 0).toFixed(2)}. Your plan switches as soon as it is paid.`
       : result.invoiceNumber
-        ? `Plan upgraded, paid from your account credit (invoice ${result.invoiceNumber}). Redeploy your sites to apply the new limits.`
+        ? `Plan upgraded, paid from your account credit (invoice ${result.invoiceNumber}). Each website picks up the new limits the next time it is redeployed (WordPress: Apply settings).`
         : result.creditIssued
-          ? `Plan changed. ${cur} ${result.creditIssued.toFixed(2)} credit added to your account. Redeploy your sites to apply the new limits.`
-          : 'Plan changed. Redeploy your sites to apply the new limits.'
+          ? `Plan changed. ${cur} ${result.creditIssued.toFixed(2)} credit added to your account. Each website picks up the new limits the next time it is redeployed (WordPress: Apply settings).`
+          : 'Plan changed. Each website picks up the new limits the next time it is redeployed (WordPress: Apply settings).'
 
   return NextResponse.json({ ...result, message })
 }

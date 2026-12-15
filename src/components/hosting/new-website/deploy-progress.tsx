@@ -85,6 +85,17 @@ const PHASES: Array<{ id: string; label: string; description: string; stages: st
 
 const DONE_STATUSES = ['live', 'completed', 'success', 'succeeded']
 
+/**
+ * A WordPress site is installed, not built: the same phases in its words
+ * (lib/site-type). Nothing is compiled; the web server is prepared and the
+ * WordPress installer runs.
+ */
+const WORDPRESS_PHASE_WORDS: Record<string, { label: string; description: string }> = {
+  files: { label: 'Downloading WordPress', description: 'Fetching the latest WordPress release.' },
+  build: { label: 'Preparing the web server', description: 'Sizing PHP and the web server for your plan.' },
+  start: { label: 'Installing WordPress', description: 'Running the WordPress installer and creating your admin account.' },
+}
+
 function toPhases(stages: StageRow[], state: 'running' | 'live' | 'failed', isWordPress: boolean): Phase[] {
   const known = new Set(PHASES.flatMap((p) => p.stages))
   const phases: Phase[] = PHASES.map((p) => {
@@ -98,8 +109,8 @@ function toPhases(stages: StageRow[], state: 'running' | 'live' | 'failed', isWo
       status = 'done'
     else if (members.some((s) => s.status === 'running')) status = 'running'
     else if (members.some((s) => s.status === 'completed')) status = 'running'
-    const label = p.id === 'files' && isWordPress ? 'Downloading WordPress' : p.label
-    return { id: p.id, label, description: p.description, status }
+    const wp = isWordPress ? WORDPRESS_PHASE_WORDS[p.id] : undefined
+    return { id: p.id, label: wp?.label ?? p.label, description: wp?.description ?? p.description, status }
   })
     // A stage set without, say, a database step should not show an empty phase.
     .filter((p, i) => stages.length === 0 || stages.some((s) => PHASES[i].stages.includes(s.name) || (PHASES[i].id === 'start' && !known.has(s.name))))
@@ -219,7 +230,7 @@ export function DeployProgress({
   let actions: ReactNode = null
 
   if (state === 'live' && !liveUrl) {
-    headline = 'Your website is ready'
+    headline = isWordPress ? 'WordPress is installed' : 'Your website is ready'
     subline = undefined
     banner = (
       <OutcomeBanner tone="success" title={pendingDomain ? `Almost online at ${pendingDomain.domain}` : 'No domain connected'}>
@@ -241,7 +252,7 @@ export function DeployProgress({
       </>
     )
   } else if (state === 'live' && liveUrl) {
-    headline = 'Your website is ready'
+    headline = isWordPress ? 'WordPress is installed' : 'Your website is ready'
     subline = undefined
     banner = (
       <OutcomeBanner tone="success" title="It is online">
@@ -290,7 +301,7 @@ export function DeployProgress({
           ) : (
             <RefreshCw className="me-1.5 size-4" aria-hidden />
           )}
-          Try again
+          {isWordPress ? 'Retry install' : 'Try again'}
         </Button>
       </>
     )

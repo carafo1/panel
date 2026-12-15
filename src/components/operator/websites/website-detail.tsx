@@ -15,6 +15,16 @@ import { EmptyState, ErrorState, FieldList, InlineSpinner, LoadingRows, StatusBa
 import { WebsiteActions } from './website-actions'
 import { BackupsTab, DeploymentsTab, DomainsSslTab, MonitorsTab, WebsiteAuditTab } from './website-tabs'
 import { fmtGB, fmtMB, type WebsiteDetail, type WebsiteLive } from './types'
+import { hasCompletedRun, managedAppName, siteTypeLabel, usesDeployPipeline } from '@/lib/site-type'
+
+/** Where a coded app's files come from (Project.deploymentSource). */
+const SOURCE_LABEL: Record<string, string> = {
+  git: 'Git repository',
+  zip: 'Uploaded ZIP',
+  manual: 'Starter files',
+  template: 'Template',
+  imported: 'Imported site',
+}
 
 const TABS = [
   { id: 'overview', label: 'Overview' },
@@ -148,6 +158,11 @@ export function WebsiteDetailView({ siteId }: { siteId: string }) {
   }
 
   const w = data.website
+  // A managed WordPress site is installed, then has its settings re-applied:
+  // its "deployments" are an install and settings changes (lib/site-type).
+  const pipeline = usesDeployPipeline(w)
+  const app = managedAppName(w)
+  const tabs = TABS.map((t) => (t.id === 'deployments' && !pipeline ? { ...t, label: 'Installs & settings' } : t))
   const counts: Record<string, number> = {
     deployments: w.deployments.length,
     backups: data.backups.length,
@@ -163,18 +178,22 @@ export function WebsiteDetailView({ siteId }: { siteId: string }) {
       <header className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
         <div className="min-w-0">
           <h1 className="truncate text-xl font-semibold tracking-tight">{w.name}</h1>
-          <a
-            href={`https://${w.address}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex max-w-full items-center gap-1 truncate text-sm text-muted-foreground hover:text-foreground hover:underline"
-          >
-            {w.address} <ExternalLink className="size-3.5 shrink-0" aria-hidden />
-            <span className="sr-only">(opens in a new tab)</span>
-          </a>
+          {w.address ? (
+            <a
+              href={`https://${w.address}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex max-w-full items-center gap-1 truncate text-sm text-muted-foreground hover:text-foreground hover:underline"
+            >
+              {w.address} <ExternalLink className="size-3.5 shrink-0" aria-hidden />
+              <span className="sr-only">(opens in a new tab)</span>
+            </a>
+          ) : (
+            <p className="text-sm text-muted-foreground">No domain connected: visitors cannot reach this site.</p>
+          )}
           <div className="mt-2 flex flex-wrap gap-1.5">
             <StatusBadge status={w.status} />
-            <ToneBadge tone="neutral">{w.framework}</ToneBadge>
+            <ToneBadge tone="neutral">{siteTypeLabel(w)}</ToneBadge>
             {w.environment !== 'production' && <ToneBadge tone="neutral">{w.environment}</ToneBadge>}
             {latestBackup?.status === 'failed' && <ToneBadge tone="danger">Last backup failed</ToneBadge>}
           </div>
@@ -194,7 +213,7 @@ export function WebsiteDetailView({ siteId }: { siteId: string }) {
             {data.suspension ? (
               <>
                 Suspended {fmtDateTime(data.suspension.at)} by {data.suspension.by ?? 'an operator'}
-                {data.suspension.reason ? <>: {data.suspension.reason}</> : null}. The customer cannot redeploy or restart it.
+                {data.suspension.reason ? <>: {data.suspension.reason}</> : null}. The customer cannot {pipeline ? 'redeploy' : 'apply settings to'} or restart it.
               </>
             ) : (
               'Suspended with the owner’s account or plan (unpaid invoice or account suspension). Restoring the account or settling the invoice brings it back.'
@@ -206,7 +225,7 @@ export function WebsiteDetailView({ siteId }: { siteId: string }) {
       <Tabs value={tab} onValueChange={setTab} className="space-y-4">
         <div className="-mx-4 overflow-x-auto px-4 sm:mx-0 sm:px-0">
           <TabsList className="w-max" aria-label="Website sections">
-            {TABS.map((t) => (
+            {tabs.map((t) => (
               <TabsTrigger key={t.id} value={t.id}>
                 {t.label}
                 {counts[t.id] ? <span className="ms-1 text-xs text-muted-foreground tabular-nums">{counts[t.id]}</span> : null}
@@ -232,8 +251,26 @@ export function WebsiteDetailView({ siteId }: { siteId: string }) {
                 ['Plan', w.plans.length ? w.plans.map((p) => `${p.name}${p.status !== 'active' ? ` (${p.status.replace(/_/g, ' ')})` : ''}`).join(', ') : 'No hosting plan'],
                 ['Stack', [w.stack, w.runtime && `${w.runtime}${w.runtimeVersion ? ` ${w.runtimeVersion}` : ''}`].filter(Boolean).join(' · ')],
                 ['Server', w.server ? `${w.server.name} (${w.server.region}, ${w.server.healthStatus})` : 'Not on a server'],
-                ['Source', w.repoUrl ? `${w.repoUrl} @ ${w.sourceBranch ?? 'main'}` : w.deploymentSource ?? '—'],
-                ['Last deploy', w.lastDeployedAt ? `${relTime(w.lastDeployedAt)} (${fmtDateTime(w.lastDeployedAt)})` : 'Never'],
+                [
+                  'Source',
+                  pipeline
+                    ? w.repoUrl
+                      ? `${w.repoUrl} @ ${w.sourceBranch ?? 'main'}`
+                      : SOURCE_LABEL[w.deploymentSource ?? ''] ?? w.deploymentSource ?? '—'
+                    : w.deploymentSource === 'imported'
+                      ? `${app} (imported site)`
+                      : `${app} (one-click install)`,
+                ],
+                [
+                  pipeline ? 'Last deploy' : 'Last install or settings change',
+                  w.lastDeployedAt
+                    ? `${relTime(w.lastDeployedAt)} (${fmtDateTime(w.lastDeployedAt)})`
+                    : pipeline
+                      ? 'Never'
+                      : hasCompletedRun({ deployments: w.deployments })
+                        ? 'Installed'
+                        : 'Not installed yet',
+                ],
                 ['Created', fmtDate(w.createdAt)],
                 ['Staging copy', data.staging ? `${data.staging.subdomain} (${data.staging.status})` : 'None'],
               ]}
@@ -245,7 +282,7 @@ export function WebsiteDetailView({ siteId }: { siteId: string }) {
           </Button>
         </TabsContent>
         <TabsContent value="deployments" className="mt-0">
-          <DeploymentsTab data={data} />
+          <DeploymentsTab data={data} pipeline={pipeline} />
         </TabsContent>
         <TabsContent value="backups" className="mt-0">
           <BackupsTab data={data} reload={refreshData} />

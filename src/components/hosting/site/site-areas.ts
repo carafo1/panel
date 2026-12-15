@@ -47,13 +47,31 @@ export interface AdvancedDef {
 export const ADVANCED_SECTIONS: AdvancedDef[] = [
   { id: 'deployments', label: 'Deployments', description: 'Deploy history, build logs and GitHub' },
   { id: 'environment', label: 'Environment', description: 'Environment variables' },
-  { id: 'container', label: 'Container & logs', description: 'Restart, stop and live logs' },
+  { id: 'container', label: 'Status & logs', description: 'Restart, stop and live logs' },
   { id: 'terminal', label: 'Terminal', description: 'Run commands on the site' },
   { id: 'cron', label: 'Cron jobs', description: 'Scheduled tasks' },
   { id: 'resources', label: 'Resource usage', description: 'CPU, memory and storage' },
   { id: 'security', label: 'IP blocker', description: 'Allow or block visitors by IP' },
   { id: 'settings', label: 'Settings', description: 'Auto-deploy, delete website' },
 ]
+
+/**
+ * Advanced tools for a site. A managed WordPress site that is not built from
+ * Git has no deploy history, build logs, GitHub or auto-deploy (lib/site-type
+ * usesDeployPipeline): its runs are installs and settings changes, and its
+ * updates live in the WordPress tab.
+ */
+export function advancedSectionsFor(pipeline: boolean): AdvancedDef[] {
+  if (pipeline) return ADVANCED_SECTIONS
+  return ADVANCED_SECTIONS.filter((s) => s.id !== 'deployments').map((s) =>
+    s.id === 'settings' ? { ...s, description: 'Delete website' } : s
+  )
+}
+
+/** The Advanced tool opened when none is named. */
+export function defaultAdvanced(pipeline: boolean): AdvancedId {
+  return pipeline ? 'deployments' : 'environment'
+}
 
 /**
  * Old section ids (and a few aliases) → where they live now. Sections inside a
@@ -115,17 +133,23 @@ export interface AreaLocation {
  * Resolve a location hash (`#files`, `files`, `#cron`) for a site. Unknown or
  * unavailable ids (e.g. `#wordpress` on a static site) fall back to Overview.
  */
-export function resolveHash(hash: string | null | undefined, kind: SiteKind): AreaLocation {
+export function resolveHash(
+  hash: string | null | undefined,
+  kind: SiteKind,
+  /** False for a managed site without deploy history (see advancedSectionsFor). */
+  pipeline = true
+): AreaLocation {
   const id = (hash || '').replace(/^#/, '').trim().toLowerCase()
   const hit = SECTION_TO_AREA[id]
-  const fallback: AreaLocation = { area: 'overview', advanced: 'deployments', section: null }
+  const fallback: AreaLocation = { area: 'overview', advanced: defaultAdvanced(pipeline), section: null }
   if (!hit) return fallback
   const available = areasFor(kind).some((a) => a.id === hit.area)
   if (!available) return fallback
+  if (hit.advanced && !advancedSectionsFor(pipeline).some((s) => s.id === hit.advanced)) return fallback
   const isStackedSection = hit.area !== 'advanced' && id !== hit.area
   return {
     area: hit.area,
-    advanced: hit.advanced ?? 'deployments',
+    advanced: hit.advanced ?? defaultAdvanced(pipeline),
     section: isStackedSection ? id : null,
   }
 }

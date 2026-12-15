@@ -30,6 +30,7 @@ import { deployProject, getContainerStatus, restartProject, stopProject, type Co
 import { startBackupJob } from '@/lib/backup-jobs'
 import { getProjectResourceUsage, type ResourceUsage } from '@/lib/vps/resources'
 import { isServerInDemoMode } from '@/lib/vps/ssh'
+import { hasCompletedRun, siteWords } from '@/lib/site-type'
 
 export const WEBSITE_ACTIONS = ['redeploy', 'restart', 'stop', 'start', 'backup', 'suspend', 'unsuspend'] as const
 export type WebsiteAction = (typeof WEBSITE_ACTIONS)[number]
@@ -85,7 +86,7 @@ async function startRebuild(
     buildLog: `🛠️ ${label} by operator ${actor.email}\nReason: ${reason}\nBranch: ${branch}\n\nConnecting to VPS…`,
   })
   if (!claim.ok) {
-    return refuse(409, 'A deployment is already running for this website. Wait for it to finish.', 'deploy_in_progress')
+    return refuse(409, 'This website is already being updated (a deploy, install or settings change is running). Wait for it to finish.', 'deploy_in_progress')
   }
   void deployProject({
     projectId: project.id,
@@ -94,7 +95,7 @@ async function startRebuild(
   }).catch((error) =>
     recordDeployCrash({ projectId: project.id, deploymentId: claim.deploymentId, previousStatus: project.status, error })
   )
-  return done(`${label} started. Follow it under Recent deployments.`, { deploymentId: claim.deploymentId })
+  return done(`${label} started. Follow it on the website’s history tab.`, { deploymentId: claim.deploymentId })
 }
 
 export async function runWebsiteAction(input: {
@@ -112,6 +113,7 @@ export async function runWebsiteAction(input: {
     where: { id: projectId },
     select: {
       id: true, userId: true, name: true, status: true, suspendedBy: true, containerName: true, deployPath: true, serverId: true, sourceBranch: true,
+      framework: true, stack: true, deploymentMethod: true, deploymentSource: true, sourceProvider: true, repoUrl: true, lastDeployedAt: true,
       user: { select: { email: true, status: true } },
     },
   })
@@ -158,7 +160,9 @@ export async function runWebsiteAction(input: {
     switch (action) {
       case 'redeploy': {
         if (!project!.serverId) return refuse(409, 'This website has no server yet, so there is nothing to deploy to.', 'NO_SERVER')
-        return startRebuild(project!, actor, reason, 'Redeploy')
+        // "Redeploy" for a coded app; "Apply settings" / "Install WordPress"
+        // for a managed WordPress site (lib/site-type).
+        return startRebuild(project!, actor, reason, siteWords(project!, { installed: hasCompletedRun(project!) }).action)
       }
 
       case 'start': {

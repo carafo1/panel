@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { siteHostname, NO_DOMAIN_LABEL } from '@/lib/site-address'
+import { hasCompletedRun, managedAppName, runPurpose, siteTypeLabel, siteWords, usesDeployPipeline } from '@/lib/site-type'
 import { toast } from 'sonner'
 import {
   HardDriveDownload,
@@ -57,6 +58,7 @@ import {
 } from '@/components/hosting/new-website/site-status'
 import { ProjectDetailView } from '@/components/hosting/site/site-view'
 import { describeSiteStatus, lastDeployLine, TONE_CLASSES } from '@/components/hosting/site/site-status'
+import { formatDate, timeAgo } from '@/components/hosting/site/shared'
 import {
   Dialog,
   DialogContent,
@@ -100,6 +102,9 @@ interface Project {
   framework: string
   stack?: string | null
   deploymentMethod?: string | null
+  deploymentSource?: string | null
+  sourceProvider?: string | null
+  repoUrl?: string | null
   status: string
   /** Internal identifier — never shown or linked. */
   subdomain: string
@@ -110,11 +115,14 @@ interface Project {
   pendingDomain?: string | null
   sslEnabled: boolean
   autoDeploy: boolean
+  lastDeployedAt?: string | null
   lastDeployment?: {
     id: string
     status: string
     createdAt: string
     deployUrl?: string
+    /** The site's only run so far (a managed site's install). */
+    isFirstRun?: boolean
   } | null
   domains?: { id: string; name: string; status: string }[]
   /** Set when the project is shared with a team (lib/project-access). */
@@ -277,19 +285,14 @@ function statusColor(status: string) {
   }
 }
 
-function frameworkLabel(fw: string) {
-  switch (fw) {
-    case 'nextjs':
-      return 'Next.js'
-    case 'react':
-      return 'React'
-    case 'node':
-      return 'Node.js'
-    case 'static':
-      return 'Static'
-    default:
-      return fw
-  }
+/** Status filter values, worded like the status badges on the cards. */
+const STATUS_FILTER_LABEL: Record<string, string> = {
+  all: 'All',
+  running: 'Live',
+  creating: 'Setting up',
+  stopped: 'Stopped',
+  error: 'Failed',
+  suspended: 'Suspended',
 }
 
 function frameworkColor(fw: string) {
@@ -339,30 +342,7 @@ function deployStatusIcon(status: string) {
   }
 }
 
-function timeAgo(dateStr: string): string {
-  const seconds = Math.floor((Date.now() - new Date(dateStr).getTime()) / 1000)
-  if (seconds < 60) return 'just now'
-  const minutes = Math.floor(seconds / 60)
-  if (minutes < 60) return `${minutes}m ago`
-  const hours = Math.floor(minutes / 60)
-  if (hours < 24) return `${hours}h ago`
-  const days = Math.floor(hours / 24)
-  return `${days}d ago`
-}
 
-function formatDate(dateStr: string) {
-  try {
-    return new Date(dateStr).toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    })
-  } catch {
-    return dateStr
-  }
-}
 
 /** What to show when a deployment has no stored log — never an invented one. */
 function emptyLogMessage(status: string | undefined): string {
@@ -431,10 +411,18 @@ function ProjectCard({
   // list never says "Live" while the detail says "Waiting for domain".
   const meaning = describeSiteStatus({
     status: project.status,
+    deploymentSource: project.deploymentSource,
     lastDeployment: project.lastDeployment ?? null,
     hasDomain: !!address,
+    words: siteWords(project, { installed: hasCompletedRun(project) }),
   })
-  const deployLine = lastDeployLine(project.lastDeployment, timeAgo)
+  const deployLine = lastDeployLine(
+    project.lastDeployment,
+    timeAgo,
+    runPurpose(project, !!project.lastDeployment?.isFirstRun),
+    managedAppName(project) ?? undefined
+  )
+  const typeLabel = siteTypeLabel(project)
   return (
     <Card
       className={`group cursor-pointer transition-all hover:shadow-lg relative overflow-hidden ${
@@ -480,7 +468,7 @@ function ProjectCard({
             <CardTitle className="text-base">{project.name}</CardTitle>
           </div>
           <Badge variant="outline" className={frameworkColor(project.framework)}>
-            {frameworkLabel(project.framework)}
+            {typeLabel}
           </Badge>
         </div>
         <CardDescription className="text-xs font-mono">
@@ -510,7 +498,8 @@ function ProjectCard({
               {project.team.name}
             </Badge>
           )}
-          {project.sslEnabled && (
+          {/* HTTPS needs a domain: no "SSL" badge on a site nobody can reach. */}
+          {project.sslEnabled && address && (
             <Badge variant="outline" className="bg-indigo-50 text-indigo-600 dark:bg-indigo-900/20 dark:text-indigo-400 text-xs">
               <Shield className="size-3 me-1" />
               SSL
@@ -756,6 +745,8 @@ export default function HostingPanel() {
   const [searchQuery, setSearchQuery] = useState('') // debounced
   const [statusFilter, setStatusFilter] = useState('all')
   const [frameworkFilter, setFrameworkFilter] = useState('all')
+  // Site types seen in the unfiltered list, for the Type filter.
+  const [knownFrameworks, setKnownFrameworks] = useState<string[]>([])
   const [sortBy, setSortBy] = useState<'name' | 'created' | 'deployed'>('created')
 
   // ── Multi-select state ────────────────────────────────────────────
@@ -802,8 +793,12 @@ export default function HostingPanel() {
       const data = await res.json()
       if (res.ok) {
         setProjects(data.projects || [])
+        if (frameworkFilter === 'all') {
+          const seen = new Set<string>((data.projects || []).map((p: Project) => p.framework).filter(Boolean))
+          setKnownFrameworks((prev) => [...new Set([...prev, ...seen])].sort())
+        }
       } else {
-        toast.error(data.error || 'Failed to load projects')
+        toast.error(data.error || 'Failed to load websites')
       }
     } catch {
       toast.error('Network error. Please try again.')
@@ -858,6 +853,17 @@ export default function HostingPanel() {
     setSelectedIds(new Set(projects.map((p) => p.id)))
   }
 
+  // Coded apps are redeployed; managed WordPress sites get their settings
+  // re-applied by the same action (lib/site-type).
+  const selectedProjects = projects.filter((p) => selectedIds.has(p.id))
+  const managedSelected = selectedProjects.filter((p) => !usesDeployPipeline(p)).length
+  const bulkDeployLabel =
+    managedSelected === 0
+      ? 'Redeploy'
+      : managedSelected === selectedProjects.length
+        ? 'Apply settings'
+        : 'Redeploy / apply settings'
+
   // ── Bulk action runner ────────────────────────────────────────────
   const runBulkAction = async (action: 'deploy' | 'stop' | 'restart' | 'delete') => {
     const ids = Array.from(selectedIds)
@@ -882,10 +888,20 @@ export default function HostingPanel() {
         return
       }
       const { succeeded, failed } = data.summary
+      const sites = (n: number) => `${n} website${n !== 1 ? 's' : ''}`
+      // A deploy / settings change only STARTS here; it finishes in the
+      // background, so never claim it is done.
+      const doneText =
+        action === 'stop' ? `Stopped ${sites(succeeded)}` : action === 'restart' ? `Restarted ${sites(succeeded)}` : `Started updating ${sites(succeeded)}`
+      const reasons = ((data.results ?? []) as Array<{ success: boolean; error?: string }>)
+        .filter((r) => !r.success && r.error)
+        .map((r) => r.error)
       if (failed === 0) {
-        toast.success(`${action === 'stop' ? 'Stopped' : action === 'restart' ? 'Restarted' : 'Deployed'} ${succeeded} website${succeeded !== 1 ? 's' : ''}`)
+        toast.success(doneText, action === 'deploy' ? { description: 'Each website card shows its progress.' } : undefined)
       } else {
-        toast.warning(`${succeeded} succeeded, ${failed} failed`)
+        toast.warning(`${succeeded} of ${succeeded + failed} done, ${failed} skipped`, {
+          description: reasons.slice(0, 3).join(' · ') || undefined,
+        })
       }
       clearSelection()
       fetchProjects()
@@ -1050,19 +1066,19 @@ export default function HostingPanel() {
               <Button variant="outline" size="sm" className="gap-2">
                 <Filter className="size-4" />
                 <span className="hidden sm:inline">Status:</span>
-                <span className="capitalize">{statusFilter === 'all' ? 'All' : statusFilter}</span>
+                <span>{STATUS_FILTER_LABEL[statusFilter] ?? statusFilter}</span>
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuLabel>Filter by status</DropdownMenuLabel>
               <DropdownMenuSeparator />
-              {['all', 'running', 'stopped', 'error', 'creating'].map((s) => (
+              {Object.keys(STATUS_FILTER_LABEL).map((s) => (
                 <DropdownMenuItem
                   key={s}
                   onClick={() => setStatusFilter(s)}
                   className={statusFilter === s ? 'bg-accent' : ''}
                 >
-                  <span className="capitalize">{s}</span>
+                  <span>{STATUS_FILTER_LABEL[s]}</span>
                   {statusFilter === s && <CheckCircle2 className="size-3.5 ms-auto text-indigo-600" />}
                 </DropdownMenuItem>
               ))}
@@ -1074,20 +1090,23 @@ export default function HostingPanel() {
             <DropdownMenuTrigger asChild>
               <Button variant="outline" size="sm" className="gap-2">
                 <FileCode className="size-4" />
-                <span className="hidden sm:inline">Framework:</span>
-                <span>{frameworkFilter === 'all' ? 'All' : frameworkLabel(frameworkFilter)}</span>
+                <span className="hidden sm:inline">Type:</span>
+                <span>{frameworkFilter === 'all' ? 'All' : siteTypeLabel({ framework: frameworkFilter })}</span>
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuLabel>Filter by framework</DropdownMenuLabel>
+              <DropdownMenuLabel>Filter by type</DropdownMenuLabel>
               <DropdownMenuSeparator />
-              {['all', 'nextjs', 'react', 'node', 'static'].map((f) => (
+              {/* The types the customer actually has (WordPress was missing
+                  from the old fixed list, so WordPress sites could not be
+                  filtered at all). */}
+              {['all', ...knownFrameworks].map((f) => (
                 <DropdownMenuItem
                   key={f}
                   onClick={() => setFrameworkFilter(f)}
                   className={frameworkFilter === f ? 'bg-accent' : ''}
                 >
-                  {f === 'all' ? 'All' : frameworkLabel(f)}
+                  {f === 'all' ? 'All' : siteTypeLabel({ framework: f })}
                   {frameworkFilter === f && <CheckCircle2 className="size-3.5 ms-auto text-indigo-600" />}
                 </DropdownMenuItem>
               ))}
@@ -1173,7 +1192,7 @@ export default function HostingPanel() {
               ) : (
                 <Rocket className="size-3.5 text-indigo-600" />
               )}
-              Deploy All
+              {bulkDeployLabel}
             </Button>
             <Button
               size="sm"
@@ -1245,7 +1264,7 @@ export default function HostingPanel() {
             {hasActiveFilters ? (
               <>
                 <Search className="size-12 text-muted-foreground/40 mb-4" />
-                <h3 className="text-lg font-semibold mb-1">No projects match</h3>
+                <h3 className="text-lg font-semibold mb-1">No websites match</h3>
                 <p className="text-sm text-muted-foreground mb-4">
                   Try adjusting your search or filters
                 </p>
@@ -1280,7 +1299,7 @@ export default function HostingPanel() {
         <>
           <div className="flex items-center justify-between text-xs text-muted-foreground">
             <span>
-              Showing {projects.length} project{projects.length !== 1 ? 's' : ''}
+              Showing {projects.length} website{projects.length !== 1 ? 's' : ''}
             </span>
             {selectedCount > 0 && (
               <span className="text-indigo-600 dark:text-indigo-400 font-medium">

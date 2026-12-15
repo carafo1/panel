@@ -24,6 +24,7 @@ import {
 import { isOperator } from '@/lib/roles'
 import { useReasonedAction } from '../use-reasoned-action'
 import type { WebsiteDetail } from './types'
+import { hasCompletedRun, siteWords } from '@/lib/site-type'
 
 export function WebsiteActions({ data, reload }: { data: WebsiteDetail; reload: () => Promise<void> }) {
   const w = data.website
@@ -35,6 +36,14 @@ export function WebsiteActions({ data, reload }: { data: WebsiteDetail; reload: 
   const superAdmin = data.viewer.role === 'super_admin'
   const canSupport = superAdmin && !isOperator(w.user.role) && w.user.id !== data.viewer.id
   const hasContainer = !!w.containerName
+  // Coded apps are redeployed; a managed WordPress site is installed once and
+  // then has its settings re-applied to the same files and database.
+  const words = siteWords(w, { installed: hasCompletedRun({ lastDeployedAt: w.lastDeployedAt, deployments: w.deployments }) })
+  const runBody = !words.managed
+    ? 'The site is rebuilt from its source. The current version keeps serving until the new one is ready. The deployment is recorded under the owner, with you as the actor.'
+    : words.noun === 'install'
+      ? 'WordPress is installed with a fresh database. The run is recorded under the owner, with you as the actor.'
+      : 'Configuration, PHP limits and HTTPS are re-applied to the same files and database; content is not changed. The site may be unavailable for a few seconds. Recorded under the owner, with you as the actor.'
 
   const startSupport = async () => {
     const reason = await askReason({
@@ -70,7 +79,9 @@ export function WebsiteActions({ data, reload }: { data: WebsiteDetail; reload: 
           onClick={() =>
             void run('unsuspend', {
               title: `Unsuspend ${w.name}?`,
-              body: 'The site is rebuilt from its last deployment and comes back online in a few minutes. The owner is notified.',
+              body: words.managed
+                ? 'The site is started again on its own files and database and comes back online in a few minutes. The owner is notified.'
+                : 'The site is rebuilt from its last deployment and comes back online in a few minutes. The owner is notified.',
               cta: 'Unsuspend website',
               placeholder: 'e.g. Abuse report resolved, ticket #1234',
             })
@@ -85,14 +96,14 @@ export function WebsiteActions({ data, reload }: { data: WebsiteDetail; reload: 
           title={!w.server ? 'This website has no server' : undefined}
           onClick={() =>
             void run('redeploy', {
-              title: `Redeploy ${w.name}?`,
-              body: 'The site is rebuilt from its source. The current version keeps serving until the new one is ready. The deployment is recorded under the owner, with you as the actor.',
-              cta: 'Redeploy',
+              title: `${words.action} on ${w.name}?`,
+              body: runBody,
+              cta: words.action,
               placeholder,
             })
           }
         >
-          {busy === 'redeploy' ? <Loader2 className="size-4 animate-spin" /> : <Rocket className="size-4" />} Redeploy
+          {busy === 'redeploy' ? <Loader2 className="size-4 animate-spin" /> : <Rocket className="size-4" />} {words.action}
         </Button>
       )}
       {/* Non-modal: the menu opens a dialog; a modal menu left the page unclickable after that dialog closed. */}
@@ -142,7 +153,9 @@ export function WebsiteActions({ data, reload }: { data: WebsiteDetail; reload: 
               onClick={() =>
                 void run('start', {
                   title: `Start ${w.name}?`,
-                  body: 'Stopping removed the container, so starting rebuilds it from the last source. It is online again in a few minutes.',
+                  body: words.managed
+                    ? 'Stopping removed the container, so starting recreates it on the same files and database with the current settings. It is online again in a minute or two.'
+                    : 'Stopping removed the container, so starting rebuilds it from the last source. It is online again in a few minutes.',
                   cta: 'Start website',
                   placeholder,
                 })
@@ -172,7 +185,7 @@ export function WebsiteActions({ data, reload }: { data: WebsiteDetail; reload: 
                 onClick={() =>
                   void run('suspend', {
                     title: `Suspend ${w.name}?`,
-                    body: 'The site is stopped and stays offline: the customer cannot redeploy or restart it. Nothing is deleted, and you can unsuspend it any time. The owner is notified with your reason.',
+                    body: `The site is stopped and stays offline: the customer cannot ${words.managed ? 'apply settings to' : 'redeploy'} or restart it. Nothing is deleted, and you can unsuspend it any time. The owner is notified with your reason.`,
                     cta: 'Suspend website',
                     destructive: true,
                     placeholder: 'e.g. Phishing page reported by abuse@…, ticket #1234',

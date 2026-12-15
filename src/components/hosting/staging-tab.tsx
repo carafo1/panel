@@ -139,7 +139,7 @@ export function StagingTab({ projectId, onOpenProject }: { projectId: string; on
     info.mode === 'wordpress'
       ? 'Copies themes, plugins, uploads and the database. Staging is hidden from search engines and has its own database, so nothing you do there touches the live site.'
       : info.mode === 'git'
-        ? 'Builds a branch of your repository on its own address, with its own copy of the database. To go live, merge the branch on your Git host — this site deploys automatically.'
+        ? 'Builds a branch of your repository on its own address, with its own copy of the database. To go live, merge the branch on your Git host, then redeploy this site (or let auto-deploy pick it up if it is on).'
         : 'Copies the site’s files and its database. Secrets in .env are not copied — staging uses this site’s environment variables.'
 
   return (

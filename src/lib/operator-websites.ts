@@ -11,6 +11,7 @@
 import type { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
 import { isBackupRunning } from '@/lib/vps/backups'
+import { siteHostname } from '@/lib/site-address'
 
 export const WEBSITE_STATUSES = ['running', 'stopped', 'error', 'suspended', 'deploying', 'creating'] as const
 export type WebsiteSort = 'created_desc' | 'created_asc' | 'name_asc' | 'deployed_desc' | 'owner_asc'
@@ -108,8 +109,13 @@ export async function listWebsites(query: WebsiteListQuery) {
         status: true,
         framework: true,
         stack: true,
+        deploymentMethod: true,
+        deploymentSource: true,
+        sourceProvider: true,
+        repoUrl: true,
         subdomain: true,
         customDomain: true,
+        websiteDomains: { select: { domain: true, isPrimary: true, verified: true } },
         sslEnabled: true,
         sslCertStatus: true,
         sslCertExpiry: true,
@@ -160,11 +166,17 @@ export async function listWebsites(query: WebsiteListQuery) {
       return {
         id: p.id,
         name: p.name,
-        address: p.customDomain || p.subdomain,
+        // The real public domain, or null: `subdomain` is an internal key
+        // that names nothing public (lib/site-address).
+        address: siteHostname(p),
         customDomain: p.customDomain,
         status: p.status,
         framework: p.framework,
         stack: p.stack,
+        deploymentMethod: p.deploymentMethod,
+        deploymentSource: p.deploymentSource,
+        sourceProvider: p.sourceProvider,
+        repoUrl: p.repoUrl,
         owner: p.user,
         server: p.server,
         plans: plans.get(p.user.id) ?? [],
@@ -230,6 +242,7 @@ export async function websiteDetail(id: string) {
       runtimeVersion: true,
       deploymentMethod: true,
       deploymentSource: true,
+      sourceProvider: true,
       repoUrl: true,
       sourceBranch: true,
       sourceCommit: true,
@@ -282,7 +295,7 @@ export async function websiteDetail(id: string) {
   })
   if (!p) return null
 
-  const [audit, plans, backupRunning, staging] = await Promise.all([
+  const [audit, plans, backupRunning, staging, firstDeployment] = await Promise.all([
     db.auditLog.findMany({
       where: { resource: 'project', resourceId: id },
       orderBy: { createdAt: 'desc' },
@@ -292,6 +305,8 @@ export async function websiteDetail(id: string) {
     hostingPlansFor([p.user.id]),
     isBackupRunning(id).catch(() => false),
     db.project.findFirst({ where: { parentProjectId: id }, select: { id: true, name: true, status: true, subdomain: true } }),
+    // The site's first run: a managed WordPress site's install (lib/site-type).
+    db.deployment.findFirst({ where: { projectId: id }, orderBy: { createdAt: 'asc' }, select: { id: true } }),
   ])
 
   // Why is it suspended? The latest operator suspension, if that is how it
@@ -305,8 +320,10 @@ export async function websiteDetail(id: string) {
   return {
     website: {
       ...rest,
-      address: p.customDomain || p.subdomain,
+      // The real public domain, or null (never the internal subdomain key).
+      address: siteHostname(p),
       plans: plans.get(p.user.id) ?? [],
+      firstDeploymentId: firstDeployment?.id ?? null,
     },
     // sizeBytes is a BigInt column; JSON cannot carry a bigint.
     backups: websiteBackups.map((b) => ({ ...b, sizeBytes: Number(b.sizeBytes), offsiteBytes: b.offsiteBytes == null ? null : Number(b.offsiteBytes) })),

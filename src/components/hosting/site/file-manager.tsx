@@ -166,7 +166,7 @@ function ManagedBadge() {
         </Badge>
       </TooltipTrigger>
       <TooltipContent className="max-w-64">
-        The platform writes this file to run your site. Edits can break the site and may be replaced on the next deploy.
+        The platform writes this file to run your site. Edits can break the site and may be replaced on the next deploy or when settings are applied.
       </TooltipContent>
     </Tooltip>
   )
@@ -1260,7 +1260,7 @@ export function FileManager({ projectId }: { projectId: string }) {
                     <AlertTriangle className="size-4 shrink-0" aria-hidden />
                     {deletesDocRoot
                       ? `${docRoot}/ holds your whole website. Deleting it takes the site offline.`
-                      : 'This includes files managed by Apsamo. Without them the site will not start or deploy.'}
+                      : 'This includes files managed by Apsamo. Without them the site will not start.'}
                   </p>
                 )}
               </div>
@@ -1299,7 +1299,7 @@ export function FileManager({ projectId }: { projectId: string }) {
             </AlertDialogTitle>
             <AlertDialogDescription>
               <span className="font-mono">{managedConfirm?.name}</span> is written by the platform to run your site. A mistake here can
-              stop the site from starting, and the next deploy may replace your changes.
+              stop the site from starting, and the next deploy or settings change may replace your changes.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1337,7 +1337,7 @@ export function FileManager({ projectId }: { projectId: string }) {
           {editor && isManagedFile(editor.entry) && (
             <p className="flex gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
               <ShieldAlert className="size-4 shrink-0" aria-hidden />
-              Managed by Apsamo: the next deploy may overwrite changes to this file.
+              Managed by Apsamo: the next deploy or settings change may overwrite changes to this file.
             </p>
           )}
           {editor?.truncated && (

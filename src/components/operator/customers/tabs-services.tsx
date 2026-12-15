@@ -48,15 +48,19 @@ export function WebsitesTab({ data }: Props) {
                   </button>
                   {w.environment !== 'production' && <ToneBadge tone="neutral" className="ms-2">{w.environment}</ToneBadge>}
                 </span>
-                <a
-                  href={`https://${w.address}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={(e) => e.stopPropagation()}
-                  className="inline-flex max-w-full items-center gap-1 truncate text-xs text-muted-foreground hover:text-foreground hover:underline"
-                >
-                  {w.address} <ExternalLink className="size-3 shrink-0" aria-hidden />
-                </a>
+                {w.address ? (
+                  <a
+                    href={`https://${w.address}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    className="inline-flex max-w-full items-center gap-1 truncate text-xs text-muted-foreground hover:text-foreground hover:underline"
+                  >
+                    {w.address} <ExternalLink className="size-3 shrink-0" aria-hidden />
+                  </a>
+                ) : (
+                  <span className="block text-xs text-muted-foreground">No domain connected</span>
+                )}
               </TableCell>
               <TableCell>
                 <StatusBadge status={w.status} />

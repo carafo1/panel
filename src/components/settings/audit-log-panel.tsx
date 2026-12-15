@@ -72,26 +72,50 @@ interface AuditLogsResponse {
 // ── Constants ──────────────────────────────────────────────────────────────
 const PAGE_SIZE = 25
 
+// Plain words for each action; the code stays in the row's tooltip. "Website
+// update started" covers a deploy, a WordPress install and a settings change
+// (all recorded as project.deploy).
 const ACTION_GROUPS: Array<{ label: string; value: string; color: string }> = [
-  { label: 'user.login', value: 'user.login', color: 'bg-indigo-100 text-indigo-700 hover:bg-indigo-100' },
-  { label: 'user.login_failed', value: 'user.login_failed', color: 'bg-red-100 text-red-700 hover:bg-red-100' },
-  { label: 'user.logout', value: 'user.logout', color: 'bg-slate-100 text-slate-700 hover:bg-slate-100' },
-  { label: 'user.register', value: 'user.register', color: 'bg-indigo-100 text-indigo-700 hover:bg-indigo-100' },
-  { label: 'project.create', value: 'project.create', color: 'bg-indigo-100 text-indigo-700 hover:bg-indigo-100' },
-  { label: 'project.update', value: 'project.update', color: 'bg-amber-100 text-amber-700 hover:bg-amber-100' },
-  { label: 'project.delete', value: 'project.delete', color: 'bg-red-100 text-red-700 hover:bg-red-100' },
-  { label: 'project.deploy', value: 'project.deploy', color: 'bg-indigo-100 text-indigo-700 hover:bg-indigo-100' },
-  { label: 'domain.register', value: 'domain.register', color: 'bg-indigo-100 text-indigo-700 hover:bg-indigo-100' },
-  { label: 'domain.delete', value: 'domain.delete', color: 'bg-red-100 text-red-700 hover:bg-red-100' },
-  { label: 'api_key.create', value: 'api_key.create', color: 'bg-indigo-100 text-indigo-700 hover:bg-indigo-100' },
-  { label: 'api_key.delete', value: 'api_key.delete', color: 'bg-red-100 text-red-700 hover:bg-red-100' },
-  { label: 'subscription.create', value: 'subscription.create', color: 'bg-indigo-100 text-indigo-700 hover:bg-indigo-100' },
+  { label: 'Signed in', value: 'user.login', color: 'bg-indigo-100 text-indigo-700 hover:bg-indigo-100' },
+  { label: 'Sign-in failed', value: 'user.login_failed', color: 'bg-red-100 text-red-700 hover:bg-red-100' },
+  { label: 'Signed out', value: 'user.logout', color: 'bg-slate-100 text-slate-700 hover:bg-slate-100' },
+  { label: 'Account created', value: 'user.register', color: 'bg-indigo-100 text-indigo-700 hover:bg-indigo-100' },
+  { label: 'Website created', value: 'project.create', color: 'bg-indigo-100 text-indigo-700 hover:bg-indigo-100' },
+  { label: 'Website settings changed', value: 'project.update', color: 'bg-amber-100 text-amber-700 hover:bg-amber-100' },
+  { label: 'Website deleted', value: 'project.delete', color: 'bg-red-100 text-red-700 hover:bg-red-100' },
+  { label: 'Website update started', value: 'project.deploy', color: 'bg-indigo-100 text-indigo-700 hover:bg-indigo-100' },
+  { label: 'Domain registered', value: 'domain.register', color: 'bg-indigo-100 text-indigo-700 hover:bg-indigo-100' },
+  { label: 'Domain removed', value: 'domain.delete', color: 'bg-red-100 text-red-700 hover:bg-red-100' },
+  { label: 'API key created', value: 'api_key.create', color: 'bg-indigo-100 text-indigo-700 hover:bg-indigo-100' },
+  { label: 'API key deleted', value: 'api_key.delete', color: 'bg-red-100 text-red-700 hover:bg-red-100' },
+  { label: 'Plan ordered', value: 'subscription.create', color: 'bg-indigo-100 text-indigo-700 hover:bg-indigo-100' },
 ]
+
+/** "domain.dns_update" → "Domain dns update" when no plain label exists. */
+function actionLabel(action: string): string {
+  const known = ACTION_GROUPS.find((g) => g.value === action)
+  if (known) return known.label
+  const words = action.replace(/[._]+/g, ' ').trim().toLowerCase()
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : action
+}
+
+/** What a row is about: a name from its details when there is one, never a raw id. */
+function resourceName(log: { metadata: unknown }): string | null {
+  const m = log.metadata
+  if (!m || typeof m !== 'object') return null
+  const r = m as Record<string, unknown>
+  for (const k of ['name', 'domain', 'projectName', 'email']) {
+    if (typeof r[k] === 'string' && r[k]) return r[k] as string
+  }
+  return null
+}
+
+const RESOURCE_LABEL: Record<string, string> = { project: 'Website', api_key: 'API key' }
 
 const RESOURCE_OPTIONS = [
   { label: 'All Resources', value: 'all' },
   { label: 'User', value: 'user' },
-  { label: 'Project', value: 'project' },
+  { label: 'Website', value: 'project' },
   { label: 'Domain', value: 'domain' },
   { label: 'API Key', value: 'api_key' },
   { label: 'Subscription', value: 'subscription' },
@@ -393,7 +417,7 @@ export default function AuditLogPanel() {
               <p className="text-xs text-muted-foreground mt-1 max-w-sm">
                 {hasActiveFilters
                   ? 'Try adjusting your filters or clearing them to see all logs.'
-                  : 'When you perform actions like signing in, creating projects, or deploying, they will appear here.'}
+                  : 'When you sign in, create a website or change one, it appears here.'}
               </p>
             </div>
             {hasActiveFilters && (
@@ -411,7 +435,7 @@ export default function AuditLogPanel() {
                     <TableHead className="w-[140px]">Timestamp</TableHead>
                     <TableHead className="min-w-[140px]">Action</TableHead>
                     <TableHead className="min-w-[100px]">Resource</TableHead>
-                    <TableHead className="min-w-[120px]">Resource ID</TableHead>
+                    <TableHead className="min-w-[120px]">Name</TableHead>
                     {isAdmin && <TableHead className="min-w-[140px]">User</TableHead>}
                     <TableHead className="min-w-[110px]">IP Address</TableHead>
                     <TableHead className="w-[100px]">Status</TableHead>
@@ -430,19 +454,23 @@ export default function AuditLogPanel() {
                           </div>
                         </TableCell>
                         <TableCell>
-                          <Badge className={`text-[10px] font-mono ${getActionBadgeClass(log.action)}`}>
-                            {log.action}
+                          <Badge className={`text-[10px] ${getActionBadgeClass(log.action)}`} title={log.action}>
+                            {actionLabel(log.action)}
                           </Badge>
                         </TableCell>
                         <TableCell>
                           <div className="flex items-center gap-1.5 text-xs">
                             {getResourceIcon(log.resource)}
-                            <span className="font-medium">{log.resource}</span>
+                            <span className="font-medium">{RESOURCE_LABEL[log.resource] ?? log.resource.charAt(0).toUpperCase() + log.resource.slice(1)}</span>
                           </div>
                         </TableCell>
-                        <TableCell className="font-mono text-xs text-muted-foreground">
-                          {log.resourceId ? (
-                            <span title={log.resourceId} className="inline-block max-w-[120px] truncate align-bottom">
+                        <TableCell className="text-xs text-muted-foreground">
+                          {resourceName(log) ? (
+                            <span title={isAdmin && log.resourceId ? log.resourceId : undefined} className="inline-block max-w-[160px] truncate align-bottom">
+                              {resourceName(log)}
+                            </span>
+                          ) : isAdmin && log.resourceId ? (
+                            <span title={log.resourceId} className="inline-block max-w-[120px] truncate align-bottom font-mono">
                               {log.resourceId}
                             </span>
                           ) : (

@@ -12,6 +12,7 @@ import nodemailer, { type Transporter } from 'nodemailer'
 import { FROM_EMAIL } from '@/lib/brand-config'
 import { isProduction } from '@/lib/demo-mode'
 import { effectiveIdentity, identityDefaults, type PlatformIdentity } from '@/lib/platform-settings'
+import type { RunPurpose } from '@/lib/site-type'
 
 interface SendEmailOptions {
   to: string
@@ -418,41 +419,80 @@ export async function sendTeamInvitationEmail(
 }
 
 /**
- * Send a deployment-status email.
+ * Words for a deployment-status email. A managed WordPress site's run is an
+ * install or a settings change, never a "deployment" (lib/site-type).
+ */
+export function deploymentEmailWords(
+  projectName: string,
+  status: string,
+  purpose: RunPurpose = 'deploy'
+): { title: string; body: string } {
+  const ok = status === 'live' || status === 'success'
+  const name = projectName
+  switch (purpose) {
+    case 'install':
+      return ok
+        ? { title: 'WordPress installed', body: `WordPress is installed on ${name}.` }
+        : {
+            title: 'WordPress install failed',
+            body: `The WordPress install for ${name} did not finish. Nothing was published. Open the website in the panel to try again, or reply to contact support.`,
+          }
+    case 'apply':
+      return ok
+        ? { title: 'Settings applied', body: `The settings of ${name} were applied.` }
+        : {
+            title: 'Settings not applied',
+            body: `Applying the settings of ${name} did not finish. Its files and database were not changed. Open the website in the panel to try again.`,
+          }
+    default:
+      return ok
+        ? { title: 'Deploy succeeded', body: `The latest deploy of ${name} succeeded and is now live.` }
+        : {
+            title: 'Deploy failed',
+            body: `The latest deploy of ${name} failed. If the site was already online, it keeps serving the previous version. The build log on the website's page shows what went wrong.`,
+          }
+  }
+}
+
+/**
+ * Send a deployment-status email (worded for an install, a settings change
+ * or a deploy).
  */
 export async function sendDeploymentEmail(
   email: string,
   projectName: string,
   status: string,
-  url?: string
+  url?: string,
+  purpose: RunPurpose = 'deploy'
 ): Promise<SendEmailResult> {
   const isSuccess = status === 'live' || status === 'success'
   const color = isSuccess ? '#706fd3' : '#ef4444'
   const icon = isSuccess ? '✅' : '⚠️'
+  const words = deploymentEmailWords(projectName, status, purpose)
 
-  const pn = escapeHtml(projectName)
-  const st = escapeHtml(status)
+  const title = escapeHtml(words.title)
+  const body = escapeHtml(words.body)
   const u = url ? escapeHtml(url) : ''
   return sendEmail({
     to: email,
-    subject: `${icon} Deployment ${headerSafe(status, 40)}: ${headerSafe(projectName)}`,
+    subject: `${icon} ${headerSafe(words.title, 40)}: ${headerSafe(projectName)}`,
     html: `
       <div style="font-family: -apple-system, sans-serif; max-width: 560px; margin: auto; padding: 32px;">
-        <h1 style="color: ${color};">${icon} Deployment ${st}</h1>
-        <p>Your project <strong>${pn}</strong> deployment is now <strong>${st}</strong>.</p>
+        <h1 style="color: ${color};">${icon} ${title}</h1>
+        <p>${body}</p>
         ${
           u
-            ? `<p>Visit your deployment: <a href="${u}">${u}</a></p>`
+            ? `<p>Your website: <a href="${u}">${u}</a></p>`
             : ''
         }
         <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 24px 0;"/>
         <p style="color: #9ca3af; font-size: 12px;">
-          You're receiving this email because deployment notifications are enabled for your project.
+          You're receiving this email because website update notifications are on in your notification settings.
         </p>
       </div>
     `,
-    text: `${icon} Deployment ${status}\n\nProject: ${projectName}\nStatus: ${status}${
-      url ? `\nURL: ${url}` : ''
+    text: `${icon} ${words.title}\n\n${words.body}${
+      url ? `\n\nYour website: ${url}` : ''
     }`,
   })
 }
