@@ -35,9 +35,13 @@
  *
  * System, mail and legacy objects (OffsiteObject): uploaded by
  * scripts/offsite-upload.ts (backup.sh hook, the mailcow script hook, --backfill),
- * retried by the sweep while the local file exists, and deleted from Bunny
- * after OFFSITE_KEEP_DAYS (default 30). The newest stored object of each kind
- * is never deleted by retention.
+ * retried by the sweep while the local file exists. Retention:
+ *   - system and mail: Bunny keeps the newest OFFSITE_KEEP_COUNT (default 3)
+ *     of each series (nightly panel backups, pre-update snapshots, mail), and
+ *     the server keeps only the newest BACKUP_LOCAL_KEEP of each series whose
+ *     Bunny copy is confirmed; an unconfirmed local copy is never removed.
+ *   - website-legacy: deleted from Bunny after OFFSITE_KEEP_DAYS (default 30).
+ *   The newest stored object of each series is never deleted.
  *
  * Only servers whose backups live on the panel host (sshHost localhost) are
  * copied; backups on a remote VPS stay offsiteStatus null (see final report).
@@ -82,6 +86,27 @@ const envInt = (k: string, def: number, min: number, max: number) => {
 }
 export const localKeep = () => envInt('BACKUP_LOCAL_KEEP', 2, 1, 1000)
 export const offsiteKeepDays = () => envInt('OFFSITE_KEEP_DAYS', 30, 1, 3650)
+/** How many system / mail backups of each series Bunny keeps. */
+export const offsiteKeepCount = () => envInt('OFFSITE_KEEP_COUNT', 3, 1, 1000)
+
+/**
+ * The series a system / mail backup belongs to, from its file name without the
+ * timestamp: "apsamo-backup-20261215-030001.tar.gz" → "apsamo-backup",
+ * "pre-update-…" → "pre-update", "mailcow-2026-12-15-03-30-08" → "mailcow".
+ */
+export function backupSeries(kind: string, nameOrKey: string): string {
+  // Legacy website archives are named by date: one series per kind.
+  if (kind !== 'system' && kind !== 'mail') return kind
+  const base = path.posix.basename(nameOrKey.replace(/\\/g, '/'))
+  const stem = base.replace(/[-_.]?\d.*$/, '') || base
+  return `${kind}:${stem}`
+}
+/** Newest first by the timestamp in the name (zero-padded, so a string sort works), then by upload time. */
+function newestFirst<T extends { key: string; createdAt: Date }>(a: T, b: T): number {
+  const an = path.posix.basename(a.key), bn = path.posix.basename(b.key)
+  if (an !== bn) return an < bn ? 1 : -1
+  return b.createdAt.getTime() - a.createdAt.getTime()
+}
 export const systemBackupDir = () => process.env.BACKUP_DIR || '/opt/apsamo/backups'
 export const mailBackupDir = () => process.env.MAILCOW_BACKUP_DIR || '/var/backups/mailcow/data'
 const storageRoot = () => process.env.STORAGE_ROOT || path.join(process.cwd(), 'storage')
@@ -767,6 +792,10 @@ export async function runOffsiteSweep(opts: { now?: Date; maxUploads?: number } 
   }
 
   summary.retention.remoteDeleted = await pruneRemoteObjects(now, ready.cfg)
+  summary.retention.localRemoved += await applySystemLocalRetention().catch((err) => {
+    console.error('[offsite] system/mail local retention failed:', short(err))
+    return 0
+  })
   summary.deletesRetried = await retryPendingDeletes(ready.cfg)
 
   if (summary.websites.attempted || summary.retention.localRemoved || summary.retention.remoteDeleted || summary.staleUploads || summary.objects.retried) {
@@ -788,27 +817,38 @@ function keepDaysFor(kind: string, key: string): number {
   return offsiteKeepDays()
 }
 
-/** Delete system / mail / legacy objects older than their retention. The newest stored per kind always stays. */
+/**
+ * Remote retention. System and mail: keep the newest OFFSITE_KEEP_COUNT of each
+ * series. Legacy website archives: delete after their retention in days. The
+ * newest stored object of each series always stays.
+ */
 export async function pruneRemoteObjects(now = new Date(), cfg = offsiteConfig()): Promise<number> {
   if (!cfg) return 0
   const stored = await db.offsiteObject.findMany({
     where: { status: 'stored' },
-    orderBy: { createdAt: 'desc' },
     select: { id: true, kind: true, key: true, createdAt: true, uploadedAt: true },
   })
-  const newestPerKind = new Set<string>()
-  const seen = new Set<string>()
+  const bySeries = new Map<string, typeof stored>()
   for (const o of stored) {
-    if (!seen.has(o.kind)) {
-      seen.add(o.kind)
-      newestPerKind.add(o.id)
-    }
+    const k = backupSeries(o.kind, o.key)
+    bySeries.set(k, [...(bySeries.get(k) ?? []), o])
+  }
+  const keepCount = offsiteKeepCount()
+  const doomed: typeof stored = []
+  for (const list of bySeries.values()) {
+    list.sort(newestFirst)
+    list.forEach((o, i) => {
+      if (i === 0) return
+      if (o.kind === 'system' || o.kind === 'mail') {
+        if (i >= keepCount) doomed.push(o)
+        return
+      }
+      const at = (o.uploadedAt ?? o.createdAt).getTime()
+      if (now.getTime() - at >= keepDaysFor(o.kind, o.key) * DAY) doomed.push(o)
+    })
   }
   let deleted = 0
-  for (const o of stored) {
-    if (newestPerKind.has(o.id)) continue
-    const at = (o.uploadedAt ?? o.createdAt).getTime()
-    if (now.getTime() - at < keepDaysFor(o.kind, o.key) * DAY) continue
+  for (const o of doomed) {
     try {
       await deleteObject(o.key, cfg)
       await db.offsiteObject.update({ where: { id: o.id }, data: { status: 'deleted', deletedAt: now } })
@@ -818,6 +858,42 @@ export async function pruneRemoteObjects(now = new Date(), cfg = offsiteConfig()
     }
   }
   return deleted
+}
+
+/**
+ * Local retention for system and mail backups: keep the newest BACKUP_LOCAL_KEEP
+ * of each series on disk. Only copies that were confirmed in Bunny are removed
+ * (including ones Bunny has since pruned as older than its newest kept);
+ * anything never confirmed (or not tracked) stays.
+ */
+export async function applySystemLocalRetention(): Promise<number> {
+  const keep = localKeep()
+  const rows = await db.offsiteObject.findMany({
+    where: { kind: { in: ['system', 'mail'] }, status: { in: ['stored', 'deleted', 'pending', 'uploading', 'failed'] }, localPath: { not: '' } },
+    select: { id: true, kind: true, key: true, localPath: true, status: true, createdAt: true },
+  })
+  const bySeries = new Map<string, typeof rows>()
+  for (const r of rows) {
+    if (!(await fs.stat(r.localPath).then(() => true, () => false))) continue
+    const k = backupSeries(r.kind, r.localPath)
+    bySeries.set(k, [...(bySeries.get(k) ?? []), r])
+  }
+  let removed = 0
+  for (const list of bySeries.values()) {
+    list.sort((a, b) => newestFirst({ key: a.localPath, createdAt: a.createdAt }, { key: b.localPath, createdAt: b.createdAt }))
+    for (const r of list.slice(keep)) {
+      // Confirmed in Bunny (or confirmed and since pruned there as older than the newest kept).
+      if (r.status !== 'stored' && r.status !== 'deleted') continue
+      try {
+        await fs.rm(r.localPath, { recursive: true, force: true })
+        removed++
+      } catch (err) {
+        console.error(`[offsite] local retention could not remove ${r.localPath}: ${short(err)}`)
+      }
+    }
+  }
+  if (removed) console.log(`[offsite] local retention: removed ${removed} system/mail backup(s) kept in Bunny`)
+  return removed
 }
 
 async function retryPendingDeletes(cfg: OffsiteConfig): Promise<number> {
