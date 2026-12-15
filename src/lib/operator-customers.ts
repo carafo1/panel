@@ -13,6 +13,8 @@ import { balanceOwed, cur, cycleMonths, DEFAULT_CURRENCY } from '@/lib/revenue'
 import { isStripeManaged, planChangeBlocker } from '@/lib/subscription-rules'
 import { getCreditHistory } from '@/lib/credit'
 import { OPERATOR_ROLES } from '@/lib/roles'
+import { siteHostname } from '@/lib/site-address'
+import { siteTypeLabel } from '@/lib/site-type'
 
 const OWED = ['unpaid', 'pending', 'partially_paid', 'overdue']
 const LIVE_SUB = ['active', 'trialing', 'past_due', 'suspended']
@@ -327,7 +329,8 @@ export async function customer360(id: string, now = new Date()) {
       take: 100,
       select: {
         id: true, name: true, status: true, subdomain: true, customDomain: true, environment: true,
-        framework: true, createdAt: true, lastDeployedAt: true,
+        framework: true, stack: true, deploymentMethod: true, createdAt: true, lastDeployedAt: true,
+        websiteDomains: { select: { domain: true, isPrimary: true, verified: true } },
         server: { select: { name: true } },
         monitors: { select: { lastStatus: true, uptimePct: true, enabled: true }, take: 1 },
       },
@@ -459,9 +462,11 @@ export async function customer360(id: string, now = new Date()) {
       id: p.id,
       name: p.name,
       status: p.status,
-      address: p.customDomain || p.subdomain,
+      // The real public domain, or null (never the internal subdomain key).
+      address: siteHostname(p),
       environment: p.environment,
       framework: p.framework,
+      type: siteTypeLabel(p),
       server: p.server?.name ?? null,
       monitor: p.monitors[0] ? { status: p.monitors[0].lastStatus, uptimePct: p.monitors[0].uptimePct, enabled: p.monitors[0].enabled } : null,
       createdAt: p.createdAt,

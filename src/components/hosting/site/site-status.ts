@@ -8,6 +8,8 @@
  * Pure module so the rules are unit-tested.
  */
 
+import { runTitle, type RunPurpose, type SiteWords } from '@/lib/site-type'
+
 export type StatusTone = 'success' | 'progress' | 'neutral' | 'warning' | 'danger'
 
 /** What the status banner's button should do. */
@@ -27,6 +29,19 @@ export interface StatusInput {
   deploymentSource?: string | null
   lastDeployment?: { status: string } | null
   /**
+   * The site's run vocabulary (lib/site-type). A managed WordPress site says
+   * "Installing WordPress" / "Applying settings" and never points at a build
+   * log; omitted = coded app (deploy wording).
+   */
+  words?: SiteWords
+  /**
+   * What the server reports for the site's process, when it was read
+   * (running | exited | paused | restarting | not_found). A site recorded as
+   * running whose process is gone must not read "Live". Omitted or null =
+   * not read (or the read failed): the recorded status stands.
+   */
+  liveState?: string | null
+  /**
    * Whether the site has a verified domain. A running container with no
    * domain is not reachable by anyone, so it must never read as "Live".
    * Omitted = unknown (treated as connected, for older callers).
@@ -36,27 +51,46 @@ export interface StatusInput {
 
 export function describeSiteStatus(p: StatusInput): SiteStatusMeaning {
   const lastFailed = p.lastDeployment?.status === 'failed'
+  const w = p.words
+  const managed = !!w?.managed
   switch (p.status) {
     case 'running':
+      if (p.liveState && !['running', 'restarting'].includes(p.liveState)) {
+        return {
+          label: 'Offline',
+          tone: 'danger',
+          detail: 'Your site should be running, but the server reports it is not. Start it again to bring it back online.',
+          action: 'redeploy',
+          actionLabel: 'Start site',
+        }
+      }
       if (p.hasDomain === false) {
         return {
           label: 'Waiting for domain',
           tone: 'neutral',
           detail: lastFailed
-            ? 'Your site is running, but visitors cannot reach it until a domain is connected. The latest deploy also failed.'
+            ? `Your site is running, but visitors cannot reach it until a domain is connected. The latest ${w?.noun ?? 'deploy'} also failed.`
             : 'Your site is running, but visitors cannot reach it until a domain is connected.',
           action: 'connect-domain',
           actionLabel: 'Connect a domain',
         }
       }
       if (lastFailed) {
-        return {
-          label: 'Live',
-          tone: 'warning',
-          detail: 'Your site is online, but the latest deploy failed, so it is still serving the previous version.',
-          action: 'view-deploy-log',
-          actionLabel: 'See why',
-        }
+        return managed
+          ? {
+              label: 'Live',
+              tone: 'warning',
+              detail: 'Your site is online, but the last settings change did not apply, so it still runs with the previous settings.',
+              action: 'redeploy',
+              actionLabel: w!.retry,
+            }
+          : {
+              label: 'Live',
+              tone: 'warning',
+              detail: 'Your site is online, but the latest deploy failed, so it is still serving the previous version.',
+              action: 'view-deploy-log',
+              actionLabel: 'See why',
+            }
       }
       return { label: 'Live', tone: 'success', detail: null, action: null, actionLabel: null }
     case 'creating':
@@ -69,6 +103,9 @@ export function describeSiteStatus(p: StatusInput): SiteStatusMeaning {
           actionLabel: 'View import',
         }
       }
+      if (managed) {
+        return { label: w!.progressLabel, tone: 'progress', detail: w!.progressDetail, action: null, actionLabel: null }
+      }
       return {
         label: 'Setting up',
         tone: 'progress',
@@ -78,6 +115,9 @@ export function describeSiteStatus(p: StatusInput): SiteStatusMeaning {
       }
     case 'building':
     case 'deploying':
+      if (managed) {
+        return { label: w!.progressLabel, tone: 'progress', detail: w!.progressDetail, action: null, actionLabel: null }
+      }
       return {
         label: 'Deploying',
         tone: 'progress',
@@ -94,6 +134,15 @@ export function describeSiteStatus(p: StatusInput): SiteStatusMeaning {
         actionLabel: 'Start site',
       }
     case 'error':
+      if (managed) {
+        return {
+          label: w!.failedLabel,
+          tone: 'danger',
+          detail: `The last ${w!.noun} did not finish, so the site is not running. ${w!.failedDetail}`,
+          action: 'redeploy',
+          actionLabel: w!.retry,
+        }
+      }
       return {
         label: 'Deploy failed',
         tone: 'danger',
@@ -153,13 +202,25 @@ export const TONE_CLASSES: Record<StatusTone, { badge: string; dot: string; bann
   },
 }
 
-/** Status line under a website card: when it last deployed, and whether that worked. */
+/**
+ * Status line under a website card: when it last ran, and whether that worked.
+ * `purpose` (lib/site-type runPurpose) words a managed WordPress run as an
+ * install or a settings change instead of a deploy.
+ */
 export function lastDeployLine(
   lastDeployment: { status: string; createdAt: string } | null | undefined,
-  ago: (iso: string) => string
+  ago: (iso: string) => string,
+  purpose: RunPurpose = 'deploy',
+  app = 'WordPress'
 ): { text: string; failed: boolean } | null {
   if (!lastDeployment) return null
   const when = ago(lastDeployment.createdAt)
+  const failed = lastDeployment.status === 'failed' || lastDeployment.status === 'rolled_back'
+  const inProgress = ['building', 'deploying', 'queued'].includes(lastDeployment.status)
+  if (purpose !== 'deploy') {
+    const title = runTitle(purpose, lastDeployment.status, app)
+    return { text: inProgress ? `${title} · started ${when}` : `${title} · ${when}`, failed }
+  }
   switch (lastDeployment.status) {
     case 'failed':
       return { text: `Last deploy failed · ${when}`, failed: true }

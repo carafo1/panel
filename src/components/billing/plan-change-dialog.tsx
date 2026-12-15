@@ -252,7 +252,7 @@ export function PlanChangeDialog({
               )}
 
               <p className="text-xs text-muted-foreground">
-                Redeploy your sites after the switch to apply the new CPU and memory limits.
+                After the switch, redeploy each website (WordPress: Apply settings) to use the new CPU and memory limits.
               </p>
             </div>
           )}

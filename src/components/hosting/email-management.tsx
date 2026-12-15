@@ -151,7 +151,9 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
     /* non-JSON */
   }
   if (!res.ok) {
-    throw new Error((data as { error?: string })?.error || `Request failed (${res.status})`)
+    const err = new Error((data as { error?: string })?.error || `Request failed (${res.status})`) as Error & { status?: number }
+    err.status = res.status
+    throw err
   }
   return data as T
 }
@@ -201,6 +203,10 @@ export function EmailManagement({ projectId }: { projectId: string }) {
   const [domains, setDomains] = useState<string[]>([])
   const [loading, setLoading] = useState(true)
   const [fatal, setFatal] = useState<string | null>(null)
+  // 503: email hosting is not set up in this installation. The mailbox card
+  // above already says so; aliases, spam and logs cannot work either, so
+  // they are not offered at all (no second "unavailable" box, no dead tools).
+  const [unavailable, setUnavailable] = useState(false)
 
   const loadStats = useCallback(async () => {
     setLoading(true)
@@ -211,7 +217,9 @@ export function EmailManagement({ projectId }: { projectId: string }) {
       )
       setStats(r.stats)
       setDomains(r.domains || [])
+      setUnavailable(false)
     } catch (e) {
+      if ((e as { status?: number }).status === 503) setUnavailable(true)
       setFatal(e instanceof Error ? e.message : 'Could not load email statistics')
     } finally {
       setLoading(false)
@@ -226,6 +234,8 @@ export function EmailManagement({ projectId }: { projectId: string }) {
     if (!stats || !stats.quotaBytes) return 0
     return Math.min(100, Math.round((stats.usedBytes / stats.quotaBytes) * 100))
   }, [stats])
+
+  if (unavailable) return null
 
   if (fatal) {
     return (

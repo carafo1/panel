@@ -603,7 +603,7 @@ export async function applyPaidPlanChange(invoiceId: string): Promise<{ applied:
     await createNotification({
       userId: sub.userId,
       title: 'Plan upgraded',
-      message: `Payment received — you are now on ${target?.name || 'your new plan'}. Redeploy your sites to apply the new CPU and memory limits.`,
+      message: `Payment received — you are now on ${target?.name || 'your new plan'}. Your websites pick up the new CPU and memory limits the next time each one is redeployed (WordPress: Apply settings).`,
       type: 'success',
       link: '/?tab=billing',
     }).catch(() => {})

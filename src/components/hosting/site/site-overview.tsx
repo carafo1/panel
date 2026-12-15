@@ -12,6 +12,7 @@ import { ChevronRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
+import { isGitSourced, managedAppName, runPurpose, runTitle, triggerLabel } from '@/lib/site-type'
 import type { AdvancedId, AreaId, SiteKind } from './site-areas'
 import { formatDate, jsonHeaders, timeAgo } from './shared'
 import type { SiteDeployment, SiteProject, SiteSslInfo } from './site-view'
@@ -154,6 +155,8 @@ export function SiteOverview({
   latestDeployment,
   onViewDeployLog,
   onNavigate,
+  pipeline = true,
+  installed = true,
 }: {
   project: SiteProject
   kind: SiteKind
@@ -165,7 +168,12 @@ export function SiteOverview({
   latestDeployment: SiteDeployment | null
   onViewDeployLog: (d: SiteDeployment) => void
   onNavigate: (area: AreaId, advanced?: AdvancedId, section?: string) => void
+  /** False for a managed WordPress site: no deploys, builds or auto-deploy. */
+  pipeline?: boolean
+  /** The site has completed a run (installed / deployed) at least once. */
+  installed?: boolean
 }) {
+  const app = managedAppName(project) ?? 'WordPress'
   const [backups, retryBackups] = useJson<BackupRow[]>(`/api/hosting/${project.id}/backups`, (j) =>
     Array.isArray((j as { backups?: unknown })?.backups) ? (j as { backups: BackupRow[] }).backups : []
   )
@@ -197,6 +205,17 @@ export function SiteOverview({
   const backupRunning = backups.state === 'ready' && backups.data.some((b) => b.status === 'running' || b.status === 'pending')
 
   const deployWord = latestDeployment ? DEPLOY_WORDS[latestDeployment.status] ?? { text: latestDeployment.status, tone: 'muted' as Tone } : null
+  // A managed site's last run was its install or a settings change.
+  const managedRun = !pipeline && latestDeployment
+    ? {
+        title: runTitle(
+          runPurpose(project, latestDeployment.id === project.firstDeploymentId || !installed),
+          latestDeployment.status,
+          app
+        ),
+        tone: deployWord?.tone ?? ('muted' as Tone),
+      }
+    : null
 
   const tasks: { label: string; hint: string; go: () => void }[] = [
     ...(kind === 'wordpress'
@@ -242,6 +261,22 @@ export function SiteOverview({
             )}
           </Fact>
 
+          {!pipeline ? (
+            <Fact label={app} action={<FactLink onClick={() => onNavigate('wordpress')}>Plugins &amp; updates</FactLink>}>
+              {managedRun && latestDeployment ? (
+                <>
+                  <p className={cn('font-medium', TONE_TEXT[managedRun.tone])}>{managedRun.title}</p>
+                  <p className="text-muted-foreground" title={formatDate(latestDeployment.createdAt)}>
+                    {timeAgo(latestDeployment.createdAt)}
+                  </p>
+                </>
+              ) : installed ? (
+                <p className="font-medium">{app} installed</p>
+              ) : (
+                <p className="text-muted-foreground">Not installed yet</p>
+              )}
+            </Fact>
+          ) : (
           <Fact
             label="Last deploy"
             action={
@@ -257,8 +292,8 @@ export function SiteOverview({
                 <p className={cn('font-medium', TONE_TEXT[deployWord.tone])}>{deployWord.text}</p>
                 <p className="text-muted-foreground" title={formatDate(latestDeployment.createdAt)}>
                   {timeAgo(latestDeployment.createdAt)}
-                  {latestDeployment.triggeredBy ? ` · ${latestDeployment.triggeredBy}` : ''}
                 </p>
+                <p className="text-xs text-muted-foreground">{triggerLabel(latestDeployment.triggeredBy)}</p>
               </>
             ) : project.lastDeployedAt ? (
               <p className="text-muted-foreground" title={formatDate(project.lastDeployedAt)}>
@@ -268,6 +303,7 @@ export function SiteOverview({
               <p className="text-muted-foreground">Not deployed yet</p>
             )}
           </Fact>
+          )}
 
           <Fact
             label="Last backup"
@@ -347,13 +383,15 @@ export function SiteOverview({
           {/* Internal server names ("Localhost (this server)") mean nothing to a customer: show where the site is hosted. */}
           <DetailRow label="Hosted in">{project.server ? regionLabel(project.server.region) : 'Not assigned yet'}</DetailRow>
           <DetailRow label="Created">{formatDate(project.createdAt)}</DetailRow>
-          <DetailRow label="Auto-deploy">
-            {project.autoDeploy ? 'On' : 'Off'}{' '}
-            <Button variant="link" className="h-auto p-0 text-sm" onClick={() => onNavigate('advanced', 'settings')}>
-              Change
-            </Button>
-          </DetailRow>
-          {project.repoUrl && <DetailRow label="Repository">{project.repoUrl}</DetailRow>}
+          {pipeline && isGitSourced(project) && (
+            <DetailRow label="Auto-deploy">
+              {project.autoDeploy ? 'On' : 'Off'}{' '}
+              <Button variant="link" className="h-auto p-0 text-sm" onClick={() => onNavigate('advanced', 'settings')}>
+                Change
+              </Button>
+            </DetailRow>
+          )}
+          {pipeline && project.repoUrl && <DetailRow label="Repository">{project.repoUrl}</DetailRow>}
           {project.team && <DetailRow label="Team">{project.team.name}</DetailRow>}
         </dl>
       </section>

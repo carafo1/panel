@@ -74,6 +74,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { apiFetch } from '@/store/auth-store'
+import { usesDeployPipeline } from '@/lib/site-type'
 
 // ─── Types ─────────────────────────────────────────────────────────
 
@@ -82,6 +83,10 @@ interface Project {
   name: string
   slug: string
   framework: string
+  stack?: string | null
+  deploymentMethod?: string | null
+  deploymentSource?: string | null
+  sourceProvider?: string | null
   status: string
   subdomain: string
   customDomain?: string | null
@@ -338,7 +343,7 @@ function ConnectRepositoryDialog({
 
   const handleConnect = async () => {
     if (!projectId) {
-      toast.error('Please select a project')
+      toast.error('Choose a website first')
       return
     }
     if (!repoUrl.trim()) {
@@ -416,7 +421,7 @@ function ConnectRepositoryDialog({
             Connect Repository
           </DialogTitle>
           <DialogDescription>
-            Link a GitHub repository to your project for automatic deployments.
+            Link a GitHub repository to a website so new commits deploy it.
           </DialogDescription>
         </DialogHeader>
 
@@ -486,15 +491,15 @@ function ConnectRepositoryDialog({
 
           {/* Project Selector */}
           <div className="grid gap-2">
-            <Label>Project</Label>
+            <Label>Website</Label>
             {availableProjects.length === 0 ? (
               <p className="text-sm text-muted-foreground py-2">
-                All projects already have a GitHub integration.
+                Every website that deploys from Git is already connected.
               </p>
             ) : (
               <Select value={projectId} onValueChange={setProjectId}>
                 <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Select a project" />
+                  <SelectValue placeholder="Choose a website" />
                 </SelectTrigger>
                 <SelectContent>
                   {availableProjects.map((project) => (
@@ -1383,6 +1388,8 @@ function GithubAccountCard({
 
 export default function GithubPanel() {
   const [projects, setProjects] = useState<ProjectWithIntegration[]>([])
+  // Websites left out because they are not deployed from Git.
+  const [hiddenProjects, setHiddenProjects] = useState(0)
   const [loading, setLoading] = useState(true)
   const [showConnect, setShowConnect] = useState(false)
   const [selectedIntegration, setSelectedIntegration] = useState<{
@@ -1428,9 +1435,18 @@ export default function GithubPanel() {
         })
       )
 
-      setProjects(projectsWithIntegration)
+      // Only websites a repository can actually drive: coded apps whose
+      // source is Git (or not chosen yet). WordPress sites and sites built
+      // from uploads would show a connection that nothing obeys
+      // (lib/github-deploy-link). Existing connections stay listed so they
+      // can still be disconnected.
+      const gitCapable = (p: ProjectWithIntegration) =>
+        !!p.githubIntegration ||
+        (usesDeployPipeline(p) && (!p.deploymentSource || p.deploymentSource === 'git'))
+      setHiddenProjects(projectsWithIntegration.filter((p) => !gitCapable(p)).length)
+      setProjects(projectsWithIntegration.filter(gitCapable))
     } catch {
-      toast.error('Failed to load projects')
+      toast.error('Failed to load websites')
     } finally {
       setLoading(false)
     }
@@ -1567,9 +1583,11 @@ export default function GithubPanel() {
         <Card className="rounded-xl border-dashed">
           <CardContent className="flex flex-col items-center justify-center py-16">
             <Github className="size-12 text-muted-foreground/40 mb-4" />
-            <h3 className="text-lg font-semibold mb-1">No projects yet</h3>
-            <p className="text-sm text-muted-foreground mb-4">
-              Create a hosting project first, then connect it to GitHub
+            <h3 className="text-lg font-semibold mb-1">No websites deploy from Git</h3>
+            <p className="text-sm text-muted-foreground mb-4 max-w-md text-center">
+              {hiddenProjects > 0
+                ? 'Your websites are WordPress sites or were built from uploaded files, so there is nothing for GitHub to deploy. Create a website with “Deploy from Git” to use this.'
+                : 'Create a website with “Deploy from Git” first, then connect it to GitHub.'}
             </p>
           </CardContent>
         </Card>

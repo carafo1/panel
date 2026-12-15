@@ -78,6 +78,14 @@ export async function GET(
       )
     }
 
+    // The site's first run ever: for a managed WordPress site that is its
+    // install, and every later run is a settings change (lib/site-type).
+    const firstDeployment = await db.deployment.findFirst({
+      where: { projectId: project.id },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true },
+    })
+
     // Get last deployment for project card
     const lastDeployment = project.deployments.length > 0
       ? {
@@ -200,6 +208,7 @@ export async function GET(
           ramGB: project.server.ramGB,
           storageGB: project.server.storageGB,
         } : null,
+        firstDeploymentId: firstDeployment?.id ?? null,
         deployments: project.deployments.map((d) => ({
           id: d.id,
           commit: d.commit,

@@ -9,6 +9,16 @@
  */
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { siteHostname, NO_DOMAIN_LABEL } from '@/lib/site-address'
+import {
+  hasCompletedRun,
+  isGitSourced,
+  runPurpose,
+  shortCommit,
+  siteTypeLabel,
+  siteWords,
+  triggerLabel,
+  usesDeployPipeline,
+} from '@/lib/site-type'
 import { toast } from 'sonner'
 import {
   AlertTriangle,
@@ -115,8 +125,9 @@ import { SftpTab } from '@/components/hosting/sftp-tab'
 import { CdnTab } from '@/components/hosting/cdn-tab'
 import { CronTab, RedirectsTab, SecurityTab } from '@/components/hosting/cpanel-management-tabs'
 import {
-  ADVANCED_SECTIONS,
+  advancedSectionsFor,
   areasFor,
+  defaultAdvanced,
   hashFor,
   resolveHash,
   siteKind,
@@ -127,7 +138,8 @@ import {
 import { describeSiteStatus, TONE_CLASSES, SETTLED_PROJECT_STATUSES } from './site-status'
 import { SiteOverview } from './site-overview'
 import { SiteMailCard } from './site-mail-card'
-import { InlineError } from './shared'
+// One date style across the website page (the overview uses the same helpers).
+import { formatDate, InlineError, timeAgo } from './shared'
 
 // Types
 interface Project {
@@ -138,6 +150,7 @@ interface Project {
   framework: string
   stack?: string | null
   deploymentMethod?: string | null
+  sourceProvider?: string | null
   status: string
   /** Internal identifier — never shown or linked. */
   subdomain: string
@@ -174,6 +187,8 @@ interface ProjectDetail extends Project {
     isOwner: boolean
   }
   deployments: Deployment[]
+  /** The site's first run ever (its install, for a managed WordPress site). */
+  firstDeploymentId?: string | null
   domains: { id: string; name: string; status: string; dnsRecords?: unknown[] }[]
   /** 'imported' while an imported site waits for its import to finish. */
   deploymentSource?: string | null
@@ -324,19 +339,23 @@ function statusColor(status: string) {
   }
 }
 
-function frameworkLabel(fw: string) {
-  switch (fw) {
-    case 'nextjs':
-      return 'Next.js'
-    case 'react':
-      return 'React'
-    case 'node':
-      return 'Node.js'
-    case 'static':
-      return 'Static'
-    default:
-      return fw
-  }
+/** The server's report on the site's process, in words. */
+const PROCESS_STATE_LABEL: Record<string, string> = {
+  running: 'Running',
+  exited: 'Stopped',
+  paused: 'Paused',
+  restarting: 'Restarting',
+  not_found: 'Not found on the server',
+}
+
+/** A deployment's status, in words (a finished one is not "live" forever). */
+const DEPLOY_STATUS_LABEL: Record<string, string> = {
+  live: 'Succeeded',
+  failed: 'Failed',
+  building: 'Building',
+  deploying: 'Deploying',
+  queued: 'Queued',
+  rolled_back: 'Rolled back',
 }
 
 function deployStatusIcon(status: string) {
@@ -356,30 +375,7 @@ function deployStatusIcon(status: string) {
   }
 }
 
-function timeAgo(dateStr: string): string {
-  const seconds = Math.floor((Date.now() - new Date(dateStr).getTime()) / 1000)
-  if (seconds < 60) return 'just now'
-  const minutes = Math.floor(seconds / 60)
-  if (minutes < 60) return `${minutes}m ago`
-  const hours = Math.floor(minutes / 60)
-  if (hours < 24) return `${hours}h ago`
-  const days = Math.floor(hours / 24)
-  return `${days}d ago`
-}
 
-function formatDate(dateStr: string) {
-  try {
-    return new Date(dateStr).toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    })
-  } catch {
-    return dateStr
-  }
-}
 
 /** What to show when a deployment has no stored log — never an invented one. */
 const DEPLOY_IN_PROGRESS: ReadonlySet<string> = new Set(['queued', 'building', 'deploying'])
@@ -459,9 +455,17 @@ function BuildLogsDialog({
           <DialogDescription>
             {deployment ? (
               <>
-                <span className="font-mono">{deployment.commit?.slice(0, 8) || 'Initial deploy'}</span>
-                {' on '}
+                {shortCommit(deployment.commit) ? (
+                  <>
+                    Commit <span className="font-mono">{shortCommit(deployment.commit)}</span>
+                    {' on '}
+                  </>
+                ) : (
+                  'Branch '
+                )}
                 <span className="font-mono">{deployment.branch}</span>
+                {' · '}
+                {formatDate(deployment.createdAt)}
               </>
             ) : (
               'Build output'
@@ -549,12 +553,12 @@ function ContainerLogsDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Terminal className="size-5 text-indigo-600" />
-            Container Logs
+            Live logs
           </DialogTitle>
           <DialogDescription className="flex items-center gap-2 flex-wrap">
-            <span className="font-mono">{containerName}</span>
+            <span>{containerName}</span>
             <span className="text-muted-foreground">·</span>
-            <span>last {tail} lines</span>
+            <span>last {tail} lines of output from your site</span>
           </DialogDescription>
         </DialogHeader>
 
@@ -618,7 +622,7 @@ function ContainerLogsDialog({
             <span className="size-2 rounded-full bg-amber-500/80" />
             <span className="size-2 rounded-full bg-indigo-500/80" />
             <span className="ms-2 text-[10px] text-zinc-500 font-mono">
-              docker logs --tail {tail} {containerName}
+              last {tail} lines
             </span>
           </div>
           <div
@@ -738,12 +742,13 @@ export function ProjectDetailView({
   const [commitsLoading, setCommitsLoading] = useState(false)
   const [disconnectDialogOpen, setDisconnectDialogOpen] = useState(false)
   const [disconnecting, setDisconnecting] = useState(false)
-  const [redeploying, setRedeploying] = useState(false)
 
   // ── Area navigation (tabs ↔ location hash) ───────────────────────────
   const [loc, setLoc] = useState<AreaLocation>({ area: 'overview', advanced: 'deployments', section: null })
   const [loadError, setLoadError] = useState<string | null>(null)
   const kindRef = useRef<ReturnType<typeof siteKind>>(null)
+  // False for a managed WordPress site: no deploy history or GitHub tools.
+  const pipelineRef = useRef(true)
   const kindResolved = useRef(false)
   // The area the address bar named when the site opened (a deep link or a
   // reload). Read once: the unmount cleanup below drops the hash, and in
@@ -768,7 +773,7 @@ export function ProjectDetailView({
 
   // Links such as <a href="#cron"> (or editing the address bar) switch area.
   useEffect(() => {
-    const onHash = () => setLoc(resolveHash(window.location.hash, kindRef.current))
+    const onHash = () => setLoc(resolveHash(window.location.hash, kindRef.current, pipelineRef.current))
     window.addEventListener('hashchange', onHash)
     return () => {
       window.removeEventListener('hashchange', onHash)
@@ -816,7 +821,8 @@ export function ProjectDetailView({
       if (!kindResolved.current) {
         kindResolved.current = true
         kindRef.current = siteKind(data.project)
-        const first = resolveHash(window.location.hash || initialHash, kindRef.current)
+        pipelineRef.current = usesDeployPipeline(data.project)
+        const first = resolveHash(window.location.hash || initialHash, kindRef.current, pipelineRef.current)
         locRef.current = first
         setLoc(first)
         if (initialHash) {
@@ -972,11 +978,14 @@ export function ProjectDetailView({
           setWatching(false)
           void fetchSslInfo()
           onRefresh()
-          if (settled && dep) {
+          if (settled && dep && p) {
+            // Worded for what this run was: a WordPress install, a settings
+            // change, or a deploy of new code.
+            const words = siteWords(p, { installed: !!p.firstDeploymentId && p.firstDeploymentId !== dep.id })
             if (dep.status === 'failed') {
-              toast.error('The deploy failed', { description: 'Open the build log to see what went wrong.' })
+              toast.error(words.failed, { description: words.failedDetail })
             } else if (dep.status === 'live') {
-              toast.success('Deploy finished', { description: 'Your latest version is now running.' })
+              toast.success(words.finished, { description: words.finishedDetail })
             }
           }
         }
@@ -1000,18 +1009,19 @@ export function ProjectDetailView({
         // 409 NO_SERVER: say plainly why (no server assigned) instead of a
         // generic failure, and keep it on screen until dismissed.
         if (data.code === 'NO_SERVER') {
-          toast.error('This website cannot be deployed yet', {
+          toast.error(project ? `${siteWords(project, { installed: hasCompletedRun(project) }).action} is not possible yet` : 'This website cannot be deployed yet', {
             description: data.error || 'No server is assigned to this website. Contact support.',
             duration: Infinity,
             closeButton: true,
           })
         } else {
-          toast.error(data.error || 'Deploy failed')
+          toast.error(data.error || (project ? siteWords(project, { installed: hasCompletedRun(project) }).failed : 'Deploy failed'))
         }
         return
       }
-      toast.success('Deploy started', {
-        description: 'This page updates by itself when it finishes.',
+      const words = project ? siteWords(project, { installed: hasCompletedRun(project) }) : null
+      toast.success(words?.started ?? 'Deploy started', {
+        description: words?.startedDetail ?? 'This page updates by itself when it finishes.',
       })
       void fetchProject()
       startWatch(typeof data.deployment?.id === 'string' ? data.deployment.id : null)
@@ -1132,7 +1142,7 @@ export function ProjectDetailView({
       if (data.updated?.length) bits.push(`${data.updated.length} updated`)
       if (data.skipped?.length) bits.push(`${data.skipped.length} skipped`)
       toast.success(bits.join(', ') || 'Nothing to import', {
-        description: 'Redeploy the site for the container to pick them up.',
+        description: 'Use “Apply now” above to restart the site with them.',
       })
       // Lines that could not be used are worth naming — silently dropping a
       // variable the customer believes they set is the bad outcome here.
@@ -1176,10 +1186,10 @@ export function ProjectDetailView({
       }
       if (data.needsRebuild?.length) {
         toast.success('Environment applied', {
-          description: `${data.needsRebuild.length} NEXT_PUBLIC_* value${data.needsRebuild.length === 1 ? '' : 's'} are compiled into the browser bundle and still need a Redeploy.`,
+          description: `${data.needsRebuild.length} NEXT_PUBLIC_* value${data.needsRebuild.length === 1 ? ' is' : 's are'} compiled into the browser bundle and still need a Redeploy.`,
         })
       } else {
-        toast.success('Environment applied — the container was recreated.')
+        toast.success('Environment applied', { description: 'The site was restarted with the new values.' })
       }
       fetchEnvVars()
       fetchProject()
@@ -1340,10 +1350,10 @@ export function ProjectDetailView({
       })
       const data = await res.json()
       if (!res.ok) {
-        toast.error(data.error || 'Failed to restart container')
+        toast.error(data.error || 'The site could not be restarted')
         return
       }
-      toast.success(data.message || 'Container restarted')
+      toast.success('Site restarted', { description: 'It is back online in a few seconds.' })
       fetchContainerInfo()
       void fetchProject()
       startWatch()
@@ -1363,10 +1373,10 @@ export function ProjectDetailView({
       })
       const data = await res.json()
       if (!res.ok) {
-        toast.error(data.error || 'Failed to stop container')
+        toast.error(data.error || 'The site could not be stopped')
         return
       }
-      toast.success(data.message || 'Container stopped')
+      toast.success('Site stopped', { description: 'Visitors see an error page until you start it again.' })
       fetchContainerInfo()
       void fetchProject()
       startWatch()
@@ -1450,13 +1460,25 @@ export function ProjectDetailView({
 
   const kind = siteKind(project)
   const areas = areasFor(kind)
+  // Coded apps are deployed; a managed WordPress site is installed once and
+  // then has its settings re-applied (lib/site-type).
+  const pipeline = usesDeployPipeline(project)
+  const installed = hasCompletedRun(project)
+  const words = siteWords(project, { installed })
+  // Git-driven: a repository can drive this site's deploys (no recorded
+  // source, or source "git"). Uploads, templates and imports keep their files.
+  const gitDriven = !project.deploymentSource || project.deploymentSource === 'git'
   // The site's real domain only. None connected → no link, no Visit button.
   const primaryDomain = project.address ?? siteHostname(project)
+  // The server's own report on the site's process, when it could be read.
+  const liveState = containerInfo?.container?.state ?? null
   const meaning = describeSiteStatus({
     status: project.status,
     deploymentSource: project.deploymentSource,
     lastDeployment: project.deployments[0] ?? null,
     hasDomain: !!primaryDomain,
+    words,
+    liveState,
   })
   const tone = TONE_CLASSES[meaning.tone]
   const liveUrl = primaryDomain ? `https://${primaryDomain}` : null
@@ -1465,7 +1487,7 @@ export function ProjectDetailView({
   const latestDeployment = project.deployments[0] ?? null
   const canDeploy = project.access?.canDeploy !== false
   const isStagingCopy = project.environment === 'staging'
-  const advancedSections = ADVANCED_SECTIONS
+  const advancedSections = advancedSectionsFor(pipeline)
 
   const runStatusAction = () => {
     if (meaning.action === 'view-deploy-log' && latestDeployment) handleViewLogs(latestDeployment)
@@ -1530,7 +1552,7 @@ export function ProjectDetailView({
                 </button>
               </span>
             )}
-            <span className="text-xs">{kind === 'wordpress' ? 'WordPress' : frameworkLabel(project.framework)}</span>
+            <span className="text-xs">{siteTypeLabel(project)}</span>
           </div>
         </div>
 
@@ -1560,11 +1582,27 @@ export function ProjectDetailView({
             onClick={handleDeploy}
             // The API accepts running | stopped | error | creating | building |
             // deploying and refuses a genuine overlap with 409.
-            disabled={deploying || project.status === 'deleting' || !canDeploy}
-            title={!canDeploy ? 'Your team role cannot deploy this website' : undefined}
+            // No server: the API can only refuse (NO_SERVER), so say why up front.
+            disabled={deploying || project.status === 'deleting' || project.status === 'suspended' || !canDeploy || !project.server}
+            title={
+              !canDeploy
+                ? `Your team role cannot ${words.managed ? 'change this website' : 'deploy this website'}`
+                : project.status === 'suspended'
+                  ? 'This website is suspended'
+                  : !project.server
+                    ? 'No server is assigned to this website yet. Contact support.'
+                    : words.actionHint
+            }
+            variant={words.managed && installed ? 'outline' : 'default'}
           >
-            {deploying || watching ? <RefreshCw className="animate-spin motion-reduce:animate-none" aria-hidden /> : <Rocket aria-hidden />}
-            {project.lastDeployment ? 'Redeploy' : 'Deploy'}
+            {deploying || watching ? (
+              <RefreshCw className="animate-spin motion-reduce:animate-none" aria-hidden />
+            ) : words.managed ? (
+              <Settings aria-hidden />
+            ) : (
+              <Rocket aria-hidden />
+            )}
+            {words.action}
           </Button>
           <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
@@ -1573,12 +1611,15 @@ export function ProjectDetailView({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-56">
-              <DropdownMenuItem onSelect={handleContainerRestart} disabled={containerActionLoading || !containerInfo?.container}>
+              <DropdownMenuItem
+                onSelect={handleContainerRestart}
+                disabled={containerActionLoading || !containerInfo?.container || project.status === 'suspended'}
+              >
                 <RotateCcw aria-hidden /> Restart site
               </DropdownMenuItem>
               <DropdownMenuItem
                 onSelect={handleContainerStop}
-                disabled={containerActionLoading || containerInfo?.container?.state !== 'running'}
+                disabled={containerActionLoading || containerInfo?.container?.state !== 'running' || project.status === 'suspended'}
               >
                 <StopCircle aria-hidden /> Stop site
               </DropdownMenuItem>
@@ -1616,7 +1657,7 @@ export function ProjectDetailView({
               variant="outline"
               className="shrink-0 bg-background"
               onClick={runStatusAction}
-              disabled={meaning.action === 'redeploy' && (deploying || !canDeploy)}
+              disabled={meaning.action === 'redeploy' && (deploying || !canDeploy || !project.server)}
             >
               {meaning.actionLabel}
             </Button>
@@ -1654,6 +1695,8 @@ export function ProjectDetailView({
             latestDeployment={latestDeployment}
             onViewDeployLog={handleViewLogs}
             onNavigate={goTo}
+            pipeline={pipeline}
+            installed={installed}
           />
         </TabsContent>
 
@@ -1945,6 +1988,7 @@ export function ProjectDetailView({
             </TabsList>
 
             <div className="min-w-0">
+              {pipeline && (
               <TabsContent value="deployments" className="space-y-6">
       {/* Deployment History */}
       <Card id="deployments" className="scroll-mt-32">
@@ -1953,14 +1997,14 @@ export function ProjectDetailView({
             <Rocket className="size-5 text-indigo-600" />
             Deployment History
           </CardTitle>
-          <CardDescription>Recent deployments for this project</CardDescription>
+          <CardDescription>Recent deployments of this website</CardDescription>
         </CardHeader>
         <CardContent>
           {project.deployments.length === 0 ? (
             <div className="text-center py-8 text-muted-foreground">
               <Rocket className="size-8 mx-auto mb-2 opacity-40" />
               <p className="text-sm">No deployments yet</p>
-              <p className="text-xs mt-1">Click &ldquo;Deploy&rdquo; to trigger your first deployment</p>
+              <p className="text-xs mt-1">Use &ldquo;{words.action}&rdquo; at the top of the page to start the first one.</p>
             </div>
           ) : (
             <div className="max-h-96 overflow-y-auto [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-muted-foreground/20">
@@ -1971,7 +2015,7 @@ export function ProjectDetailView({
                     <TableHead>Commit</TableHead>
                     <TableHead>Branch</TableHead>
                     <TableHead>Duration</TableHead>
-                    <TableHead>Time</TableHead>
+                    <TableHead>Started</TableHead>
                     <TableHead className="text-end">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -1982,12 +2026,12 @@ export function ProjectDetailView({
                         <div className="flex items-center gap-2">
                           {deployStatusIcon(dep.status)}
                           <Badge variant="outline" className={statusColor(dep.status)}>
-                            {dep.status}
+                            {DEPLOY_STATUS_LABEL[dep.status] ?? dep.status}
                           </Badge>
                         </div>
                       </TableCell>
                       <TableCell className="font-mono text-xs">
-                        {dep.commit ? dep.commit.substring(0, 8) : 'Initial deploy'}
+                        {shortCommit(dep.commit) ?? <span className="font-sans text-muted-foreground">—</span>}
                       </TableCell>
                       <TableCell>
                         <div className="flex items-center gap-1 text-xs">
@@ -1998,7 +2042,7 @@ export function ProjectDetailView({
                       <TableCell className="text-xs">
                         {dep.duration ? `${dep.duration}s` : '—'}
                       </TableCell>
-                      <TableCell className="text-xs text-muted-foreground">
+                      <TableCell className="text-xs text-muted-foreground" title={`${formatDate(dep.createdAt)} · ${triggerLabel(dep.triggeredBy)}`}>
                         {timeAgo(dep.createdAt)}
                       </TableCell>
                       <TableCell className="text-end">
@@ -2117,31 +2161,11 @@ export function ProjectDetailView({
                   variant="outline"
                   size="sm"
                   className="h-8 text-xs"
-                  disabled={redeploying}
-                  onClick={async () => {
-                    setRedeploying(true)
-                    try {
-                      const res = await fetch(`/api/hosting/${projectId}/deploy`, {
-                        method: 'POST',
-                        headers: getAuthHeaders(),
-                        body: JSON.stringify({}),
-                      })
-                      const data = await res.json()
-                      if (res.ok) {
-                        toast.success('Redeployment triggered!')
-                        fetchProject()
-                      } else {
-                        toast.error(data.error || 'Redeploy failed')
-                      }
-                    } catch {
-                      toast.error('Redeploy failed')
-                    } finally {
-                      setRedeploying(false)
-                    }
-                  }}
+                  disabled={deploying || watching || !canDeploy}
+                  onClick={() => void handleDeploy()}
                 >
-                  {redeploying ? <Loader2 className="size-3.5 me-1 animate-spin" /> : <RefreshCw className="size-3.5 me-1" />}
-                  Trigger Redeploy
+                  {deploying ? <Loader2 className="size-3.5 me-1 animate-spin" /> : <RefreshCw className="size-3.5 me-1" />}
+                  Deploy latest commit
                 </Button>
                 <Button
                   variant="outline"
@@ -2158,6 +2182,7 @@ export function ProjectDetailView({
         </CardContent>
       </Card>
               </TabsContent>
+              )}
               <TabsContent value="environment">
       {/* Environment Variables */}
       <Card>
@@ -2173,7 +2198,7 @@ export function ProjectDetailView({
                 </Badge>
               </CardTitle>
               <CardDescription className="mt-1">
-                Manage environment variables for your project. Values are encrypted at rest.
+                Variables your website reads at runtime. Values are encrypted at rest.
               </CardDescription>
             </div>
             <div className="flex items-center gap-2">
@@ -2222,17 +2247,17 @@ export function ProjectDetailView({
                 <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600" />
                 <div>
                   <p className="font-medium text-amber-900 dark:text-amber-200">
-                    {envDrift.keys.length} variable{envDrift.keys.length === 1 ? '' : 's'} not yet in the running container
+                    {envDrift.keys.length} variable{envDrift.keys.length === 1 ? ' is' : 's are'} not live on the site yet
                   </p>
                   <p className="mt-0.5 text-xs text-amber-800/80 dark:text-amber-200/70">
-                    Variables reach the app only when its container is recreated.
+                    Variables reach the site when it restarts. &ldquo;Apply now&rdquo; restarts it with the new values.
                     {envDrift.needsRebuild.length > 0 && (
                       <>
                         {' '}
                         {envDrift.needsRebuild.length} of them start with{' '}
                         <span className="font-mono">NEXT_PUBLIC_</span> and are
                         compiled into the browser bundle — those need a full
-                        Redeploy.
+                        redeploy.
                       </>
                     )}
                   </p>
@@ -2360,10 +2385,10 @@ export function ProjectDetailView({
             <div>
               <CardTitle className="text-lg flex items-center gap-2">
                 <Container className="size-5 text-indigo-600" />
-                Container Status
+                Site status
               </CardTitle>
               <CardDescription className="mt-1">
-                The process serving this website right now
+                What the server reports for this website right now
               </CardDescription>
             </div>
             <Button
@@ -2385,17 +2410,33 @@ export function ProjectDetailView({
               <Skeleton className="h-10 w-full" />
               <Skeleton className="h-10 w-full" />
             </div>
+          ) : !containerInfo?.container && project.status === 'running' ? (
+            // Recorded as running, but the server could not be asked right
+            // now. Never contradict the header with "not running" on a guess.
+            <div className="text-center py-10 text-muted-foreground" role="status">
+              <Container className="size-10 mx-auto mb-3 opacity-30" />
+              <p className="text-sm font-medium">Live status unavailable</p>
+              <p className="text-xs mt-1">
+                The server could not be asked about this website just now. It is recorded as running.
+              </p>
+              <Button size="sm" variant="outline" className="mt-4 h-8 text-xs" onClick={() => fetchContainerInfo()}>
+                <RefreshCw className="size-3.5 me-1" />
+                Check again
+              </Button>
+            </div>
           ) : !containerInfo?.container ? (
             <div className="text-center py-10 text-muted-foreground">
               <Container className="size-10 mx-auto mb-3 opacity-30" />
-              <p className="text-sm font-medium">No container running</p>
+              <p className="text-sm font-medium">The site is not running</p>
               <p className="text-xs mt-1">
-                Deploy this project to start a container on the assigned server.
+                {words.managed && !installed
+                  ? `${words.action} to put it online.`
+                  : `Use “${words.action}” to start it on its server.`}
               </p>
               <Button
                 size="sm"
                 onClick={handleDeploy}
-                disabled={deploying || project.status === 'deleting'}
+                disabled={deploying || project.status === 'deleting' || project.status === 'suspended' || !canDeploy}
                 className="mt-4 bg-indigo-600 hover:bg-indigo-700 text-white h-8 text-xs"
               >
                 {deploying ? (
@@ -2403,7 +2444,7 @@ export function ProjectDetailView({
                 ) : (
                   <Rocket className="size-3.5 me-1" />
                 )}
-                Deploy now
+                {words.action}
               </Button>
             </div>
           ) : (
@@ -2421,21 +2462,15 @@ export function ProjectDetailView({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div className="space-y-2">
                       <div className="flex items-center gap-2">
-                        <span className="text-xs text-muted-foreground w-20">Name</span>
-                        <span className="font-mono text-sm truncate">{c.name}</span>
+                        <span className="text-xs text-muted-foreground w-20">Website</span>
+                        <span className="text-sm truncate">{project.name}</span>
                       </div>
                       <div className="flex items-center gap-2">
-                        <span className="text-xs text-muted-foreground w-20">Container ID</span>
-                        <span className="font-mono text-xs text-muted-foreground truncate">
-                          {c.containerId ? c.containerId.substring(0, 12) : '—'}
-                        </span>
+                        <span className="text-xs text-muted-foreground w-20">Type</span>
+                        <span className="text-xs truncate">{siteTypeLabel(project)}</span>
                       </div>
                       <div className="flex items-center gap-2">
-                        <span className="text-xs text-muted-foreground w-20">Image</span>
-                        <span className="font-mono text-xs truncate">{c.image || '—'}</span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs text-muted-foreground w-20">Created</span>
+                        <span className="text-xs text-muted-foreground w-20">Started</span>
                         <span className="text-xs">
                           {c.createdAt ? formatDate(c.createdAt) : '—'}
                         </span>
@@ -2448,29 +2483,12 @@ export function ProjectDetailView({
                           {isRunning && (
                             <span className="size-1.5 rounded-full bg-indigo-500 me-1.5 animate-pulse" />
                           )}
-                          {c.state}
+                          {PROCESS_STATE_LABEL[c.state] ?? c.state}
                         </Badge>
                       </div>
                       <div className="flex items-start gap-2">
-                        <span className="text-xs text-muted-foreground w-20 shrink-0">Status</span>
+                        <span className="text-xs text-muted-foreground w-20 shrink-0">Details</span>
                         <span className="text-xs">{c.status || '—'}</span>
-                      </div>
-                      <div className="flex items-start gap-2">
-                        <span className="text-xs text-muted-foreground w-20 shrink-0">Ports</span>
-                        <div className="flex flex-wrap gap-1 min-w-0">
-                          {c.ports.length === 0 ? (
-                            <span className="text-xs text-muted-foreground">No published ports</span>
-                          ) : (
-                            c.ports.map((p, i) => (
-                              <span
-                                key={i}
-                                className="font-mono text-[10px] bg-muted px-1.5 py-0.5 rounded break-all"
-                              >
-                                {p}
-                              </span>
-                            ))
-                          )}
-                        </div>
                       </div>
                     </div>
                   </div>
@@ -2480,7 +2498,7 @@ export function ProjectDetailView({
                       size="sm"
                       className="h-8 text-xs"
                       onClick={handleContainerRestart}
-                      disabled={containerActionLoading}
+                      disabled={containerActionLoading || project.status === 'suspended'}
                     >
                       {containerActionLoading ? (
                         <Loader2 className="size-3.5 me-1 animate-spin" />
@@ -2494,7 +2512,7 @@ export function ProjectDetailView({
                       size="sm"
                       className="h-8 text-xs"
                       onClick={handleContainerStop}
-                      disabled={containerActionLoading || !isRunning}
+                      disabled={containerActionLoading || !isRunning || project.status === 'suspended'}
                     >
                       <Square className="size-3.5 me-1" />
                       Stop
@@ -2506,7 +2524,7 @@ export function ProjectDetailView({
                       onClick={handleOpenContainerLogs}
                     >
                       <Terminal className="size-3.5 me-1" />
-                      View Logs
+                      View live logs
                     </Button>
                   </div>
                 </div>
@@ -2529,7 +2547,9 @@ export function ProjectDetailView({
                 <section id="security"><SecurityTab projectId={project.id} /></section>
               </TabsContent>
               <TabsContent value="settings" className="space-y-6">
-      {/* Settings */}
+      {/* Settings: deploy source and auto-deploy. A managed WordPress site
+          has neither (its updates live in the WordPress tab). */}
+      {pipeline && (
       <Card id="settings" className="scroll-mt-32">
         <CardHeader>
           <CardTitle className="text-lg flex items-center gap-2">
@@ -2545,27 +2565,37 @@ export function ProjectDetailView({
               <div className="space-y-0.5">
                 <Label htmlFor="auto-deploy" className="text-base">Auto-deploy</Label>
                 <p id="auto-deploy-help" className="text-xs text-muted-foreground">
-                  Automatically deploy when changes are pushed to the linked repository
+                  {gitDriven
+                    ? 'Deploy automatically when new commits reach the linked branch'
+                    : 'Not available: this website is built from uploaded files, not from a Git repository'}
                 </p>
               </div>
               <Switch
                 id="auto-deploy"
                 aria-describedby="auto-deploy-help"
-                checked={settingsAutoDeploy}
+                checked={gitDriven && settingsAutoDeploy}
                 onCheckedChange={setSettingsAutoDeploy}
+                disabled={!gitDriven}
               />
             </div>
 
-            {/* GitHub repo URL */}
+            {/* Git repository URL */}
             <div className="space-y-2">
-              <Label htmlFor="repo-url">GitHub Repository URL</Label>
+              <Label htmlFor="repo-url">Git repository URL</Label>
               <Input
                 id="repo-url"
                 placeholder="https://github.com/user/repo"
                 value={settingsRepoUrl}
                 onChange={(e) => setSettingsRepoUrl(e.target.value)}
                 className="font-mono text-sm"
+                disabled={!gitDriven}
+                aria-describedby={!gitDriven ? 'repo-url-help' : undefined}
               />
+              {!gitDriven && (
+                <p id="repo-url-help" className="text-xs text-muted-foreground">
+                  Deploys of this website use its uploaded files, so a repository here would not be used.
+                </p>
+              )}
             </div>
           </div>
 
@@ -2601,6 +2631,7 @@ export function ProjectDetailView({
           </div>
         </CardContent>
       </Card>
+      )}
       {/* Danger Zone */}
       <Card className="border-red-200 dark:border-red-900/50">
         <CardHeader>
@@ -2617,7 +2648,7 @@ export function ProjectDetailView({
             <div>
               <p className="font-medium text-sm">Delete this website</p>
               <p className="text-xs text-muted-foreground mt-0.5">
-                Once you delete a website, there is no going back. All deployments and data will be permanently removed.
+                Removes the website&rsquo;s files, databases and history. Only its most recent backup is kept, for 7 days.
               </p>
             </div>
             <Button

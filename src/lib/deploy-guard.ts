@@ -142,7 +142,10 @@ export async function claimDeploySlot(input: {
       data: {
         projectId: input.projectId,
         userId: input.userId,
-        commit: input.commit || `auto-${Date.now()}`,
+        // A real commit or nothing: the placeholder "auto-<timestamp>" this
+        // used to invent was shown to customers as if it were a Git commit
+        // (and on WordPress sites, which have no commits at all).
+        commit: input.commit || null,
         branch: input.branch,
         status: 'building',
         triggeredBy: input.triggeredBy,

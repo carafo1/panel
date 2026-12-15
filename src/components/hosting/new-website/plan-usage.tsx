@@ -45,8 +45,11 @@ export function usePlanUsage(active: boolean): PlanUsage {
         const user = me?.user
         const role: string = user?.role ?? 'user'
         const isStaff = role === 'admin' || role === 'super_admin'
-        const sub = (user?.subscriptions ?? []).find(
-          (s: { status: string }) => s.status === 'active'
+        // Same rule as the server's limit check (lib/plan-limits): the newest
+        // subscription that is active, trialing or past due. "active" alone
+        // told a customer on a trial that they had no plan at all.
+        const sub = (user?.subscriptions ?? []).find((s: { status: string }) =>
+          ['active', 'trialing', 'past_due'].includes(s.status)
         ) as { plan?: { name: string; projects: number } } | undefined
         // Only sites the customer owns count against their plan.
         const projects = (hosting?.projects ?? []) as Array<{ ownedByMe?: boolean }>

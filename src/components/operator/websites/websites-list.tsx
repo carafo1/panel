@@ -28,13 +28,14 @@ import {
   relTime,
   useOperatorNav,
 } from '../ui'
+import { siteTypeLabel } from '@/lib/site-type'
 import { fmtMB, type WebsiteListResponse, type WebsiteRow } from './types'
 
 const SORTS = [
   { value: 'created_desc', label: 'Newest first' },
   { value: 'created_asc', label: 'Oldest first' },
   { value: 'name_asc', label: 'Name A–Z' },
-  { value: 'deployed_desc', label: 'Recently deployed' },
+  { value: 'deployed_desc', label: 'Recently updated' },
   { value: 'owner_asc', label: 'Owner A–Z' },
 ]
 const STATUSES = [
@@ -81,7 +82,7 @@ function Deploy({ w }: { w: WebsiteRow }) {
 const BULK = [
   { value: 'backup', label: 'Back up', help: 'A manual backup of each site, in the background.' },
   { value: 'restart', label: 'Restart', help: 'Restart each site’s container.' },
-  { value: 'redeploy', label: 'Redeploy', help: 'Rebuild each site from its source, one after another.' },
+  { value: 'redeploy', label: 'Redeploy / apply settings', help: 'Coded apps are rebuilt from their source; WordPress sites get their settings re-applied to the same files and database. One after another.' },
   { value: 'suspend', label: 'Suspend', help: 'Take each site offline; owners are notified.' },
   { value: 'unsuspend', label: 'Unsuspend', help: 'Bring each suspended site back; owners are notified.' },
 ] as const
@@ -259,10 +260,10 @@ export function WebsitesList({ ownerId }: { ownerId?: string }) {
         <FilterSelect id="web-status" label="Status" value={status} onChange={reset(setStatus)} options={STATUSES} />
         <FilterSelect
           id="web-framework"
-          label="Framework"
+          label="Type"
           value={framework}
           onChange={reset(setFramework)}
-          options={[{ value: '', label: 'Any framework' }, ...(facets?.frameworks ?? []).map((f) => ({ value: f.id, label: `${f.id} (${f.count})` }))]}
+          options={[{ value: '', label: 'Any type' }, ...(facets?.frameworks ?? []).map((f) => ({ value: f.id, label: `${siteTypeLabel({ framework: f.id })} (${f.count})` }))]}
         />
         <FilterSelect
           id="web-server"
@@ -328,14 +329,14 @@ export function WebsitesList({ ownerId }: { ownerId?: string }) {
                   <span className="flex items-start justify-between gap-2">
                     <span className="min-w-0">
                       <span className="block truncate font-medium">{w.name}</span>
-                      <span className="block truncate text-xs text-muted-foreground">{w.address}</span>
+                      <span className="block truncate text-xs text-muted-foreground">{w.address ?? 'No domain connected'}</span>
                     </span>
                     <StatusBadge status={w.status} />
                   </span>
                   <span className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                    <span className="truncate">{w.framework}</span>
+                    <span className="truncate">{siteTypeLabel(w)}</span>
                     <span className="truncate">{w.server?.name ?? 'No server'}</span>
-                    <span>Deploy: {w.lastDeploy ? relTime(w.lastDeploy.at) : 'never'}</span>
+                    <span>Updated: {w.lastDeploy ? relTime(w.lastDeploy.at) : 'never'}</span>
                     <span>
                       Backup: {w.lastBackup ? relTime(w.lastBackup.at) : 'none'}
                       {w.lastBackup?.failed ? ' (failed)' : ''}
@@ -373,12 +374,12 @@ export function WebsitesList({ ownerId }: { ownerId?: string }) {
                   <TableHead>Website</TableHead>
                   <TableHead>Owner</TableHead>
                   <TableHead>Status</TableHead>
-                  <TableHead>Framework</TableHead>
+                  <TableHead>Type</TableHead>
                   <TableHead>Server</TableHead>
                   <TableHead>Plan</TableHead>
                   <TableHead>Resources</TableHead>
                   <TableHead>SSL</TableHead>
-                  <TableHead>Last deploy</TableHead>
+                  <TableHead title="Last deploy, or for WordPress the install or last settings change">Last update</TableHead>
                   <TableHead>Last backup</TableHead>
                 </TableRow>
               </TableHeader>
@@ -399,7 +400,7 @@ export function WebsitesList({ ownerId }: { ownerId?: string }) {
                       >
                         {w.name}
                       </button>
-                      <span className="block truncate text-xs text-muted-foreground">{w.address}</span>
+                      <span className="block truncate text-xs text-muted-foreground">{w.address ?? 'No domain connected'}</span>
                     </TableCell>
                     <TableCell className="max-w-[12rem]">
                       <button
@@ -417,7 +418,7 @@ export function WebsitesList({ ownerId }: { ownerId?: string }) {
                     <TableCell>
                       <StatusBadge status={w.status} />
                     </TableCell>
-                    <TableCell className="text-xs">{w.framework}</TableCell>
+                    <TableCell className="text-xs">{siteTypeLabel(w)}</TableCell>
                     <TableCell className="whitespace-nowrap text-xs text-muted-foreground">{w.server?.name ?? '—'}</TableCell>
                     <TableCell className="max-w-[10rem] truncate text-xs">
                       {w.plans.length ? w.plans.map((p) => p.name).join(', ') : <span className="text-muted-foreground">No plan</span>}

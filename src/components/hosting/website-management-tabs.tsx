@@ -1647,7 +1647,7 @@ export function BackupsTab({ projectId }: { projectId: string }) {
     if (lower === 'pre-deploy') {
       return (
         <Badge variant="outline" className="bg-sky-50 text-sky-700 dark:bg-sky-900/20 dark:text-sky-400 border-sky-200 dark:border-sky-900/50 text-xs">
-          Pre-deploy
+          Before an update
         </Badge>
       )
     }

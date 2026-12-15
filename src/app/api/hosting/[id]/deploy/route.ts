@@ -8,6 +8,7 @@ import { deployProject } from '@/lib/vps'
 import { claimDeploySlot } from '@/lib/deploy-guard'
 import { siteUrl } from '@/lib/site-address'
 import { recordDeployCrash } from '@/lib/deploy-crash'
+import { hasCompletedRun, siteWords } from '@/lib/site-type'
 
 export async function POST(
   request: Request,
@@ -65,7 +66,7 @@ export async function POST(
     }
     if (!DEPLOYABLE.includes(project.status)) {
       return NextResponse.json(
-        { error: `Project cannot be deployed while its status is "${project.status}".` },
+        { error: `This website cannot be updated while it is ${project.status === 'deleting' ? 'being deleted' : project.status}.` },
         { status: 400 }
       )
     }
@@ -116,12 +117,14 @@ export async function POST(
     })
     if (!claim.ok) {
       const mins = Math.round(claim.existing.ageMs / 60000)
+      const running = siteWords(project, { installed: hasCompletedRun(project) })
+      const startedAgo = mins < 1 ? 'less than a minute ago' : `${mins} minute${mins === 1 ? '' : 's'} ago`
       return NextResponse.json(
         {
-          error:
-            `A deployment is already running for this project (started ${mins} ` +
-            `minute${mins === 1 ? '' : 's'} ago). Wait for it to finish, or ` +
-            `open it to watch the progress.`,
+          error: running.managed
+            ? `${running.progressLabel} is already running for this website (started ${startedAgo}). Wait for it to finish.`
+            : `A deployment is already running for this website (started ${startedAgo}). Wait for it to finish, or ` +
+              `open it to watch the progress.`,
           code: 'deploy_in_progress',
           deploymentId: claim.existing.id,
           startedAt: claim.existing.createdAt,
@@ -130,6 +133,8 @@ export async function POST(
       )
     }
     const deployment = { id: claim.deploymentId, createdAt: claim.createdAt }
+    // "Deployment started" / "Installing WordPress…" / "Applying settings…"
+    const words = siteWords(project, { installed: hasCompletedRun(project) })
 
     // Fire-and-forget the real deploy so the HTTP response returns
     // immediately. The deployer updates the Deployment row's status + buildLog
@@ -194,7 +199,7 @@ export async function POST(
           branch,
           createdAt: deployment.createdAt,
         },
-        message: 'Deployment started',
+        message: words.started,
       },
       { status: 201 }
     )

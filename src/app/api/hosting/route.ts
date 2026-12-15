@@ -82,6 +82,7 @@ export async function GET(request: Request) {
         domains: { select: { id: true, name: true, status: true, expiresAt: true, autoRenew: true, emailHosted: true } },
         websiteDomains: { select: { domain: true, isPrimary: true, verified: true } },
         team: { select: { id: true, name: true } },
+        _count: { select: { deployments: true } },
       },
       orderBy,
     })
@@ -97,6 +98,12 @@ export async function GET(request: Request) {
       description: p.description,
       framework: p.framework,
       stack: p.stack,
+      // What kind of site this is (lib/site-type): a managed WordPress site
+      // is installed and has its settings applied; a coded app is deployed.
+      deploymentMethod: p.deploymentMethod,
+      deploymentSource: p.deploymentSource,
+      sourceProvider: p.sourceProvider,
+      repoUrl: p.repoUrl,
       status: p.status,
       customDomain: p.customDomain,
       // The public address: the site's real domain, or null ("No domain
@@ -144,6 +151,8 @@ export async function GET(request: Request) {
             createdAt: p.deployments[0].createdAt,
             updatedAt: p.deployments[0].updatedAt,
             deployUrl: publicUrlOrNull(p.deployments[0].deployUrl),
+            // The site's only run so far: a managed site's install.
+            isFirstRun: p._count.deployments === 1,
           }
         : null,
       domains: p.domains,

@@ -244,7 +244,7 @@ function Dashboard() {
           </Button>
           <div className="flex items-center gap-2">
             <h2 className="font-semibold">{dashboardTab === 'overview' ? t('dashboard') : tNav(dashboardTab)}</h2>
-            {dashboardTab === 'hosting' && <Badge variant="outline" className="text-[10px] hidden sm:inline-flex">Projects</Badge>}
+            {dashboardTab === 'hosting' && <Badge variant="outline" className="text-[10px] hidden sm:inline-flex">Websites</Badge>}
             {dashboardTab === 'domains' && <Badge variant="outline" className="text-[10px] hidden sm:inline-flex">DNS</Badge>}
             {dashboardTab === 'deployments' && <Badge variant="outline" className="text-[10px] hidden sm:inline-flex">CI/CD</Badge>}
             {dashboardTab === 'github' && <Badge variant="outline" className="text-[10px] hidden sm:inline-flex">Repos</Badge>}

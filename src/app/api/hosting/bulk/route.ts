@@ -133,7 +133,7 @@ export async function POST(request: Request) {
             results.push({
               id: project.id,
               success: false,
-              error: `Project is ${project.status}, must be running to deploy`,
+              error: `${project.name} is not running (${project.status}), so it was skipped`,
             })
             continue
           }
@@ -152,7 +152,6 @@ export async function POST(request: Request) {
             // Deployment.userId is the project owner; the actor is audited below.
             userId: allowed.get(project.id)!,
             branch: project.sourceBranch || 'main',
-            commit: `bulk-${Date.now()}`,
             triggeredBy: 'user',
             buildLog: '🚀 Queued by bulk deploy…',
           })
@@ -160,7 +159,7 @@ export async function POST(request: Request) {
             results.push({
               id: project.id,
               success: false,
-              error: 'A deployment is already running for this project',
+              error: `${project.name} is already being updated`,
             })
             continue
           }
@@ -207,7 +206,7 @@ export async function POST(request: Request) {
             results.push({
               id: project.id,
               success: false,
-              error: `Project is ${project.status}, must be running to stop`,
+              error: `${project.name} is not running (${project.status}), so it was skipped`,
             })
             continue
           }

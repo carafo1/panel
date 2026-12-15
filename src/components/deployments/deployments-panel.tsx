@@ -62,6 +62,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
+import { shortCommit, triggerShort } from '@/lib/site-type'
 
 // ── Types ──────────────────────────────────────────────────────────────
 interface Deployment {
@@ -75,6 +76,8 @@ interface Deployment {
   triggeredBy: string
   createdAt: string
   updatedAt: string
+  /** install | apply (managed WordPress) | deploy (lib/site-type). */
+  purpose?: 'install' | 'apply' | 'deploy'
   project: {
     id: string
     name: string
@@ -198,6 +201,9 @@ export function DeploymentsPanel() {
   const [searchInput, setSearchInput] = useState('')
   const [searchQuery, setSearchQuery] = useState('') // debounced
   const autoRefreshRef = useRef<NodeJS.Timeout | null>(null)
+  // WordPress installs and settings changes are not code deploys: they are
+  // listed on each website, not here.
+  const [managedRuns, setManagedRuns] = useState(0)
 
   // Real-time WebSocket state
   const [liveLogs, setLiveLogs] = useState<string[]>([])
@@ -208,7 +214,9 @@ export function DeploymentsPanel() {
   const fetchDeployments = useCallback(async () => {
     try {
       const data = await apiFetch<{ deployments: Deployment[] }>('/deployments')
-      setDeployments(data.deployments)
+      const code = data.deployments.filter((d) => !d.purpose || d.purpose === 'deploy')
+      setManagedRuns(data.deployments.length - code.length)
+      setDeployments(code)
     } catch {
       toast.error('Failed to load deployments')
     } finally {
@@ -476,14 +484,14 @@ export function DeploymentsPanel() {
     // Use liveStatus from WebSocket if available, otherwise fall back to detail.status
     const currentStatus = liveStatus || detail.status
     const isLive = currentStatus === 'live'
-    const isFailed = currentStatus === 'failed' || currentStatus === 'rolled_back'
     const isAnimating = currentStatus === 'building' || currentStatus === 'deploying' || currentStatus === 'queued'
 
     // For active deployments, use live logs if available; for completed ones, use static logs
     const useLiveLogs = isAnimating && liveLogs.length > 0
     const displayLog = useLiveLogs ? liveLogs.join('\n') : (logs || emptyLogMessage(currentStatus))
 
-    const targetCommit = rollbackTarget?.commit ? rollbackTarget.commit.slice(0, 7) : null
+    // Only a real Git commit can be returned to (never a placeholder value).
+    const targetCommit = shortCommit(rollbackTarget?.commit)
     return (
       <div className="space-y-4">
         <AlertDialog
@@ -571,9 +579,9 @@ export function DeploymentsPanel() {
                     <GitBranch className="size-3.5" />
                     {detail.branch}
                   </span>
-                  <span className="font-mono text-xs">
-                    {(detail.commit || 'Initial deploy').slice(0, 7)}
-                  </span>
+                  {shortCommit(detail.commit) && (
+                    <span className="font-mono text-xs">{shortCommit(detail.commit)}</span>
+                  )}
                   <span className="flex items-center gap-1">
                     <Clock className="size-3.5" />
                     {formatDuration(detail.duration)}
@@ -590,9 +598,11 @@ export function DeploymentsPanel() {
                     </a>
                   </Button>
                 )}
-                {(isLive || isFailed) && (
+                {/* Only a successful deployment with a real commit is a version
+                    worth returning to; a failed one never ran. */}
+                {isLive && (
                   <Button
-                    variant={isLive ? 'destructive' : 'outline'}
+                    variant="outline"
                     size="sm"
                     disabled={rollbackLoading}
                     onClick={() => setRollbackTarget(detail)}
@@ -642,10 +652,10 @@ export function DeploymentsPanel() {
           <CardContent>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
               <div className="space-y-1">
-                <p className="text-xs text-muted-foreground">Triggered By</p>
-                <div className="flex items-center gap-1.5 text-sm font-medium capitalize">
+                <p className="text-xs text-muted-foreground">Started by</p>
+                <div className="flex items-center gap-1.5 text-sm font-medium">
                   {triggeredByIcon(detail.triggeredBy)}
-                  {detail.triggeredBy}
+                  {triggerShort(detail.triggeredBy)}
                 </div>
               </div>
               <div className="space-y-1">
@@ -658,7 +668,7 @@ export function DeploymentsPanel() {
               <div className="space-y-1">
                 <p className="text-xs text-muted-foreground">Commit</p>
                 <p className="text-sm font-mono font-medium">
-                  {detail.commit ? detail.commit.slice(0, 7) : '—'}
+                  {shortCommit(detail.commit) ?? '—'}
                 </p>
               </div>
               <div className="space-y-1">
@@ -796,7 +806,7 @@ export function DeploymentsPanel() {
             <Search className="absolute start-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground pointer-events-none" />
             <Input
               type="search"
-              placeholder="Search by project, branch, commit..."
+              placeholder="Search by website, branch, commit..."
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
               className="ps-9 pe-8 h-9 w-48 sm:w-64"
@@ -825,7 +835,9 @@ export function DeploymentsPanel() {
             <Rocket className="size-10 text-muted-foreground mb-3" />
             <p className="text-muted-foreground">No deployments yet</p>
             <p className="text-xs text-muted-foreground mt-1">
-              Deploy a project to see it here
+              {managedRuns > 0
+                ? 'Your WordPress sites are installed, not deployed: their history is on each website’s page.'
+                : 'Deploy a website from Git or uploaded code to see it here.'}
             </p>
           </CardContent>
         </Card>
@@ -899,11 +911,11 @@ export function DeploymentsPanel() {
                       <Table>
                         <TableHeader>
                           <TableRow>
-                            <TableHead>Project</TableHead>
+                            <TableHead>Website</TableHead>
                             <TableHead>Branch</TableHead>
                             <TableHead>Commit</TableHead>
                             <TableHead>Status</TableHead>
-                            <TableHead>Triggered By</TableHead>
+                            <TableHead>Started by</TableHead>
                             <TableHead>Duration</TableHead>
                             <TableHead>Time</TableHead>
                             <TableHead className="text-end">Actions</TableHead>
@@ -926,15 +938,15 @@ export function DeploymentsPanel() {
                                 </span>
                               </TableCell>
                               <TableCell className="font-mono text-xs text-muted-foreground">
-                                {(d.commit || '—').slice(0, 7)}
+                                {shortCommit(d.commit) ?? '—'}
                               </TableCell>
                               <TableCell>
                                 <DeployStatusBadge status={d.status} />
                               </TableCell>
                               <TableCell>
-                                <span className="flex items-center gap-1 text-muted-foreground capitalize text-sm">
+                                <span className="flex items-center gap-1 text-muted-foreground text-sm">
                                   {triggeredByIcon(d.triggeredBy)}
-                                  {d.triggeredBy}
+                                  {triggerShort(d.triggeredBy)}
                                 </span>
                               </TableCell>
                               <TableCell className="text-muted-foreground">

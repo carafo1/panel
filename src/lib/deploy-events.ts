@@ -14,6 +14,7 @@ import { emitWebhookEvent } from '@/lib/webhook-delivery'
 import { sendDeploymentEmail } from '@/lib/email'
 import { siteUrl, publicUrlOrNull } from '@/lib/site-address'
 import { wantsEmail } from '@/lib/notifications'
+import { runPurpose } from '@/lib/site-type'
 
 export type DeployPhase = 'started' | 'success' | 'failed'
 
@@ -33,6 +34,12 @@ export async function announceDeployment(opts: {
           name: true,
           userId: true,
           customDomain: true,
+          framework: true,
+          stack: true,
+          deploymentMethod: true,
+          deploymentSource: true,
+          sourceProvider: true,
+          repoUrl: true,
           user: { select: { email: true } },
         },
       }),
@@ -42,6 +49,15 @@ export async function announceDeployment(opts: {
       }),
     ])
     if (!project) return
+
+    // A managed WordPress site's first run is its install, later ones are
+    // settings changes; the email says which (lib/site-type).
+    const first = await db.deployment.findFirst({
+      where: { projectId: project.id },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true },
+    })
+    const purpose = runPurpose(project, first?.id === opts.deploymentId)
 
     // The site's real domain only; null when none is connected.
     const url = publicUrlOrNull(deployment?.deployUrl) || siteUrl(project)
@@ -56,6 +72,7 @@ export async function announceDeployment(opts: {
           branch: deployment?.branch ?? null,
           commit: deployment?.commit ?? null,
           triggeredBy: deployment?.triggeredBy ?? null,
+          purpose,
         },
         url,
         ...(opts.durationMs !== undefined ? { durationSeconds: Math.round(opts.durationMs / 1000) } : {}),
@@ -65,7 +82,7 @@ export async function announceDeployment(opts: {
     )
 
     if (opts.phase === 'failed' && project.user?.email && (await wantsEmail(project.userId, 'deployment'))) {
-      await sendDeploymentEmail(project.user.email, project.name, 'failed', url ?? undefined)
+      await sendDeploymentEmail(project.user.email, project.name, 'failed', url ?? undefined, purpose)
     }
   } catch (err) {
     console.error('[deploy-events] announce failed:', err)
