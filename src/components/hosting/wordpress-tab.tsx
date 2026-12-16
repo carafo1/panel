@@ -234,7 +234,8 @@ export function WordPressTab({ projectId }: { projectId: string }) {
                   {spin(k('activate'), Power)} <span className="ms-1.5">Activate</span>
                 </Button>
               )}
-              {!(kind === 'theme' && active) && (
+              {/* Must-use plugins and drop-ins are not deletable through WordPress (and the Apsamo ones are managed by the panel). */}
+              {!(kind === 'theme' && active) && x.status !== 'must-use' && x.status !== 'dropin' && (
                 <Button
                   size="sm"
                   variant="ghost"
