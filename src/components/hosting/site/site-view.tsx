@@ -164,6 +164,8 @@ interface Project {
   pendingDomain?: string | null
   sslEnabled: boolean
   autoDeploy: boolean
+  /** Set while a rollback has paused auto-deploy (lib/deploy-rollback). */
+  rollbackPin?: { commit: string; at: string; deploymentId: string; note: string } | null
   lastDeployment?: {
     id: string
     status: string
@@ -2665,6 +2667,12 @@ export function ProjectDetailView({
                 disabled={!gitDriven}
               />
             </div>
+            {gitDriven && project?.rollbackPin && (
+              <p role="status" data-testid="rollback-pin-note" className="md:col-span-2 flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                <RotateCcw className="mt-0.5 size-4 shrink-0" aria-hidden />
+                <span>{project.rollbackPin.note} Switch auto-deploy on and save to resume.</span>
+              </p>
+            )}
 
             {/* Git repository URL */}
             <div className="space-y-2">

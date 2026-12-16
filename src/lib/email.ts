@@ -496,3 +496,110 @@ export async function sendDeploymentEmail(
     }`,
   })
 }
+
+// ─── Automatic WordPress updates (lib/wp-auto-update.ts) ──────────────────
+
+export interface AutoUpdateEmailChange {
+  kind: 'core' | 'plugin' | 'theme'
+  name: string
+  title?: string
+  from: string
+  to: string
+}
+
+export interface AutoUpdateEmailInput {
+  outcome: 'updated' | 'failed'
+  changes: AutoUpdateEmailChange[]
+  /** Customer-safe reason, for a failed run. */
+  reason?: string | null
+  /** For a failed run: true = the pre-update backup was restored, false = restoring failed. */
+  restored?: boolean | null
+  /** Automatic updates were paused for the site after this run. */
+  paused?: boolean
+}
+
+function changeLine(c: AutoUpdateEmailChange): string {
+  const what = c.kind === 'core' ? 'WordPress' : `${c.title || c.name} (${c.kind})`
+  return `${what}: ${c.from} → ${c.to}`
+}
+
+/**
+ * Words for the summary email of an automatic WordPress update run. Sent only
+ * when something was updated or the run failed (never for "no updates").
+ */
+export function wordPressAutoUpdateEmailWords(
+  siteName: string,
+  input: AutoUpdateEmailInput
+): { title: string; intro: string; lines: string[]; outro: string } {
+  const lines = input.changes.map(changeLine)
+  if (input.outcome === 'updated') {
+    return {
+      title: 'WordPress updates installed',
+      intro: `These updates were installed automatically on ${siteName}. The site was checked afterwards and answers normally:`,
+      lines,
+      outro: 'A backup taken just before updating is in the Backups tab if you need it.',
+    }
+  }
+  if (input.restored === true) {
+    return {
+      title: 'WordPress updates undone',
+      intro:
+        `After the automatic updates on ${siteName}, the site did not answer normally` +
+        (input.reason ? ` (${input.reason})` : '') +
+        '. It was restored automatically from the backup taken just before updating, so it runs as it did before. These were the updates that were undone:',
+      lines,
+      outro: input.paused
+        ? 'Automatic updates are paused for this site until you turn them on again in its WordPress tab. Try the updates one at a time from that tab to find the one that causes the problem.'
+        : 'Try the updates one at a time from the WordPress tab to find the one that causes the problem.',
+    }
+  }
+  if (input.restored === false) {
+    return {
+      title: 'WordPress updates need attention',
+      intro:
+        `After the automatic updates on ${siteName}, the site did not answer normally` +
+        (input.reason ? ` (${input.reason})` : '') +
+        ', and restoring the backup taken before updating did not finish. Our team has been alerted and will look at it.',
+      lines,
+      outro: 'You can also restore the backup yourself from the Backups tab, or reply to this email to contact support.',
+    }
+  }
+  return {
+    title: 'WordPress updates did not run',
+    intro: `The automatic WordPress updates on ${siteName} could not be installed${input.reason ? `: ${input.reason}` : '.'} Nothing on the site was changed.`,
+    lines,
+    outro: 'They will be tried again the next night. You can also update from the WordPress tab.',
+  }
+}
+
+/** Send the summary of an automatic WordPress update run to the site owner. */
+export async function sendWordPressAutoUpdateEmail(
+  email: string,
+  siteName: string,
+  input: AutoUpdateEmailInput,
+  url?: string | null
+): Promise<SendEmailResult> {
+  const w = wordPressAutoUpdateEmailWords(siteName, input)
+  const ok = input.outcome === 'updated'
+  const color = ok ? '#706fd3' : '#ef4444'
+  const icon = ok ? '✅' : '⚠️'
+  const u = url ? escapeHtml(url) : ''
+  return sendEmail({
+    to: email,
+    subject: `${icon} ${headerSafe(w.title, 40)}: ${headerSafe(siteName)}`,
+    html: `
+      <div style="font-family: -apple-system, sans-serif; max-width: 560px; margin: auto; padding: 32px;">
+        <h1 style="color: ${color};">${icon} ${escapeHtml(w.title)}</h1>
+        <p>${escapeHtml(w.intro)}</p>
+        ${w.lines.length ? `<ul>${w.lines.map((l) => `<li>${escapeHtml(l)}</li>`).join('')}</ul>` : ''}
+        <p>${escapeHtml(w.outro)}</p>
+        ${u ? `<p>Your website: <a href="${u}">${u}</a></p>` : ''}
+        <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 24px 0;"/>
+        <p style="color: #9ca3af; font-size: 12px;">
+          You're receiving this email because automatic WordPress updates are on for this website and website update notifications are on in your notification settings.
+        </p>
+      </div>
+    `,
+    text: `${icon} ${w.title}\n\n${w.intro}\n${w.lines.map((l) => `- ${l}`).join('\n')}\n\n${w.outro}${url ? `\n\nYour website: ${url}` : ''}`,
+  })
+}

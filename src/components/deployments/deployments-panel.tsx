@@ -64,11 +64,6 @@ import {
 } from '@/components/ui/alert-dialog'
 import { canRollBackTo, shortCommit, triggerShort, withReplacedRuns } from '@/lib/site-type'
 
-/**
- * POST /api/deployments/[id]/rollback answers 501 until the deployer can build
- * a specific earlier commit, so the Rollback button stays hidden until then.
- */
-const ROLLBACK_SUPPORTED: boolean = false
 import { useConfirmDialog } from '@/components/hosting/confirm-dialog'
 
 // ── Types ──────────────────────────────────────────────────────────────
@@ -166,6 +161,8 @@ function triggeredByIcon(trigger: string) {
       return <Webhook className="size-3.5" />
     case 'auto':
       return <Bot className="size-3.5" />
+    case 'rollback':
+      return <RotateCcw className="size-3.5" />
     default:
       return <User className="size-3.5" />
   }
@@ -427,10 +424,13 @@ export function DeploymentsPanel() {
     setRollbackLoading(true)
     setRollbackTarget(null)
     try {
-      await apiFetch(`/deployments/${id}/rollback`, { method: 'POST' })
-      toast.success('Deployment rolled back successfully')
-      setSelectedId(null)
+      // The rollback is a new deployment of the earlier commit: open it, so
+      // its build log and status stream in like any other deploy.
+      const res = await apiFetch<{ deployment: { id: string }; message: string }>(`/deployments/${id}/rollback`, { method: 'POST' })
+      toast.success('Rollback started', { description: res.message })
       setDetail(null)
+      setLogs('')
+      setSelectedId(res.deployment.id)
       await fetchDeployments()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Rollback failed')
@@ -505,7 +505,7 @@ export function DeploymentsPanel() {
     const targetCommit = shortCommit(rollbackTarget?.commit)
     // Rollback is offered on a replaced deployment with a real commit, never
     // on the live one (that is what is already running).
-    const canRollBack = ROLLBACK_SUPPORTED && canRollBackTo({ status: currentStatus, commit: detail.commit })
+    const canRollBack = canRollBackTo({ status: currentStatus, commit: detail.commit })
     return (
       <div className="space-y-4">
         {deleteConfirmDialog}
@@ -521,11 +521,17 @@ export function DeploymentsPanel() {
               <AlertDialogDescription>
                 {targetCommit ? (
                   <>
-                    The website would be rebuilt from commit{' '}
+                    The website is built and released again from commit{' '}
                     <code className="font-mono font-semibold">{targetCommit}</code> on branch{' '}
                     <strong>{rollbackTarget?.branch}</strong>, deployed{' '}
-                    {rollbackTarget ? new Date(rollbackTarget.createdAt).toLocaleString() : ''}. What is live now
-                    will be replaced.
+                    {rollbackTarget ? new Date(rollbackTarget.createdAt).toLocaleString() : ''}. This is a new
+                    deployment: visitors keep seeing the current version until it is live, and if the build
+                    fails nothing changes.
+                    <span className="mt-2 block">
+                      Auto-deploy is paused afterwards, so the next commit on the branch does not replace the
+                      rollback. Turn it back on in the website&apos;s settings when you want the latest commit live.
+                      Your database and uploaded files are not rolled back.
+                    </span>
                   </>
                 ) : (
                   <>

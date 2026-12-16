@@ -84,6 +84,8 @@ export const WORDPRESS_UPDATE_ACTIONS: readonly string[] = [
   'project.wordpress.plugin_update',
   'project.wordpress.plugins_update_all',
   'project.wordpress.theme_update',
+  // Automatic updates (lib/wp-auto-update): counted when they succeeded.
+  'project.wordpress.auto_update',
 ]
 
 export function isWordPressUpdate(action: string | null | undefined): boolean {

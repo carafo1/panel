@@ -3,8 +3,9 @@
 /**
  * Website → WordPress. Manage a WordPress site without wp-admin or a terminal:
  * core updates, plugins, themes, maintenance and debug mode, caches, a safe
- * find-and-replace (preview first), an admin password reset and WordPress
- * users (wordpress-users.tsx).
+ * find-and-replace (preview first), an admin password reset, WordPress
+ * users (wordpress-users.tsx) and nightly automatic updates
+ * (wordpress-auto-updates.tsx).
  * Backed by /api/hosting/[id]/wordpress (WP-CLI on the server).
  */
 import { useCallback, useEffect, useState } from 'react'
@@ -30,6 +31,7 @@ import {
 } from 'lucide-react'
 import { useConfirmDialog } from '@/components/hosting/confirm-dialog'
 import { WordPressUsers } from '@/components/hosting/wordpress-users'
+import { WordPressAutoUpdates } from '@/components/hosting/wordpress-auto-updates'
 import { toast } from 'sonner'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -295,6 +297,9 @@ export function WordPressTab({ projectId }: { projectId: string }) {
             <Switch id="wp-debug" checked={data.debug} disabled={!!busy} onCheckedChange={(on) => run('debug', { action: on ? 'debug_on' : 'debug_off' })} />
           </div>
         </div>
+
+        {/* Nightly automatic updates (backed up first, checked after) */}
+        <WordPressAutoUpdates projectId={projectId} plugins={data.plugins.map((p) => ({ name: p.name, title: p.title }))} />
 
         {/* Plugins */}
         <section className="space-y-2">

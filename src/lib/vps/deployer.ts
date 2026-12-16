@@ -52,6 +52,7 @@ import { encrypt, decrypt } from '@/lib/encryption'
 import { broadcastDeploymentLog, broadcastDeploymentStatus } from '@/lib/realtime'
 import { announceDeployment } from '@/lib/deploy-events'
 import { supersedePreviousLive } from '@/lib/deploy-history'
+import { clearRollbackPin } from '@/lib/deploy-rollback'
 import { siteUrl } from '@/lib/site-address'
 import { intendedSiteHost } from '@/lib/site-domain'
 import {
@@ -111,6 +112,11 @@ import {
 export interface DeployRequest {
   projectId: string
   deploymentId: string
+  /**
+   * Deploy this exact Git commit instead of the branch head (a rollback, see
+   * lib/deploy-rollback). Git-sourced sites only; 7–40 hex characters.
+   */
+  commit?: string
   onLog?: (msg: string) => void
   onStreamChunk?: (chunk: StreamChunk) => void
 }
@@ -196,8 +202,12 @@ export async function withGitCredentials(
   repoUrl: string,
   token: string | null
 ): Promise<GitCreds> {
+  // The prefix is the whole `git` invocation: callers append the subcommand
+  // (`${prefix}clone …`, `${prefix}ls-remote …`). Without a token it used to be
+  // just the variable assignment, so those commands ran `clone` / `ls-remote`
+  // as programs of their own ("not found") for every repository without a token.
   const none: GitCreds = {
-    prefix: 'GIT_TERMINAL_PROMPT=0 ',
+    prefix: 'GIT_TERMINAL_PROMPT=0 git ',
     cleanup: async () => {},
   }
   if (!token) return none
@@ -279,6 +289,58 @@ function gitAccessError(repoUrl: string, branch: string, stderr: string): string
   return `git clone failed: ${stderr}`
 }
 
+/** A Git commit id the deployer may check out: 7–40 hex characters. */
+export function isSafeCommitSha(commit: string | null | undefined): boolean {
+  return /^[0-9a-f]{7,40}$/i.test((commit || '').trim())
+}
+
+/** Printed on stderr when a rollback's commit is not in the repository. */
+export const COMMIT_NOT_FOUND_MARK = 'APSAMO_COMMIT_NOT_FOUND'
+
+/**
+ * The shell command that brings the site's folder to the source to build.
+ *
+ * Without `commit`: the branch head (fetch + hard reset to origin/<branch>, or
+ * a fresh clone of the branch). With `commit` (a rollback): the same fetch or
+ * clone, then that exact commit checked out detached. A later normal deploy
+ * checks the branch out again, so nothing stays pinned in the repository.
+ *
+ * `gitPrefix` is the whole git invocation (withGitCredentials().prefix), e.g.
+ * "GIT_TERMINAL_PROMPT=0 git ". Pure, so the exact command is unit-tested.
+ */
+export function buildGitSourceCommand(opts: {
+  deployPath: string
+  branch: string
+  cloneUrl: string
+  gitPrefix: string
+  commit?: string | null
+}): string {
+  const { deployPath, branch, cloneUrl, gitPrefix: G } = opts
+  const DP = shellQuote(deployPath)
+  const DG = shellQuote(deployPath + '/.git')
+  const B = shellQuote(branch)
+  const clear = `rm -rf ${DP}/* ${DP}/.[!.]* 2>/dev/null`
+  if (!opts.commit) {
+    return `if [ -d ${DG} ]; then cd ${DP} && ${G}fetch --all && ${G}checkout ${B} && ${G}reset --hard origin/${B}; else ${clear}; ${G}clone --branch ${B} -- ${shellQuote(cloneUrl)} ${DP}; fi`
+  }
+  const sha = opts.commit.trim().toLowerCase()
+  if (!isSafeCommitSha(sha)) throw new Error(`"${opts.commit}" is not a valid commit.`)
+  const S = shellQuote(sha)
+  return (
+    `if [ -d ${DG} ]; then cd ${DP} && ${G}fetch --all; else ${clear}; ${G}clone --branch ${B} -- ${shellQuote(cloneUrl)} ${DP} && cd ${DP}; fi` +
+    ` && { git cat-file -e ${shellQuote(sha + '^{commit}')} 2>/dev/null || { echo ${COMMIT_NOT_FOUND_MARK} >&2; exit 3; }; }` +
+    ` && git -c advice.detachedHead=false checkout --force --detach ${S}`
+  )
+}
+
+/** The customer's message when a rollback's commit is gone from the repository. */
+export function commitNotFoundMessage(commit: string): string {
+  return (
+    `Commit ${commit.slice(0, 7)} is no longer in the repository (the branch may have been force-pushed or the commit deleted), ` +
+    `so this version cannot be built again. Choose another deployment, or deploy the branch.`
+  )
+}
+
 // ─── Main deploy function ────────────────────────────────────────────────
 
 export async function deployProject(req: DeployRequest): Promise<DeployResult> {
@@ -301,6 +363,9 @@ export async function deployProject(req: DeployRequest): Promise<DeployResult> {
   if (!project) throw new Error(`Project ${projectId} not found`)
   if (!project.serverId || !project.server) {
     throw new Error('Project has no server assigned')
+  }
+  if (req.commit !== undefined && !isSafeCommitSha(req.commit)) {
+    throw new Error(`"${req.commit}" is not a valid commit.`)
   }
 
   // Mark deployment as building.
@@ -428,6 +493,9 @@ export async function deployProject(req: DeployRequest): Promise<DeployResult> {
       method && getDeploymentMethod(method)
         ? await deployMethodProject(req, project, method, runStage, stageLog, buildLog, start, deployState)
         : await deployLegacyProject(req, project, runStage, stageLog, buildLog, start, deployState)
+    // The branch head is live again: a rollback's auto-deploy pin no longer
+    // describes the site (auto-deploy itself stays as the owner left it).
+    if (result.ok && !req.commit) await clearRollbackPin(projectId)
     broadcastDeploymentStatus(deploymentId, projectId, result.ok ? 'live' : 'failed')
     void announceDeployment({
       projectId,
@@ -1018,6 +1086,31 @@ async function verifyHttpUpstream(
 }
 
 /**
+ * Record the commit that was actually checked out: on the project (what the
+ * auto-deploy sweep compares the branch head against) and on this deployment
+ * row (what history shows and a later rollback returns to). A rollback must
+ * land on exactly the commit it asked for, otherwise the deploy stops here.
+ */
+async function recordDeployedCommit(
+  client: Parameters<typeof exec>[0],
+  projectId: string,
+  deploymentId: string,
+  deployPath: string,
+  wanted: string | undefined,
+  stageLog: StageLog
+): Promise<void> {
+  const r = await exec(client, `cd ${shellQuote(deployPath)} && git rev-parse HEAD`, { timeoutMs: 10000 })
+  const sha = r.stdout.trim().toLowerCase()
+  const real = /^[0-9a-f]{40}$/.test(sha) ? sha : null
+  if (wanted && (!real || !real.startsWith(wanted.trim().toLowerCase()))) {
+    throw new Error(`The checked-out commit (${real ? real.slice(0, 7) : 'unknown'}) is not the requested ${wanted.slice(0, 7)}.`)
+  }
+  if (real && wanted) stageLog(`Checked out ${real.slice(0, 7)}.`)
+  await db.project.update({ where: { id: projectId }, data: { sourceCommit: real } }).catch(() => {})
+  if (real) await db.deployment.update({ where: { id: deploymentId }, data: { commit: real } }).catch(() => {})
+}
+
+/**
  * Mark the deployment live only if it is still active. The stale-deploy
  * reaper may have marked it failed meanwhile; overwriting that would report a
  * run as live that the panel had already given up on.
@@ -1088,7 +1181,9 @@ async function deployMethodProject(
 
   // ── DEMO MODE: simulated deploy with realistic build log ────────────
   if (isServerInDemoMode(project.server)) {
-    const buildLogStr = generateDemoBuildLog(project, method.name, containerName, containerPort, externalPort)
+    const buildLogStr =
+      (req.commit ? `Rollback: checking out commit ${req.commit.slice(0, 7)} instead of the branch head.\n` : '') +
+      generateDemoBuildLog(project, method.name, containerName, containerPort, externalPort)
     for (const line of buildLogStr.split('\n')) {
       req.onStreamChunk?.({ stream: 'stdout', data: line + '\n' })
       await sleep(120)
@@ -1144,7 +1239,7 @@ async function deployMethodProject(
         sslCertExpiry: project.sslEnabled
           ? new Date(Date.now() + 90 * 24 * 60 * 60 * 1000)
           : null,
-        sourceCommit: 'demo-' + Date.now(),
+        sourceCommit: req.commit ? req.commit.toLowerCase() : 'demo-' + Date.now(),
       },
     })
 
@@ -1190,6 +1285,9 @@ async function deployMethodProject(
   await runStage('download_source', 'Downloading source…', async () => {
     await withConnection(creds, async (client) => {
       const source = project.deploymentSource || 'git'
+      if (req.commit && !(source === 'git' && project.repoUrl)) {
+        throw new Error('Only a website deployed from a Git repository can be deployed at an earlier commit.')
+      }
       if (source === 'imported') {
         // The migration runner already placed the customer's real site here.
         // Every other branch below either replaces the directory contents or
@@ -1226,13 +1324,22 @@ async function deployMethodProject(
         if (gitToken) stageLog('Using the stored access token for this repository.')
         // GIT_TERMINAL_PROMPT=0: without it git blocks trying to prompt for a
         // username on a private repo and only dies at the 180s timeout.
-        const G = creds2.prefix
-        const cloneCmd = `if [ -d ${shellQuote(deployPath + '/.git')} ]; then cd ${shellQuote(deployPath)} && ${G}fetch --all && ${G}checkout ${shellQuote(branch)} && ${G}reset --hard origin/${shellQuote(branch)}; else rm -rf ${shellQuote(deployPath)}/* ${shellQuote(deployPath)}/.[!.]* 2>/dev/null; ${G}clone --branch ${shellQuote(branch)} -- ${shellQuote(cloneUrl)} ${shellQuote(deployPath)}; fi`
+        if (req.commit) stageLog(`Rollback: checking out commit ${req.commit.slice(0, 7)} instead of the head of ${branch}.`)
+        const cloneCmd = buildGitSourceCommand({
+          deployPath,
+          branch,
+          cloneUrl,
+          gitPrefix: creds2.prefix,
+          commit: req.commit,
+        })
         const r = await exec(client, cloneCmd, { timeoutMs: 180000 }).finally(
           () => void creds2.cleanup()
         )
         stageLog(redactToken(r.stdout.slice(-500), gitToken))
         if (r.exitCode !== 0) {
+          if (req.commit && (r.stderr || '').includes(COMMIT_NOT_FOUND_MARK)) {
+            throw new Error(commitNotFoundMessage(req.commit))
+          }
           throw new Error(
             gitAccessError(
               project.repoUrl,
@@ -1242,11 +1349,7 @@ async function deployMethodProject(
           )
         }
         // Capture commit sha.
-        const sha = await exec(client, `cd ${shellQuote(deployPath)} && git rev-parse HEAD`, { timeoutMs: 10000 })
-        await db.project.update({
-          where: { id: projectId },
-          data: { sourceCommit: sha.stdout.trim() || null },
-        }).catch(() => {})
+        await recordDeployedCommit(client, projectId, deploymentId, deployPath, req.commit, stageLog)
       } else if (source === 'zip' && settings.uploadId) {
         const localZip = path.join(uploadRoot(), `${settings.uploadId}.zip`)
         let zipSize: number
@@ -1977,7 +2080,9 @@ async function deployLegacyProject(
 
   // DEMO MODE
   if (isServerInDemoMode(project.server)) {
-    const buildLogStr = generateDemoBuildLog(project, stack.name, containerName, containerPort, externalPort)
+    const buildLogStr =
+      (req.commit ? `Rollback: checking out commit ${req.commit.slice(0, 7)} instead of the branch head.\n` : '') +
+      generateDemoBuildLog(project, stack.name, containerName, containerPort, externalPort)
     log('[demo mode] Simulating deploy…')
     for (const line of buildLogStr.split('\n')) {
       req.onStreamChunk?.({ stream: 'stdout', data: line + '\n' })
@@ -2018,6 +2123,7 @@ async function deployLegacyProject(
         externalPort,
         deployPath,
         lastDeployedAt: new Date(),
+        ...(req.commit ? { sourceCommit: req.commit.toLowerCase() } : {}),
         sslCertStatus: project.sslEnabled ? 'issued' : 'none',
         sslCertExpiry: project.sslEnabled
           ? new Date(Date.now() + 90 * 24 * 60 * 60 * 1000)
@@ -2060,22 +2166,42 @@ async function deployLegacyProject(
 
   await runStage('download_source', 'Downloading source…', async () => {
     await withConnection(creds, async (client) => {
+      if (req.commit && !project.repoUrl) {
+        throw new Error('Only a website deployed from a Git repository can be deployed at an earlier commit.')
+      }
       if (project.repoUrl) {
         log(`Cloning ${project.repoUrl}…`)
         if (!isRemoteGitUrl(project.repoUrl)) {
           throw new Error('The repository URL must be an https:// or git@host:owner/repo address.')
         }
+        const legacyBranch = project.sourceBranch || 'main'
+        if (!isSafeGitBranch(legacyBranch)) throw new Error(`"${legacyBranch}" is not a valid branch name.`)
+        if (req.commit) stageLog(`Rollback: checking out commit ${req.commit.slice(0, 7)} instead of the head of ${legacyBranch}.`)
         const clone = await exec(
           client,
-          `if [ -d ${shellQuote(deployPath + '/.git')} ]; then cd ${shellQuote(deployPath)} && GIT_TERMINAL_PROMPT=0 git pull; else rm -rf ${shellQuote(deployPath)}/* ${shellQuote(deployPath)}/.[!.]* 2>/dev/null; GIT_TERMINAL_PROMPT=0 git clone -- ${shellQuote(project.repoUrl)} ${shellQuote(deployPath)}; fi`,
+          req.commit
+            ? buildGitSourceCommand({
+                deployPath,
+                branch: legacyBranch,
+                cloneUrl: project.repoUrl,
+                gitPrefix: 'GIT_TERMINAL_PROMPT=0 git ',
+                commit: req.commit,
+              })
+            : // After a rollback the checkout is detached, and `git pull` refuses
+              // to run there: return to the branch first.
+              `if [ -d ${shellQuote(deployPath + '/.git')} ]; then cd ${shellQuote(deployPath)} && { git symbolic-ref -q HEAD >/dev/null || git checkout --force ${shellQuote(legacyBranch)}; } && GIT_TERMINAL_PROMPT=0 git pull; else rm -rf ${shellQuote(deployPath)}/* ${shellQuote(deployPath)}/.[!.]* 2>/dev/null; GIT_TERMINAL_PROMPT=0 git clone -- ${shellQuote(project.repoUrl)} ${shellQuote(deployPath)}; fi`,
           { timeoutMs: 120000 }
         )
         stageLog(clone.stdout.slice(-400))
         if (clone.exitCode !== 0) {
+          if (req.commit && (clone.stderr || '').includes(COMMIT_NOT_FOUND_MARK)) {
+            throw new Error(commitNotFoundMessage(req.commit))
+          }
           throw new Error(
-            gitAccessError(project.repoUrl, project.sourceBranch || 'main', clone.stderr || '')
+            gitAccessError(project.repoUrl, legacyBranch, clone.stderr || '')
           )
         }
+        if (req.commit) await recordDeployedCommit(client, projectId, deploymentId, deployPath, req.commit, stageLog)
       } else {
         log('No repo URL — writing placeholder app from stack template…')
         const placeholder = generatePlaceholderApp(project.stack as DeploymentMethodId, project.name)

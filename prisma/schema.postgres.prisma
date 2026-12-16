@@ -561,11 +561,65 @@ model Project {
   sftpAccess         SftpAccess?
   cdnZones           CdnZone[]
   siteMail           SiteMail?
+  wpAutoUpdate       WpAutoUpdateSetting?
+  wpAutoUpdateRuns   WpAutoUpdateRun[]
 
   @@index([parentProjectId])
 
   // ── pgvector embedding (PostgreSQL only) ── Populated by src/lib/embeddings.ts when the project is created or updated.
   embedding Unsupported("vector(1536)")?
+}
+
+/// Automatic WordPress updates of one site (src/lib/wp-auto-update.ts).
+/// No row = off: the feature is opt-in per site. Major core updates are never
+/// automatic; `core` means minor / security releases only.
+model WpAutoUpdateSetting {
+  id         String   @id @default(cuid())
+  projectId  String   @unique
+  enabled    Boolean  @default(false)
+  /// WordPress core minor / security releases (x.y.Z).
+  core       Boolean  @default(true)
+  /// all | selected | none
+  plugins    String   @default("all")
+  /// JSON array of plugin slugs, used when plugins = "selected".
+  pluginList String   @default("[]")
+  themes     Boolean  @default(false)
+  /// Set when a run had to restore the pre-update backup: nothing runs again
+  /// until the owner turns automatic updates back on (which clears it).
+  pausedAt     DateTime?
+  pausedReason String?
+  updatedBy  String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+}
+
+/// One automatic-update run of a WordPress site: what was updated (from -> to)
+/// and how it ended. Shown in the WordPress tab.
+model WpAutoUpdateRun {
+  id         String    @id @default(cuid())
+  projectId  String
+  /// scheduled | manual
+  trigger    String    @default("scheduled")
+  /// running | updated | no_updates | skipped | failed
+  status     String    @default("running")
+  /// The pre-update backup (WebsiteBackup.id) restored if the check fails.
+  backupId   String?
+  /// JSON [{ kind: core|plugin|theme, name, title, from, to }]
+  changes    String    @default("[]")
+  /// JSON health-check results after updating.
+  health     String?
+  /// Customer-safe summary.
+  message    String?
+  /// Set when the pre-update backup was restored: true = restored, false = restore failed.
+  restored   Boolean?
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, startedAt])
 }
 
 /// Outgoing-mail identity of one website (WordPress / PHP).
