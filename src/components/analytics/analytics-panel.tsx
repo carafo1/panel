@@ -418,7 +418,7 @@ export default function AnalyticsPanel() {
         <div>
           <h2 className="text-2xl font-bold">Analytics</h2>
           <p className="text-sm text-muted-foreground mt-1">
-            Monitor your project performance and traffic
+            Traffic to your websites
           </p>
         </div>
         <Card className="border-dashed">
@@ -441,7 +441,7 @@ export default function AnalyticsPanel() {
         <div>
           <h2 className="text-2xl font-bold">Analytics</h2>
           <p className="text-sm text-muted-foreground mt-1">
-            Monitor your project performance and traffic
+            Traffic to your websites
           </p>
         </div>
         <div className="flex items-center gap-3">

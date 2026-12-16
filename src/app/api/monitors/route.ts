@@ -3,6 +3,7 @@ import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
 import {
   createMonitor,
+  findSameMonitor,
   isValidMonitorInterval,
   MAX_MONITORS_PER_ACCOUNT,
   MIN_MONITOR_INTERVAL_SEC,
@@ -175,13 +176,11 @@ export async function POST(request: Request) {
     }
 
     // Prevent duplicate monitors for the same project + URL.
-    const existing = await db.uptimeMonitor.findFirst({
-      where: { projectId, url: parsedUrl.toString() },
-      select: { id: true },
-    })
+    // "https://site.com" and "https://site.com/" are the same address.
+    const existing = await findSameMonitor(projectId, parsedUrl.toString())
     if (existing) {
       return NextResponse.json(
-        { error: 'A monitor for this URL already exists on the project', id: existing.id },
+        { error: 'This website already has a monitor for that address.', id: existing.id },
         { status: 409 }
       )
     }

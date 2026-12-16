@@ -20,6 +20,7 @@ import {
   getInvoiceChargeId,
 } from '../../src/lib/stripe'
 import { renderInvoicePdf } from '../../src/lib/pdf'
+import { buildInvoiceDocument } from '../../src/lib/invoice-document'
 
 /* ────────────────────────────────────────────────────────────────────
  * Stripe moved fields between API versions
@@ -166,26 +167,25 @@ describe('gateway credential validation', () => {
  * to open — and nobody would notice until a customer downloaded one.
  * ──────────────────────────────────────────────────────────────────── */
 describe('invoice PDF structure', () => {
-  const invoice = {
-    number: 'INV-2026-0001',
-    status: 'paid',
-    createdAt: new Date('2026-07-21T00:00:00Z'),
-    dueDate: new Date('2026-07-28T00:00:00Z'),
-    paidAt: new Date('2026-07-21T00:00:00Z'),
-    currency: 'USD',
-    subtotal: 79,
-    discount: 0,
-    tax: 0,
-    creditApplied: 0,
-    total: 79,
-    amountPaid: 79,
-    amountRefunded: 0,
-    items: [
-      { description: 'Business plan', quantity: 1, unitPrice: 79, total: 79 },
-    ],
+  const invoice = buildInvoiceDocument({
+    invoice: {
+      id: 'inv_1',
+      number: 'INV-2026-0001',
+      status: 'paid',
+      createdAt: new Date('2026-07-21T00:00:00Z'),
+      dueDate: new Date('2026-07-28T00:00:00Z'),
+      paidAt: new Date('2026-07-21T00:00:00Z'),
+      currency: 'USD',
+      subtotal: 79,
+      total: 79,
+      amountPaid: 79,
+      items: JSON.stringify([{ description: 'Business plan', quantity: 1, unitPrice: 79, total: 79 }]),
+    },
     customer: { name: 'Test Customer', email: 'test@example.com' },
-    brand: { name: 'Apsamo', domain: 'apsamo.com', email: 'billing@apsamo.com' },
-  }
+    seller: { name: 'Apsamo', domain: 'apsamo.com', email: 'billing@apsamo.com' },
+    payment: { online: false, manual: null },
+    appUrl: 'https://panel.example.test',
+  })
 
   it('produces a parseable PDF whose xref offsets all resolve', () => {
     const bytes = renderInvoicePdf(invoice)
@@ -214,14 +214,7 @@ describe('invoice PDF structure', () => {
   it('escapes characters that would otherwise corrupt the content stream', () => {
     const tricky = {
       ...invoice,
-      items: [
-        {
-          description: 'Plan (Pro) \\ "quoted" — 50% off',
-          quantity: 1,
-          unitPrice: 79,
-          total: 79,
-        },
-      ],
+      lines: [{ description: 'Plan (Pro) \\ "quoted" — 50% off', detail: null, quantity: 1, unitPrice: '$79.00', amount: '$79.00' }],
     }
     const text = renderInvoicePdf(tricky).toString('latin1')
     expect(text.startsWith('%PDF-')).toBe(true)

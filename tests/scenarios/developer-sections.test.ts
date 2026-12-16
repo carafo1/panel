@@ -65,7 +65,7 @@ beforeAll(async () => {
 
 describe('developer sections from /api/auth/me', () => {
   it('a WordPress-only customer gets none', async () => {
-    expect(await summaryOf(wpOnly)).toEqual({ pipelineSites: 0, pipelines: 0, githubConnections: 0, webhooks: 0 })
+    expect(await summaryOf(wpOnly)).toEqual({ pipelineSites: 0, pipelines: 0, githubConnections: 0, webhooks: 0, analyticsEvents: 0 })
     expect(await menuOf(wpOnly)).toEqual(['overview', 'hosting'])
   })
 
@@ -81,7 +81,7 @@ describe('developer sections from /api/auth/me', () => {
 
   it('existing pipeline, GitHub and webhook data stay visible; Deployments does not appear', async () => {
     const s = await summaryOf(withData)
-    expect(s).toEqual({ pipelineSites: 0, pipelines: 1, githubConnections: 1, webhooks: 1 })
+    expect(s).toEqual({ pipelineSites: 0, pipelines: 1, githubConnections: 1, webhooks: 1, analyticsEvents: 0 })
     expect(await menuOf(withData)).toEqual(['overview', 'hosting', 'github', 'pipelines', 'webhooks'])
     expect(showsDeveloperSection('deployments', s)).toBe(false)
   })

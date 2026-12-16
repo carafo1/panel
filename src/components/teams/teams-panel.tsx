@@ -148,7 +148,7 @@ function RoleBadge({ role }: { role: string }) {
 
 /** What each team role may do on the team's projects (enforced server-side). */
 const ROLE_HELP: Record<string, string> = {
-  admin: 'Everything except deleting projects: deploy, settings, databases, backups, terminal, and managing members.',
+  admin: 'Everything except deleting websites: deploy, settings, databases, backups, terminal, and managing members.',
   developer: 'Deploy, restart, and change settings, environment variables, files and cron. No databases, backups or terminal.',
   viewer: 'Read-only: status, deployments, logs and monitoring.',
 }
@@ -420,12 +420,12 @@ export default function TeamsPanel() {
         method: 'POST',
         body: JSON.stringify({ projectId: projectToAdd }),
       })
-      toast.success('Project shared with the team')
+      toast.success('Website shared with the team')
       setProjectToAdd('')
       fetchTeamDetail(selectedTeam.id)
       loadMyProjects()
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to share project')
+      toast.error(err instanceof Error ? err.message : 'Failed to share website')
     } finally {
       setSharing(false)
     }
@@ -437,11 +437,11 @@ export default function TeamsPanel() {
       await apiFetch(`/teams/${selectedTeam.id}/projects?projectId=${encodeURIComponent(projectId)}`, {
         method: 'DELETE',
       })
-      toast.success('Project removed from the team')
+      toast.success('Website removed from the team')
       fetchTeamDetail(selectedTeam.id)
       loadMyProjects()
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to remove project')
+      toast.error(err instanceof Error ? err.message : 'Failed to remove website')
     }
   }
 
@@ -553,7 +553,7 @@ export default function TeamsPanel() {
               </div>
             )}
             <p className="text-sm text-muted-foreground mt-1">
-              {selectedTeam.slug} · {selectedTeam.members.length} member{selectedTeam.members.length !== 1 ? 's' : ''} · {selectedTeam.projects.length} project{selectedTeam.projects.length !== 1 ? 's' : ''}
+              {selectedTeam.slug} · {selectedTeam.members.length} member{selectedTeam.members.length !== 1 ? 's' : ''} · {selectedTeam.projects.length} website{selectedTeam.projects.length !== 1 ? 's' : ''}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -745,10 +745,10 @@ export default function TeamsPanel() {
             {canManage && (
               <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
                 <div className="flex-1 grid gap-1.5">
-                  <Label htmlFor="share-project">Share one of your projects</Label>
+                  <Label htmlFor="share-project">Share one of your websites</Label>
                   <Select value={projectToAdd} onValueChange={setProjectToAdd}>
                     <SelectTrigger id="share-project">
-                      <SelectValue placeholder={myProjects.some((p) => p.teamId !== selectedTeam.id) ? 'Choose a project' : 'No projects left to share'} />
+                      <SelectValue placeholder={myProjects.some((p) => p.teamId !== selectedTeam.id) ? 'Choose a website' : 'No websites left to share'} />
                     </SelectTrigger>
                     <SelectContent>
                       {myProjects
@@ -763,18 +763,18 @@ export default function TeamsPanel() {
                 </div>
                 <Button onClick={handleShareProject} disabled={!projectToAdd || sharing} className="gap-1.5">
                   <Plus className="size-4" />
-                  {sharing ? 'Sharing…' : 'Share project'}
+                  {sharing ? 'Sharing…' : 'Share website'}
                 </Button>
               </div>
             )}
             {selectedTeam.projects.length === 0 ? (
               <div className="text-center py-8 text-muted-foreground">
                 <Shield className="size-10 mx-auto mb-3 opacity-30" />
-                <p>No projects yet</p>
+                <p>No websites yet</p>
                 <p className="text-sm">
                   {canManage
-                    ? 'Share one of your projects above to give the team access.'
-                    : 'A team owner or admin can share projects with this team.'}
+                    ? 'Share one of your websites above to give the team access.'
+                    : 'A team owner or admin can share websites with this team.'}
                 </p>
               </div>
             ) : (
@@ -1031,7 +1031,7 @@ export default function TeamsPanel() {
                   </span>
                   <span className="flex items-center gap-1">
                     <Shield className="size-3.5" />
-                    {team.projectCount} project{team.projectCount !== 1 ? 's' : ''}
+                    {team.projectCount} website{team.projectCount !== 1 ? 's' : ''}
                   </span>
                 </div>
                 <div className="mt-4">

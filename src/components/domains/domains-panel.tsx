@@ -34,6 +34,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import { InvoiceViewer } from '@/components/billing/invoice-viewer'
 import {
   Tooltip, TooltipContent, TooltipProvider, TooltipTrigger,
 } from '@/components/ui/tooltip'
@@ -469,18 +470,6 @@ interface TldPrice {
   active: boolean
 }
 
-interface Invoice {
-  id: string
-  number: string
-  domainName?: string | null
-  total: number
-  currency: string
-  status: string
-  paidAt?: string
-  createdAt: string
-  items?: Array<{ description: string; quantity: number; unitPrice: number; total: number }>
-}
-
 interface DomainLog {
   id: string
   action: string
@@ -489,7 +478,7 @@ interface DomainLog {
   createdAt: string
 }
 
-type Tab = 'search' | 'domains' | 'orders' | 'invoices' | 'pricing' | 'admin'
+type Tab = 'search' | 'domains' | 'orders' | 'pricing' | 'admin'
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -620,9 +609,6 @@ export default function DomainsPanel() {
           <TabsTrigger value="orders" className="flex items-center gap-1.5">
             <ShoppingBag className="h-4 w-4" /> Orders
           </TabsTrigger>
-          <TabsTrigger value="invoices" className="flex items-center gap-1.5">
-            <FileText className="h-4 w-4" /> Invoices
-          </TabsTrigger>
           <TabsTrigger value="pricing" className="flex items-center gap-1.5">
             <BadgeDollarSign className="h-4 w-4" /> Pricing
           </TabsTrigger>
@@ -645,9 +631,6 @@ export default function DomainsPanel() {
         </TabsContent>
         <TabsContent value="orders" className="mt-6">
           <OrdersTab onSearch={() => setTab('search')} onOpenDomain={setSelectedDomainId} />
-        </TabsContent>
-        <TabsContent value="invoices" className="mt-6">
-          <InvoicesTab />
         </TabsContent>
         <TabsContent value="pricing" className="mt-6">
           <PricingTab
@@ -3267,6 +3250,7 @@ function OrdersTab({
   const [loadingMore, setLoadingMore] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [viewInvoiceId, setViewInvoiceId] = useState<string | null>(null)
 
   // Applies a first-page result. Only ever called after the request settles,
   // so the initial effect never sets state synchronously.
@@ -3387,7 +3371,7 @@ function OrdersTab({
           ) : (
             <ul className="divide-y rounded-md border" aria-label="Orders in progress">
               {open.map((o) => (
-                <OrderListItem key={o.id} order={o} onOpenDomain={onOpenDomain} />
+                <OrderListItem key={o.id} order={o} onOpenDomain={onOpenDomain} onViewInvoice={setViewInvoiceId} />
               ))}
             </ul>
           )}
@@ -3420,7 +3404,7 @@ function OrdersTab({
           <CardContent id="domain-order-history" hidden={!historyOpen} className="pt-0">
             <ul className="divide-y rounded-md border" aria-label="Order history">
               {settled.map((o) => (
-                <OrderListItem key={o.id} order={o} onOpenDomain={onOpenDomain} compact />
+                <OrderListItem key={o.id} order={o} onOpenDomain={onOpenDomain} onViewInvoice={setViewInvoiceId} compact />
               ))}
             </ul>
           </CardContent>
@@ -3437,6 +3421,9 @@ function OrdersTab({
           </Button>
         </div>
       )}
+
+      {/* The order's invoice, read in place; the order row has its own Pay button. */}
+      <InvoiceViewer invoiceId={viewInvoiceId} onClose={() => setViewInvoiceId(null)} />
     </div>
   )
 }
@@ -3444,10 +3431,12 @@ function OrdersTab({
 function OrderListItem({
   order,
   onOpenDomain,
+  onViewInvoice,
   compact = false,
 }: {
   order: DomainOrderItem
   onOpenDomain: (id: string) => void
+  onViewInvoice: (invoiceId: string) => void
   compact?: boolean
 }) {
   const created = new Date(order.createdAt)
@@ -3522,13 +3511,10 @@ function OrderListItem({
             </Button>
           )}
           {order.invoiceId && (
-            <Button asChild size="sm" variant="outline">
-              <a href={`/api/invoices/${order.invoiceId}/pdf`} target="_blank" rel="noopener noreferrer">
-                <FileText className="h-3.5 w-3.5 me-1.5" aria-hidden="true" />
-                {order.invoiceNumber ? `Invoice ${order.invoiceNumber}` : 'Invoice'}
-                {order.invoicePaid ? ' (paid)' : ''}
-                <span className="sr-only"> (opens in a new tab)</span>
-              </a>
+            <Button size="sm" variant="outline" onClick={() => onViewInvoice(order.invoiceId as string)}>
+              <FileText className="h-3.5 w-3.5 me-1.5" aria-hidden="true" />
+              {order.invoiceNumber ? `Invoice ${order.invoiceNumber}` : 'Invoice'}
+              {order.invoicePaid ? ' (paid)' : ''}
             </Button>
           )}
           {order.domainId && order.domainActive && (
@@ -3540,161 +3526,6 @@ function OrderListItem({
         </div>
       ) : null}
     </li>
-  )
-}
-
-// ─── Invoices Tab ─────────────────────────────────────────────────────────────
-
-/**
- * The domain an invoice is for. A registration invoice is issued before the
- * domain exists, so its domain link is empty until the registration
- * completes; the line item still names the domain.
- */
-function invoiceDomain(inv: Invoice): string | null {
-  if (inv.domainName) return inv.domainName
-  for (const item of inv.items || []) {
-    const m = /\b((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})\b/i.exec(item.description || '')
-    if (m) return m[1].toLowerCase()
-  }
-  return null
-}
-
-function InvoicesTab() {
-  const [invoices, setInvoices] = useState<Invoice[]>([])
-  const [loading, setLoading] = useState(true)
-  const [selected, setSelected] = useState<Invoice | null>(null)
-
-  const load = useCallback(async () => {
-    setLoading(true)
-    try {
-      const data = await apiFetch('/invoices')
-      setInvoices(data.data || [])
-    } catch (err) {
-      toast.error('Failed to load invoices', { description: (err as Error).message })
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
-  useEffect(() => { load() }, [load])
-
-  if (loading) {
-    return <div className="grid gap-3">{[1, 2, 3].map((i) => <Skeleton key={i} className="h-20" />)}</div>
-  }
-
-  if (selected) {
-    return <InvoiceDetail invoice={selected} onBack={() => setSelected(null)} />
-  }
-
-  if (invoices.length === 0) {
-    return (
-      <Card>
-        <CardContent className="flex flex-col items-center justify-center py-16">
-          <FileText className="h-10 w-10 text-muted-foreground mb-2" />
-          <p className="text-muted-foreground">No invoices yet</p>
-        </CardContent>
-      </Card>
-    )
-  }
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-lg">
-          <FileText className="h-5 w-5 text-indigo-500" /> Invoices
-        </CardTitle>
-      </CardHeader>
-      <CardContent>
-        <div className="rounded-md border">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Invoice #</TableHead>
-                <TableHead>Domain</TableHead>
-                <TableHead className="text-end">Amount</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Date</TableHead>
-                <TableHead></TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {invoices.map((inv) => (
-                <TableRow key={inv.id} className="cursor-pointer hover:bg-accent/50" onClick={() => setSelected(inv)}>
-                  <TableCell className="font-mono text-sm">{inv.number}</TableCell>
-                  <TableCell>{invoiceDomain(inv) || '—'}</TableCell>
-                  <TableCell className="text-end font-mono">${inv.total} {inv.currency}</TableCell>
-                  <TableCell>
-                    <Badge variant="outline" className={inv.status === 'paid' ? 'bg-indigo-500/15 text-indigo-600 border-indigo-500/30' : ''}>
-                      {inv.status}
-                    </Badge>
-                  </TableCell>
-                  <TableCell className="text-sm text-muted-foreground">{new Date(inv.createdAt).toLocaleDateString()}</TableCell>
-                  <TableCell>
-                    <Button size="sm" variant="ghost"><Download className="h-3 w-3" /></Button>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
-      </CardContent>
-    </Card>
-  )
-}
-
-function InvoiceDetail({ invoice, onBack }: { invoice: Invoice; onBack: () => void }) {
-  return (
-    <div className="space-y-4">
-      <Button variant="ghost" size="sm" onClick={onBack}>
-        <ArrowLeft className="h-4 w-4 me-1" /> Back to Invoices
-      </Button>
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between">
-          <div>
-            <CardTitle>Invoice {invoice.number}</CardTitle>
-            <CardDescription>{new Date(invoice.createdAt).toLocaleDateString()}</CardDescription>
-          </div>
-          <Badge variant="outline" className={invoice.status === 'paid' ? 'bg-indigo-500/15 text-indigo-600 border-indigo-500/30' : ''}>
-            {invoice.status}
-          </Badge>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="rounded-md border">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Description</TableHead>
-                  <TableHead className="text-end">Qty</TableHead>
-                  <TableHead className="text-end">Unit Price</TableHead>
-                  <TableHead className="text-end">Total</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {(invoice.items || []).map((item, i) => (
-                  <TableRow key={i}>
-                    <TableCell>{item.description}</TableCell>
-                    <TableCell className="text-end">{item.quantity}</TableCell>
-                    <TableCell className="text-end font-mono">${item.unitPrice}</TableCell>
-                    <TableCell className="text-end font-mono">${item.total}</TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
-          <div className="flex justify-end">
-            <div className="w-64 space-y-2 text-sm">
-              <div className="flex justify-between"><span className="text-muted-foreground">Subtotal</span><span className="font-mono">${invoice.total}</span></div>
-              <div className="flex justify-between"><span className="text-muted-foreground">Tax</span><span className="font-mono">$0.00</span></div>
-              <Separator />
-              <div className="flex justify-between font-bold text-base"><span>Total</span><span className="font-mono text-indigo-600">${invoice.total} {invoice.currency}</span></div>
-            </div>
-          </div>
-          <Button variant="outline" onClick={() => window.print()}>
-            <Download className="h-4 w-4 me-2" /> Download Receipt
-          </Button>
-        </CardContent>
-      </Card>
-    </div>
   )
 }
 

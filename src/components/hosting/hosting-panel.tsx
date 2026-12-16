@@ -1070,7 +1070,7 @@ export default function HostingPanel() {
           <Search className="absolute start-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground pointer-events-none" />
           <Input
             type="search"
-            placeholder="Search by name, framework, or domain..."
+            placeholder="Search by name or domain..."
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
             className="ps-9 pe-4"

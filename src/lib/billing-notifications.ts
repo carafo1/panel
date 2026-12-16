@@ -17,13 +17,27 @@
  *    promises about when a gateway refund will land.
  */
 import { db } from '@/lib/db'
+import { formatUsageValue, usageLabel } from '@/lib/usage-display'
 import { sendEmail } from '@/lib/email'
 import { createNotification } from '@/lib/notifications'
 import { emitWebhookEvent } from '@/lib/webhook-delivery'
+import { formatDay } from '@/lib/format-day'
+import { panelBaseUrl } from '@/lib/brand-config'
 
 type NotifyType = 'info' | 'success' | 'warning' | 'error'
 
 const BILLING_LINK = '/?tab=billing'
+
+/** In-panel link that opens one invoice in Billing (components/billing/invoice-viewer). */
+export function invoiceLink(invoiceId: string): string {
+  return `/?tab=billing&invoice=${encodeURIComponent(invoiceId)}`
+}
+
+/** A button for emails that opens the invoice in the panel. */
+function viewInvoiceButton(invoiceId: string, label = 'View invoice'): string {
+  const href = `${panelBaseUrl()}${invoiceLink(invoiceId)}`
+  return `<p style="margin:20px 0"><a href="${href}" style="display:inline-block;background:#4f46e5;color:#ffffff;text-decoration:none;font-weight:600;padding:10px 18px;border-radius:8px">${label}</a></p>`
+}
 
 function money(amount: number, currency = 'USD'): string {
   const c = (currency || 'USD').toUpperCase()
@@ -98,6 +112,8 @@ async function deliver(opts: {
 /** A new invoice has been raised and is awaiting payment. */
 export async function notifyInvoiceCreated(opts: {
   userId: string
+  /** Links the notification and email straight to the invoice. */
+  invoiceId?: string
   invoiceNumber: string
   total: number
   currency?: string
@@ -106,18 +122,59 @@ export async function notifyInvoiceCreated(opts: {
 }): Promise<void> {
   const amount = money(opts.total, opts.currency)
   const due = opts.dueDate
-    ? ` It is due by ${new Date(opts.dueDate).toDateString()}.`
+    ? ` It is due by ${formatDay(opts.dueDate)}.`
     : ''
   await deliver({
     userId: opts.userId,
     title: 'New Invoice',
     message: `Invoice ${opts.invoiceNumber} for ${amount} has been raised.${due}`,
     type: 'info',
+    link: opts.invoiceId ? invoiceLink(opts.invoiceId) : undefined,
     email: {
       subject: `Invoice ${opts.invoiceNumber} — ${amount} due`,
       body: `<p>We've raised invoice <strong>${opts.invoiceNumber}</strong> for <strong>${amount}</strong>.${due}</p>
 ${opts.description ? `<p>${opts.description}</p>` : ''}
-<p>You can view and pay it from the Billing tab of your dashboard.</p>`,
+${opts.invoiceId ? viewInvoiceButton(opts.invoiceId, 'View and pay invoice') : '<p>You can view and pay it from the Billing tab of your dashboard.</p>'}`,
+    },
+  })
+}
+
+/**
+ * An unpaid invoice is about to fall due, or has just passed its due date.
+ * Sent by lib/invoice-reminders from the hourly billing sweep, once per stage.
+ */
+export async function notifyInvoiceReminder(opts: {
+  userId: string
+  invoiceId: string
+  invoiceNumber: string
+  balance: number
+  currency?: string
+  dueDate: Date
+  stage: 'soon' | 'overdue'
+}): Promise<void> {
+  const amount = money(opts.balance, opts.currency)
+  const day = formatDay(opts.dueDate)
+  const soon = opts.stage === 'soon'
+  await deliver({
+    userId: opts.userId,
+    title: soon ? 'Invoice due soon' : 'Invoice overdue',
+    message: soon
+      ? `Invoice ${opts.invoiceNumber} (${amount}) is due on ${day}.`
+      : `Invoice ${opts.invoiceNumber} (${amount}) was due on ${day} and is still unpaid.`,
+    type: soon ? 'info' : 'warning',
+    link: invoiceLink(opts.invoiceId),
+    email: {
+      subject: soon
+        ? `Reminder: invoice ${opts.invoiceNumber} is due on ${day}`
+        : `Invoice ${opts.invoiceNumber} is overdue`,
+      body: soon
+        ? `<p>A friendly reminder: invoice <strong>${opts.invoiceNumber}</strong> for <strong>${amount}</strong> is due on <strong>${day}</strong>.</p>
+${viewInvoiceButton(opts.invoiceId, 'View and pay invoice')}
+<p style="color:#6b7280;font-size:13px">Already paid? Thank you — you can ignore this email. Bank transfers can take a day or two to be confirmed.</p>`
+        : `<p>Invoice <strong>${opts.invoiceNumber}</strong> for <strong>${amount}</strong> was due on <strong>${day}</strong> and we have not received payment yet.</p>
+<p>Please pay it soon to keep your services running without interruption.</p>
+${viewInvoiceButton(opts.invoiceId, 'View and pay invoice')}
+<p style="color:#6b7280;font-size:13px">Already paid? Thank you — you can ignore this email. Bank transfers can take a day or two to be confirmed.</p>`,
     },
   })
 }
@@ -286,7 +343,7 @@ export async function notifySubscriptionRenewed(opts: {
   currency?: string
   paidFromCredit?: boolean
 }): Promise<void> {
-  const until = new Date(opts.periodEnd).toDateString()
+  const until = formatDay(opts.periodEnd)
   const amount =
     opts.amount != null ? money(opts.amount, opts.currency) : null
   await deliver({
@@ -383,13 +440,19 @@ ${creditBack ? `<p><strong>${creditBack}</strong> has been credited to your acco
 export async function notifyUsageOverLimit(opts: {
   userId: string
   planName: string | null
-  breaches: Array<{ label: string; used: number; limit: number }>
+  /** key (lib/usage) lets sizes read as "21 GB of 20 GB" (lib/usage-display). */
+  breaches: Array<{ key?: string; label: string; used: number; limit: number }>
 }): Promise<void> {
   if (!opts.breaches.length) return
-  const list = opts.breaches
+  const shown = opts.breaches.map((b) => ({
+    label: b.key ? usageLabel(b.key, b.label) : b.label,
+    used: b.key ? formatUsageValue(b.key, b.used) : String(b.used),
+    limit: b.key ? formatUsageValue(b.key, b.limit) : String(b.limit),
+  }))
+  const list = shown
     .map((b) => `${b.label}: ${b.used} of ${b.limit}`)
     .join(', ')
-  const rows = opts.breaches
+  const rows = shown
     .map(
       (b) =>
         `<li><strong>${b.label}</strong> — using ${b.used}, plan allows ${b.limit}</li>`

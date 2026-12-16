@@ -148,9 +148,10 @@ const TASKS: TaskDef[] = [
     timeoutMs: 10 * MINUTE,
     summarize: (b) => {
       const busy =
-        n(b.renewed) || n(b.pastDue) || n(b.suspended) || n(b.reminded) || n(b.websitesStopped)
+        n(b.renewed) || n(b.pastDue) || n(b.suspended) || n(b.reminded) || n(b.websitesStopped) ||
+        n(b.invoiceRemindersSoon) || n(b.invoiceRemindersOverdue)
       return busy
-        ? `renewed=${n(b.renewed)} reminded=${n(b.reminded)} pastDue=${n(b.pastDue)} suspended=${n(b.suspended)} websitesStopped=${n(b.websitesStopped)}`
+        ? `renewed=${n(b.renewed)} reminded=${n(b.reminded)} invoiceReminders=${n(b.invoiceRemindersSoon) + n(b.invoiceRemindersOverdue)} pastDue=${n(b.pastDue)} suspended=${n(b.suspended)} websitesStopped=${n(b.websitesStopped)}`
         : null
     },
   },

@@ -200,7 +200,7 @@ export async function alertIfOverLimit(userId: string): Promise<boolean> {
   await notifyUsageOverLimit({
     userId,
     planName: limits.planName,
-    breaches: breaches.map((c) => ({ label: c.label, used: c.used, limit: c.limit! })),
+    breaches: breaches.map((c) => ({ key: c.key, label: c.label, used: c.used, limit: c.limit! })),
   }).catch(() => {})
   return true
 }

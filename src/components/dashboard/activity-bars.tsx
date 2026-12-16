@@ -12,6 +12,14 @@ export interface ActivitySeries {
   label: string;
   /** Background class for the bar and the legend swatch. */
   className: string;
+  /** How a count reads: [one, many], e.g. ["update", "updates"]. Default: the label in lower case. */
+  units?: [string, string];
+}
+
+/** "1 update", "3 updates" (or "2 success" style when no units are given). */
+export function countText(s: ActivitySeries, n: number): string {
+  const word = s.units ? s.units[n === 1 ? 0 : 1] : s.label.toLowerCase();
+  return `${n} ${word}`;
 }
 
 export interface ActivityDay {
@@ -41,7 +49,7 @@ export function ActivityBars({
     n: days.reduce((n, d) => n + (d.values[s.key] ?? 0), 0),
   }));
   const empty = totals.every(({ n }) => n === 0);
-  const summary = `${label}: ${totals.map(({ s, n }) => `${n} ${s.label.toLowerCase()}`).join(", ")}.`;
+  const summary = `${label}: ${totals.map(({ s, n }) => countText(s, n)).join(", ")}.`;
 
   return (
     <div>
@@ -68,7 +76,7 @@ export function ActivityBars({
             const tip = series
               .map((s) => ({ s, n: day.values[s.key] ?? 0 }))
               .filter(({ n }, i) => n > 0 || i === 0)
-              .map(({ s, n }) => `${n} ${s.label.toLowerCase()}`)
+              .map(({ s, n }) => countText(s, n))
               .join(", ");
             return (
               <div

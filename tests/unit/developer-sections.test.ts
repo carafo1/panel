@@ -27,7 +27,7 @@ import {
   showsEnvironment,
 } from '../../src/components/hosting/site/site-areas'
 
-const none: DeveloperToolsSummary = { pipelineSites: 0, pipelines: 0, githubConnections: 0, webhooks: 0 }
+const none: DeveloperToolsSummary = { pipelineSites: 0, pipelines: 0, githubConnections: 0, webhooks: 0, analyticsEvents: 0 }
 const NAV = ['overview', 'hosting', 'deployments', 'github', 'pipelines', 'billing', 'webhooks', 'settings'].map((id) => ({ id }))
 const ids = (s: DeveloperToolsSummary | null | undefined) => visibleNavItems(NAV, s).map((i) => i.id)
 
@@ -40,7 +40,7 @@ describe('developer sections in the menu', () => {
 
   it('one website that uses the deploy pipeline shows all four (a mixed customer)', () => {
     const mixed = { ...none, pipelineSites: 1 }
-    for (const section of DEVELOPER_SECTIONS) expect(showsDeveloperSection(section, mixed)).toBe(true)
+    for (const section of DEVELOPER_SECTIONS.filter((s) => s !== 'analytics')) expect(showsDeveloperSection(section, mixed)).toBe(true)
     expect(ids(mixed)).toEqual(NAV.map((n) => n.id))
     expect(hasPipelineSites(mixed)).toBe(true)
   })

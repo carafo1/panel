@@ -21,9 +21,14 @@
  * rule is unit-tested (tests/unit/developer-sections.test.ts).
  */
 
-export type DeveloperSection = 'deployments' | 'github' | 'pipelines' | 'webhooks'
+/**
+ * Analytics follows the same rule for a different reason: websites do not
+ * record traffic yet (no access logs), so the section is shown only to an
+ * account that has traffic recorded (events sent to its API).
+ */
+export type DeveloperSection = 'deployments' | 'github' | 'pipelines' | 'webhooks' | 'analytics'
 
-export const DEVELOPER_SECTIONS: readonly DeveloperSection[] = ['deployments', 'github', 'pipelines', 'webhooks']
+export const DEVELOPER_SECTIONS: readonly DeveloperSection[] = ['deployments', 'github', 'pipelines', 'webhooks', 'analytics']
 
 /** What the account has, counted on the server. */
 export interface DeveloperToolsSummary {
@@ -35,6 +40,8 @@ export interface DeveloperToolsSummary {
   githubConnections: number
   /** Webhooks the customer created. */
   webhooks: number
+  /** 1 when any visible website has recorded traffic, else 0. Missing (older server): shown. */
+  analyticsEvents?: number
 }
 
 export function isDeveloperSection(tab: string | null | undefined): tab is DeveloperSection {
@@ -53,6 +60,8 @@ export function showsDeveloperSection(
   summary: DeveloperToolsSummary | null | undefined
 ): boolean {
   if (!summary) return true
+  // Traffic data does not depend on how a site is built.
+  if (section === 'analytics') return summary.analyticsEvents === undefined || summary.analyticsEvents > 0
   if (summary.pipelineSites > 0) return true
   switch (section) {
     case 'pipelines':
@@ -124,6 +133,10 @@ export const HIDDEN_SECTION_NOTE: Record<DeveloperSection, { title: string; body
   pipelines: {
     title: 'Pipelines is not in your menu',
     body: 'Pipelines run only for websites deployed from a Git repository. Your websites are managed WordPress sites, so a pipeline would have nothing to run.',
+  },
+  analytics: {
+    title: 'Analytics is not in your menu',
+    body: 'Traffic figures (visits, pages, errors) are not collected for websites yet, so this page would stay empty. Whether your websites are up, and how fast they answer, is under Monitoring.',
   },
   webhooks: {
     title: 'Webhooks is not in your menu',
