@@ -8,7 +8,8 @@
  *   2. Plans        — the catalogue. Without a hosting plan a card buys one
  *                     (checkout); with one, it changes that plan (prorated) —
  *                     it never starts a second subscription.
- *   3. Invoices     — status, PDF, Pay now.
+ *   3. Invoices     — open one in full (also from a ?invoice=<id> link), PDF,
+ *                     Pay now.
  *   4. Payment methods and account credit.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -23,6 +24,7 @@ import { ReferralCard } from '@/components/billing/referral-card'
 import { SubscriptionCard } from './subscription-card'
 import { ContactSupportButton } from './contact-support-button'
 import { InvoicesCard } from './invoices-card'
+import { InvoiceViewer } from './invoice-viewer'
 import { CheckoutDialog } from './checkout-dialog'
 import { PlanChangeDialog, type PlanChangePreview } from './plan-change-dialog'
 import { PayInvoiceDialog, usePaymentMethods } from './payment-pieces'
@@ -59,6 +61,18 @@ export function BillingPanel() {
   const [checkoutPlan, setCheckoutPlan] = useState<CatalogPlan | null>(null)
   const [changeTarget, setChangeTarget] = useState<{ plan: { id: string; name: string }; subscriptionId: string } | null>(null)
   const [payTarget, setPayTarget] = useState<PayTarget | null>(null)
+  const [viewInvoiceId, setViewInvoiceId] = useState<string | null>(null)
+
+  // A link to one invoice (emails, the PDF): /?tab=billing&invoice=<id>.
+  // Open it once, then take it out of the address so a reload does not.
+  useEffect(() => {
+    const url = new URL(window.location.href)
+    const id = url.searchParams.get('invoice')
+    if (!id) return
+    setViewInvoiceId(id)
+    url.searchParams.delete('invoice')
+    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
+  }, [])
   const { methods, loading: methodsLoading } = usePaymentMethods(true)
   const { setDashboardTab } = useAppStore()
 
@@ -399,6 +413,15 @@ export function BillingPanel() {
         error={invoicesError}
         onRetry={() => void loadInvoices()}
         onPay={(inv) => openPay({ id: inv.id, number: inv.number, balanceDue: inv.balanceDue, currency: inv.currency })}
+        onView={(inv) => setViewInvoiceId(inv.id)}
+      />
+      <InvoiceViewer
+        invoiceId={viewInvoiceId}
+        onClose={() => setViewInvoiceId(null)}
+        onPay={(target) => {
+          setViewInvoiceId(null)
+          openPay(target)
+        }}
       />
 
       {/* ── Payment methods + credit ───────────────────────────── */}

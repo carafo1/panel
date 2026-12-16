@@ -13,6 +13,7 @@ import {
   notifyInvoiceCreated,
   notifyPaymentReceived,
 } from '@/lib/billing-notifications'
+import { formatPeriod } from '@/lib/format-day'
 
 function round2(n: number) {
   return Math.round(n * 100) / 100
@@ -120,7 +121,7 @@ export async function createSubscriptionInvoice(
     opts.description ||
     `${opts.planName || 'Hosting plan'}${
       opts.periodStart && opts.periodEnd
-        ? ` — ${opts.periodStart.toDateString()} to ${opts.periodEnd.toDateString()}`
+        ? ` — ${formatPeriod(opts.periodStart, opts.periodEnd)}`
         : ''
     }`
 
@@ -203,6 +204,7 @@ export async function createSubscriptionInvoice(
       if (!opts.paid && opts.notify !== false) {
         await notifyInvoiceCreated({
           userId: opts.userId,
+          invoiceId: created.id,
           invoiceNumber: created.number,
           total: created.total,
           currency: created.currency,

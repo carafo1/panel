@@ -327,7 +327,7 @@ describe('sign-in answers carry the developer-section counts', () => {
     )
     expect(res.status).toBe(200)
     const body = await res.json()
-    expect(body.user.developerTools).toEqual({ pipelineSites: 0, pipelines: 0, githubConnections: 0, webhooks: 0 })
+    expect(body.user.developerTools).toEqual({ pipelineSites: 0, pipelines: 0, githubConnections: 0, webhooks: 0, analyticsEvents: 0 })
   })
 
   it('staff get null (everything shows), as /api/auth/me answers', async () => {

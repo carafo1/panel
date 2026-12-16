@@ -202,6 +202,7 @@ export async function POST(request: Request) {
     if (!body.draft) {
       await notifyInvoiceCreated({
         userId: user.id,
+        invoiceId: invoice.id,
         invoiceNumber: invoice.number,
         total: invoice.total,
         currency: invoice.currency,
@@ -416,6 +417,7 @@ ${body.note ? `<p>${escapeHtml(body.note)}</p>` : ''}
       // Issuing a draft is the moment the customer actually owes it.
       await notifyInvoiceCreated({
         userId: invoice.userId,
+        invoiceId: invoice.id,
         invoiceNumber: invoice.number,
         total: invoice.total,
         currency: invoice.currency,

@@ -3,7 +3,7 @@ import { db } from '@/lib/db'
 import { authenticateRequest } from '@/lib/auth'
 import { requireProjectAccess } from '@/lib/project-access'
 import { logAudit } from '@/lib/audit'
-import { createMonitor } from '@/lib/monitor'
+import { createMonitor, findSameMonitor } from '@/lib/monitor'
 import { deployProject } from '@/lib/vps'
 import { claimDeploySlot } from '@/lib/deploy-guard'
 import { siteUrl } from '@/lib/site-address'
@@ -176,10 +176,8 @@ export async function POST(
     // Only for a site with a real domain: there is no platform address.
     const monitorUrl = siteUrl(project)
     if (monitorUrl) try {
-      const existing = await db.uptimeMonitor.findFirst({
-        where: { projectId: project.id, url: monitorUrl },
-        select: { id: true },
-      })
+      // Also when the customer added it themselves as "https://site.com/".
+      const existing = await findSameMonitor(project.id, monitorUrl)
       if (!existing) {
         await createMonitor(project.id, monitorUrl, 60)
       }

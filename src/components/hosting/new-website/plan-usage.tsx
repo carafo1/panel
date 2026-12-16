@@ -109,7 +109,9 @@ export function PlanBlocker({ usage, onDone }: { usage: PlanUsage; onDone: () =>
       <p className="mt-1 text-sm text-muted-foreground">
         {usage.noPlan
           ? 'Choose a website hosting plan and you can create your website straight away.'
-          : `You are using all ${usage.limit} websites included in ${usage.planName}. Upgrade to add another, or remove a site you no longer need.`}
+          : usage.limit === 1
+            ? `Your ${usage.planName} plan includes 1 website, and it is in use. Upgrade to add another, or remove a site you no longer need.`
+            : `You are using all ${usage.limit} websites included in ${usage.planName}. Upgrade to add another, or remove a site you no longer need.`}
       </p>
       <Button
         size="sm"

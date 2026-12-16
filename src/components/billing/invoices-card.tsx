@@ -1,12 +1,13 @@
 'use client'
 
-/** Billing → Invoices: status, PDF, and "Pay now" for anything still due. */
-import { Download, FileText } from 'lucide-react'
+/** Billing → Invoices: open an invoice, download its PDF, and "Pay now" for anything still due. */
+import { Download, Eye, FileText } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { tidyItemText } from '@/lib/invoice-document'
 import { formatDate, formatMoney, type InvoiceRow } from './billing-types'
 
 function statusOf(inv: InvoiceRow): { label: string; className: string } {
@@ -15,12 +16,12 @@ function statusOf(inv: InvoiceRow): { label: string; className: string } {
   if (inv.status === 'refunded') return { label: 'Refunded', className: 'bg-muted text-muted-foreground' }
   if (inv.overdue) return { label: 'Overdue', className: 'border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-400' }
   if (inv.status === 'partially_paid') return { label: 'Part paid', className: 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400' }
-  return { label: 'Unpaid', className: 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400' }
+  return { label: 'Due', className: 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400' }
 }
 
 function describe(inv: InvoiceRow): string {
   const first = inv.items?.[0]?.description
-  if (first) return first
+  if (first) return tidyItemText(first)
   if (inv.domainName) return `Domain ${inv.domainName}`
   return inv.planName || 'Invoice'
 }
@@ -31,12 +32,14 @@ export function InvoicesCard({
   error,
   onRetry,
   onPay,
+  onView,
 }: {
   invoices: InvoiceRow[]
   loading: boolean
   error: string | null
   onRetry: () => void
   onPay: (inv: InvoiceRow) => void
+  onView: (inv: InvoiceRow) => void
 }) {
   return (
     <Card>
@@ -44,7 +47,7 @@ export function InvoicesCard({
         <CardTitle className="flex items-center gap-2">
           <FileText className="size-5 text-indigo-600" aria-hidden="true" /> Invoices
         </CardTitle>
-        <CardDescription>Every bill on your account. Download a PDF for your records, or pay what is due.</CardDescription>
+        <CardDescription>Every bill on your account. Open one to see it in full, download the PDF, or pay what is due.</CardDescription>
       </CardHeader>
       <CardContent>
         {loading ? (
@@ -72,7 +75,7 @@ export function InvoicesCard({
                   <li key={inv.id} className="space-y-2 py-3">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <p className="font-mono text-sm font-medium">{inv.number}</p>
+                        <button type="button" onClick={() => onView(inv)} className="font-mono text-sm font-medium text-indigo-600 underline-offset-4 hover:underline focus-visible:underline dark:text-indigo-400">{inv.number}</button>
                         <p className="truncate text-xs text-muted-foreground">{describe(inv)}</p>
                       </div>
                       <Badge variant="outline" className={st.className}>
@@ -86,7 +89,7 @@ export function InvoicesCard({
                       </span>
                       <span className="flex gap-2">
                         <Button asChild size="sm" variant="ghost">
-                          <a href={`/api/invoices/${inv.id}/pdf`} target="_blank" rel="noopener" aria-label={`Download invoice ${inv.number} as PDF`}>
+                          <a href={`/api/invoices/${inv.id}/pdf?download=1`} download aria-label={`Download invoice ${inv.number} as PDF`}>
                             <Download className="size-4" aria-hidden="true" />
                           </a>
                         </Button>
@@ -120,7 +123,11 @@ export function InvoicesCard({
                     const st = statusOf(inv)
                     return (
                       <TableRow key={inv.id}>
-                        <TableCell className="font-mono text-sm">{inv.number}</TableCell>
+                        <TableCell className="font-mono text-sm">
+                          <button type="button" onClick={() => onView(inv)} className="font-medium text-indigo-600 underline-offset-4 hover:underline focus-visible:underline dark:text-indigo-400" aria-label={`View invoice ${inv.number}`}>
+                            {inv.number}
+                          </button>
+                        </TableCell>
                         <TableCell className="text-muted-foreground">{formatDate(inv.createdAt)}</TableCell>
                         <TableCell className="hidden max-w-[280px] truncate md:table-cell" title={describe(inv)}>
                           {describe(inv)}
@@ -136,8 +143,12 @@ export function InvoicesCard({
                         </TableCell>
                         <TableCell className="text-end">
                           <div className="flex justify-end gap-1">
+                            <Button size="sm" variant="ghost" onClick={() => onView(inv)} aria-label={`View invoice ${inv.number}`}>
+                              <Eye className="size-4" aria-hidden="true" />
+                              <span className="ms-1 hidden lg:inline">View</span>
+                            </Button>
                             <Button asChild size="sm" variant="ghost">
-                              <a href={`/api/invoices/${inv.id}/pdf`} target="_blank" rel="noopener" aria-label={`Download invoice ${inv.number} as PDF`}>
+                              <a href={`/api/invoices/${inv.id}/pdf?download=1`} download aria-label={`Download invoice ${inv.number} as PDF`}>
                                 <Download className="size-4" aria-hidden="true" />
                                 <span className="ms-1 hidden lg:inline">PDF</span>
                               </a>

@@ -1864,6 +1864,10 @@ model Invoice {
   status          String   @default("unpaid") // unpaid, paid, void, refunded
   paidAt          DateTime?
   dueDate         DateTime?
+  // When the due-soon / overdue reminders went out (lib/invoice-reminders);
+  // each is sent once per invoice.
+  remindedDueSoonAt DateTime?
+  remindedOverdueAt DateTime?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 

@@ -967,7 +967,7 @@ export default function UptimePanel() {
             Uptime Monitoring
           </h2>
           <p className="text-sm text-muted-foreground mt-1">
-            Track the availability and latency of your deployed projects.
+            Check that your websites are up and how fast they answer.
           </p>
         </div>
         <div className="flex items-center gap-2">

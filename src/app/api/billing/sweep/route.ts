@@ -24,6 +24,11 @@ import { collectAllUsage } from '@/lib/usage'
 import { pruneAllBackups } from '@/lib/vps/backups'
 import { cleanupAllServers } from '@/lib/vps/docker-maintenance'
 import { recordHeartbeat } from '@/lib/health'
+import { runInvoiceReminders } from '@/lib/invoice-reminders'
+import { formatDay } from '@/lib/format-day'
+import { invoiceLink } from '@/lib/billing-notifications'
+import { panelBaseUrl } from '@/lib/brand-config'
+import { formatInvoiceMoney } from '@/lib/invoice-document'
 
 /**
  * Billing sweep — subscription lifecycle enforcement.
@@ -129,6 +134,14 @@ async function runSweep() {
       return { renewed: 0, failed: 0, skipped: 0 }
     })
 
+    // Remind customers about unpaid invoices: once a few days before the due
+    // date, once just after it (lib/invoice-reminders). After renewals, so a
+    // renewal invoice raised in this sweep is already in the list.
+    const invoiceReminders = await runInvoiceReminders(now).catch((err) => {
+      console.error('[billing-sweep] invoice reminders failed:', err)
+      return { soon: 0, overdue: 0 }
+    })
+
     // Capture a usage snapshot for every active customer. Piggy-backing on
     // the hourly sweep avoids adding another scheduler.
     const usage = await collectAllUsage().catch((err) => {
@@ -228,21 +241,22 @@ async function runSweep() {
           const suspendOn = new Date(
             dueDate.getTime() + OVERDUE_GRACE_DAYS * 24 * 60 * 60 * 1000
           )
-          const amount = `${overdue.total.toFixed(2)} ${overdue.currency}`
+          const amount = formatInvoiceMoney(overdue.total, overdue.currency)
           await createNotification({
             userId: sub.userId,
             title: 'Invoice Overdue',
-            message: `Invoice ${overdue.number} (${amount}) for your ${sub.plan?.name || 'hosting'} plan is overdue. Pay it by ${suspendOn.toDateString()} to avoid suspension.`,
+            message: `Invoice ${overdue.number} (${amount}) for your ${sub.plan?.name || 'hosting'} plan is overdue. Pay it by ${formatDay(suspendOn)} to avoid suspension.`,
             type: 'warning',
-            link: '/?tab=billing',
+            link: invoiceLink(overdue.id),
           }).catch(() => {})
           if (sub.user?.email) {
             await sendEmail({
               to: sub.user.email,
               subject: `Invoice ${overdue.number} is overdue`,
               html: `<p>Hi ${sub.user.name || 'there'},</p>
-<p>Invoice <strong>${overdue.number}</strong> (${amount}) for your <strong>${sub.plan?.name || 'hosting'}</strong> plan was due on ${dueDate.toDateString()}.</p>
-<p>Your services stay online until <strong>${suspendOn.toDateString()}</strong>. Please pay from the Billing page before then to avoid suspension.</p>
+<p>Invoice <strong>${overdue.number}</strong> (${amount}) for your <strong>${sub.plan?.name || 'hosting'}</strong> plan was due on ${formatDay(dueDate)}.</p>
+<p>Your services stay online until <strong>${formatDay(suspendOn)}</strong>. Please pay before then to avoid suspension.</p>
+<p><a href="${panelBaseUrl()}${invoiceLink(overdue.id)}">View and pay invoice ${overdue.number}</a></p>
 <p>— {{brand}}</p>`,
             }).catch(() => {})
           }
@@ -293,7 +307,7 @@ async function runSweep() {
               to: sub.user.email,
               subject: `Your ${sub.plan?.name || 'hosting'} plan expires in ${days} day${days === 1 ? '' : 's'}`,
               html: `<p>Hi ${sub.user.name || 'there'},</p>
-<p>Your <strong>${sub.plan?.name || 'hosting'}</strong> plan expires on <strong>${end.toDateString()}</strong>.</p>
+<p>Your <strong>${sub.plan?.name || 'hosting'}</strong> plan expires on <strong>${formatDay(end)}</strong>.</p>
 <p>To avoid interruption, please renew before then. If you pay by bank transfer, send your payment and we'll confirm it.</p>
 <p>— {{brand}}</p>`,
             }).catch(() => {})
@@ -315,7 +329,7 @@ async function runSweep() {
         await createNotification({
           userId: sub.userId,
           title: 'Subscription Expired',
-          message: `Your ${sub.plan?.name || 'hosting'} plan expired on ${end.toDateString()}. Services stay online for ${GRACE_DAYS} days — please renew to avoid suspension.`,
+          message: `Your ${sub.plan?.name || 'hosting'} plan expired on ${formatDay(end)}. Services stay online for ${GRACE_DAYS} days — please renew to avoid suspension.`,
           type: 'warning',
           link: '/?tab=billing',
         }).catch(() => {})
@@ -324,7 +338,7 @@ async function runSweep() {
             to: sub.user.email,
             subject: `Your ${sub.plan?.name || 'hosting'} plan has expired`,
             html: `<p>Hi ${sub.user.name || 'there'},</p>
-<p>Your <strong>${sub.plan?.name || 'hosting'}</strong> plan expired on <strong>${end.toDateString()}</strong>.</p>
+<p>Your <strong>${sub.plan?.name || 'hosting'}</strong> plan expired on <strong>${formatDay(end)}</strong>.</p>
 <p>Your services remain online for <strong>${GRACE_DAYS} days</strong>. Please renew to avoid suspension.</p>
 <p>— {{brand}}</p>`,
           }).catch(() => {})
@@ -362,6 +376,8 @@ async function runSweep() {
       dockerReclaimedMB: Math.round(dockerCleanup.reclaimedBytes / 1024 ** 2),
       orphanVolumes: dockerCleanup.orphanVolumes,
       reminded: reminded.length,
+      invoiceRemindersSoon: invoiceReminders.soon,
+      invoiceRemindersOverdue: invoiceReminders.overdue,
       pastDue: pastDue.length,
       suspended: suspended.length,
       endedByRequest: endedByRequest.length,
@@ -375,6 +391,8 @@ async function runSweep() {
       renewals.renewed ||
       renewals.failed ||
       reminded.length ||
+      invoiceReminders.soon ||
+      invoiceReminders.overdue ||
       pastDue.length ||
       suspended.length ||
       endedByRequest.length ||

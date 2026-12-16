@@ -31,6 +31,7 @@ import { sendEmail } from './email'
 import { nextInvoiceNumber } from './invoices'
 import { MAIL_SERVER_HOSTNAME, NS1_HOSTNAME, NS2_HOSTNAME } from './brand-config'
 import { emitWebhookEvent } from '@/lib/webhook-delivery'
+import { formatDay } from '@/lib/format-day'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -697,7 +698,7 @@ export async function runRegistrationPipeline(
               <li>Duration: ${input.duration} year(s)</li>
               <li>Amount: $${totalAmount} USD</li>
               <li>Invoice: ${invoiceNumber}</li>
-              <li>Expires: ${expiry ? expiry.toDateString() : 'being confirmed with the registry'}</li>
+              <li>Expires: ${expiry ? formatDay(expiry) : 'being confirmed with the registry'}</li>
             </ul>
             <p>You can manage your domain from your {{brand}} dashboard.</p>
           `,

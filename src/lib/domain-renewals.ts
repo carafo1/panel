@@ -25,6 +25,7 @@ import { emitWebhookEvent } from '@/lib/webhook-delivery'
 import { createDomainOrder, maxRenewYears } from '@/lib/domain-checkout'
 import { applyCreditToInvoice } from '@/lib/credit'
 import { fulfilDomainOrderForInvoice } from '@/lib/invoices'
+import { formatDay } from '@/lib/format-day'
 
 const DAY = 24 * 60 * 60 * 1000
 
@@ -155,13 +156,13 @@ export async function runDomainExpirySweep(overrides: Partial<RenewalSweepDeps> 
               await deps.notify(
                 d.userId,
                 `Renewal invoice for ${d.name}`,
-                `Invoice ${order.invoiceNumber} renews ${d.name} for 1 year. Pay it before ${expiresAt.toDateString()} to keep the domain.`
+                `Invoice ${order.invoiceNumber} renews ${d.name} for 1 year. Pay it before ${formatDay(expiresAt)} to keep the domain.`
               )
             }
             await db.domainLog.create({
               data: {
                 domainId: d.id, userId: d.userId, action: 'auto_renew', status: 'success',
-                message: `Renewal order raised for expiry ${expiresAt.toDateString()} (invoice ${order.invoiceNumber})`,
+                message: `Renewal order raised for expiry ${formatDay(expiresAt)} (invoice ${order.invoiceNumber})`,
                 metadata: JSON.stringify({ expiresAt: expiryKey, orderId: order.orderId, paid: invoice?.status === 'paid' }),
               },
             })
@@ -182,7 +183,7 @@ export async function runDomainExpirySweep(overrides: Partial<RenewalSweepDeps> 
       if (sent) continue
 
       const when = daysLeft <= 1 ? 'tomorrow' : `in ${daysLeft} days`
-      const base = `${d.name} expires ${when} (${expiresAt.toDateString()}).`
+      const base = `${d.name} expires ${when} (${formatDay(expiresAt)}).`
       const message =
         base + (renewalNote || (d.autoRenew ? '' : ' Auto-renew is off: renew it from Domains to keep it.'))
       await deps.notify(d.userId, `${d.name} expires ${when}`, message)

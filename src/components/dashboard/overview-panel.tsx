@@ -22,6 +22,7 @@ import {
 } from '@/lib/activity'
 import { ActivityBars } from '@/components/dashboard/activity-bars'
 import { NO_WEBSITE_PLAN_MESSAGE } from '@/lib/website-plan'
+import { formatUsagePair, usageLabel, usageTone } from '@/lib/usage-display'
 import { Badge } from '@/components/ui/badge'
 import {
   LayoutDashboard,
@@ -387,11 +388,9 @@ export default function OverviewPanel() {
     return new Date(dateStr).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
   }
 
-  const barColor = (pct: number) =>
-    pct > 80 ? 'bg-red-500' : pct > 60 ? 'bg-amber-500' : 'bg-indigo-500'
-
-  const barBgColor = (pct: number) =>
-    pct > 80 ? 'bg-red-100' : pct > 60 ? 'bg-amber-100' : 'bg-indigo-100'
+  // Usage bars: red only over the limit, amber near it or full (lib/usage-display).
+  const USAGE_BAR = { ok: 'bg-indigo-500', near: 'bg-amber-500', over: 'bg-red-500' } as const
+  const USAGE_TRACK = { ok: 'bg-indigo-100 dark:bg-indigo-950', near: 'bg-amber-100 dark:bg-amber-950', over: 'bg-red-100 dark:bg-red-950' } as const
 
   // Deployment success rate — the share of this customer's deployments that
   // reached "live". This used to be labelled "Uptime", which it never was: it
@@ -688,9 +687,9 @@ export default function OverviewPanel() {
             label="WordPress activity, last 7 days"
             emptyText="No installs, settings changes or updates in the last 7 days."
             series={[
-              { key: 'updates', label: 'Updates', className: 'bg-indigo-500' },
-              { key: 'changes', label: 'Installs & settings', className: 'bg-indigo-300 dark:bg-indigo-400/60' },
-              { key: 'failed', label: 'Did not finish', className: 'bg-red-500' },
+              { key: 'updates', label: 'Updates', className: 'bg-indigo-500', units: ['update', 'updates'] },
+              { key: 'changes', label: 'Installs & settings', className: 'bg-indigo-300 dark:bg-indigo-400/60', units: ['install or settings change', 'installs or settings changes'] },
+              { key: 'failed', label: 'Did not finish', className: 'bg-red-500', units: ['did not finish', 'did not finish'] },
             ]}
             days={(wpActivity?.days ?? []).map((d) => ({ day: d.day, date: d.date, values: { updates: d.updates, changes: d.changes, failed: d.failed } }))}
           />
@@ -764,7 +763,8 @@ export default function OverviewPanel() {
               // null = unlimited; 0 never reaches here (websitesIncluded above).
               const unlimited = c.limit === null
               const pct = unlimited ? 0 : Math.min(c.percent ?? 0, 100)
-              const label = c.key === 'disk' ? 'Hosting Storage' : c.label
+              const label = usageLabel(c.key, c.label)
+              const tone = usageTone(c.used, c.limit)
               return (
                 <div key={c.key}>
                   <div className="flex items-center justify-between mb-1.5">
@@ -777,7 +777,7 @@ export default function OverviewPanel() {
                     </div>
                     <span className="text-sm text-muted-foreground tabular-nums">
                       {/* Unlimited renders as "—", never a full bar. */}
-                      {unlimited ? `${c.used} / unlimited` : `${c.used} / ${c.limit}`}
+                      {formatUsagePair(c.key, c.used, c.limit)}
                     </span>
                   </div>
                   {unlimited ? (
@@ -785,8 +785,8 @@ export default function OverviewPanel() {
                       <div className="h-full w-full bg-gradient-to-r from-indigo-500/20 to-transparent" />
                     </div>
                   ) : (
-                    <div className={`h-2.5 rounded-full ${barBgColor(pct)} overflow-hidden`}>
-                      <div className={`h-full rounded-full ${barColor(pct)} transition-all duration-700`} style={{ width: `${pct}%` }} />
+                    <div className={`h-2.5 rounded-full ${USAGE_TRACK[tone]} overflow-hidden`}>
+                      <div className={`h-full rounded-full ${USAGE_BAR[tone]} transition-all duration-700`} style={{ width: `${pct}%` }} />
                     </div>
                   )}
                 </div>

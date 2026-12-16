@@ -28,7 +28,7 @@ export async function signInDeveloperTools(user: { id: string; role: string | nu
 
 export async function developerToolsSummary(userId: string): Promise<DeveloperToolsSummary> {
   const visible = accessibleProjectsWhere(userId)
-  const [projects, pipelines, githubConnections, webhooks] = await Promise.all([
+  const [projects, pipelines, githubConnections, webhooks, traffic] = await Promise.all([
     db.project.findMany({
       where: visible,
       select: {
@@ -43,11 +43,13 @@ export async function developerToolsSummary(userId: string): Promise<DeveloperTo
     db.pipeline.count({ where: { project: visible } }),
     db.githubIntegration.count({ where: { OR: [{ userId }, { project: visible }] } }),
     db.webhook.count({ where: { userId } }),
+    db.analyticsEvent.findFirst({ where: { project: visible }, select: { id: true } }),
   ])
   return {
     pipelineSites: projects.filter((p) => usesDeployPipeline(p)).length,
     pipelines,
     githubConnections,
     webhooks,
+    analyticsEvents: traffic ? 1 : 0,
   }
 }

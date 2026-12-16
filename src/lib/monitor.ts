@@ -438,6 +438,31 @@ interface CreateMonitorResult {
 }
 
 /**
+ * The address a monitor really checks, for spotting duplicates:
+ * "https://Example.com", "https://example.com/" and "https://example.com:443/"
+ * are one monitor. Scheme, host and default port are normalised by URL; a
+ * trailing slash is dropped from every path. Not a URL to fetch.
+ */
+export function monitorUrlKey(url: string): string {
+  try {
+    const u = new URL(url.trim())
+    u.hash = ''
+    const path = u.pathname.replace(/\/+$/, '')
+    return `${u.protocol}//${u.host}${path}${u.search}`
+  } catch {
+    return url.trim().toLowerCase()
+  }
+}
+
+/** An existing monitor of this website that checks the same address, if any. */
+export async function findSameMonitor(projectId: string, url: string): Promise<{ id: string } | null> {
+  const key = monitorUrlKey(url)
+  const mine = await db.uptimeMonitor.findMany({ where: { projectId }, select: { id: true, url: true } })
+  const hit = mine.find((m) => monitorUrlKey(m.url) === key)
+  return hit ? { id: hit.id } : null
+}
+
+/**
  * Create a new uptime monitor for a project URL.
  */
 export async function createMonitor(
