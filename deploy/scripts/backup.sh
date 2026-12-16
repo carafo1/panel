@@ -182,13 +182,13 @@ else
   exit 1
 fi
 
-# ── Off-site copy (Bunny Storage, encrypted) ──────────────────────────────
+# ── Off-site copy (Bunny Storage; encrypted only when BACKUP_ENCRYPTION is on) ───────────────────────────────
 if [[ "$OUTPUT" == "$BACKUP_DIR"/* ]] && grep -q '^BUNNY_STORAGE_ZONE=..*' "$INSTALL_DIR/.env" 2>/dev/null; then
   BUN_BIN="$(command -v bun || true)"
   [[ -z "$BUN_BIN" && -x /root/.bun/bin/bun ]] && BUN_BIN=/root/.bun/bin/bun
   [[ -z "$BUN_BIN" && -x /usr/local/bin/bun ]] && BUN_BIN=/usr/local/bin/bun
   if [[ -n "$BUN_BIN" && -f "$INSTALL_DIR/scripts/offsite-upload.ts" ]]; then
-    ok "Uploading an encrypted copy to Bunny Storage..."
+    ok "Uploading a copy to Bunny Storage..."
     if (cd "$INSTALL_DIR" && "$BUN_BIN" run scripts/offsite-upload.ts --kind system "$OUTPUT"); then
       ok "Off-site copy stored"
     else
