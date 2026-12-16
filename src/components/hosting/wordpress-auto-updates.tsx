@@ -184,6 +184,7 @@ export function WordPressAutoUpdates({
           <p className="max-w-prose text-xs text-muted-foreground">
             {state?.schedule.note ?? 'Runs every night after the site’s backup.'} Major WordPress versions are never installed
             automatically. If the site does not answer normally afterwards, the backup from before the update is restored.
+            WordPress’s own background updates are turned off, so nothing is updated without a backup.
           </p>
         </div>
         {state && (

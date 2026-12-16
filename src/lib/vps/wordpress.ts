@@ -119,7 +119,7 @@ export interface WpActionResult {
 }
 
 /** WordPress user management (lib/vps/wordpress-users.ts). */
-export const WP_USER_ACTIONS = ['user_create', 'user_set_role', 'user_set_password', 'user_delete', 'user_sign_in'] as const
+export const WP_USER_ACTIONS = ['user_create', 'user_set_role', 'user_set_password', 'user_update', 'user_delete', 'user_sign_in'] as const
 export type WpUserAction = (typeof WP_USER_ACTIONS)[number]
 
 /**
@@ -405,10 +405,89 @@ export async function getWordPressOverview(projectId: string): Promise<WpOvervie
   }
 }
 
+// ─── Remembered overview ──────────────────────────────────────────────────
+//
+// Reading the overview boots WordPress several times and asks wordpress.org
+// for updates: 10–60 s. The last good reading is kept (per site, in this
+// process) so the WordPress tab can show it at once and refresh behind it.
+// Any change made through the panel forgets it; a generation counter keeps a
+// reading that started before a change from being stored after it.
+
+export const WP_OVERVIEW_MAX_AGE_MS = 30 * 60_000
+
+export interface WpOverviewReading extends WpOverview {
+  /** When WordPress was read (ISO). */
+  checkedAt: string
+  /** true: a remembered reading; the caller may ask for a fresh one. */
+  cached: boolean
+}
+
+type OverviewStore = {
+  readings: Map<string, { data: WpOverview; at: number }>
+  inflight: Map<string, { gen: number; promise: Promise<{ data: WpOverview; at: number }> }>
+  gen: Map<string, number>
+}
+const overviewStore: OverviewStore = ((globalThis as unknown as { __apsamoWpOverview?: OverviewStore }).__apsamoWpOverview ??= {
+  readings: new Map(),
+  inflight: new Map(),
+  gen: new Map(),
+})
+
+/** Forget the remembered overview of a site (after anything that changes it). */
+export function forgetWordPressOverview(projectId: string): void {
+  overviewStore.gen.set(projectId, (overviewStore.gen.get(projectId) ?? 0) + 1)
+  overviewStore.readings.delete(projectId)
+  overviewStore.inflight.delete(projectId)
+}
+
+/**
+ * The overview, remembered unless `fresh`. Simultaneous fresh reads of one
+ * site share a single WP-CLI run. Readings that report a problem are not kept.
+ */
+export async function readWordPressOverview(projectId: string, opts: { fresh?: boolean } = {}): Promise<WpOverviewReading> {
+  if (!opts.fresh) {
+    const kept = overviewStore.readings.get(projectId)
+    if (kept && Date.now() - kept.at < WP_OVERVIEW_MAX_AGE_MS) {
+      return { ...kept.data, checkedAt: new Date(kept.at).toISOString(), cached: true }
+    }
+  }
+  const gen = overviewStore.gen.get(projectId) ?? 0
+  let run = overviewStore.inflight.get(projectId)
+  if (!run || run.gen !== gen) {
+    const promise = getWordPressOverview(projectId).then((data) => {
+      const reading = { data, at: Date.now() }
+      if ((overviewStore.gen.get(projectId) ?? 0) === gen) {
+        if (data.problem) overviewStore.readings.delete(projectId)
+        else overviewStore.readings.set(projectId, reading)
+      }
+      return reading
+    })
+    const entry = { gen, promise }
+    run = entry
+    overviewStore.inflight.set(projectId, entry)
+    promise
+      .finally(() => {
+        if (overviewStore.inflight.get(projectId) === entry) overviewStore.inflight.delete(projectId)
+      })
+      .catch(() => {})
+  }
+  const { data, at } = await run.promise
+  return { ...data, checkedAt: new Date(at).toISOString(), cached: false }
+}
+
 // ─── Actions ───────────────────────────────────────────────────────────────
 
 export async function runWordPressAction(projectId: string, input: WpActionInput): Promise<WpActionResult> {
   if (!WP_ACTIONS.includes(input.action)) throw new SiteToolError('Unknown action.')
+  try {
+    return await runWordPressActionUncached(projectId, input)
+  } finally {
+    // Whatever happened, the next look at the tab reads WordPress again.
+    if (!(input.action === 'search_replace' && input.dryRun)) forgetWordPressOverview(projectId)
+  }
+}
+
+async function runWordPressActionUncached(projectId: string, input: WpActionInput): Promise<WpActionResult> {
   const { project, demo } = await loadSite(projectId)
   const a = input.action
 

@@ -23,6 +23,7 @@ import {
   buildCreateScript,
   buildSetRoleScript,
   buildSetPasswordScript,
+  buildUpdateDetailsScript,
   buildDeleteScript,
   buildSignInScript,
   buildListScript,
@@ -136,7 +137,7 @@ describe('rules', () => {
 
   it('permissions: listing is view, every change and the sign-in need data', () => {
     expect(wpActionPermission('user_list')).toBe('view')
-    for (const a of ['user_create', 'user_set_role', 'user_set_password', 'user_delete', 'user_sign_in'] as const) expect(wpActionPermission(a)).toBe('data')
+    for (const a of ['user_create', 'user_set_role', 'user_set_password', 'user_update', 'user_delete', 'user_sign_in'] as const) expect(wpActionPermission(a)).toBe('data')
     expect(wpActionPermission('reset_admin_password')).toBe('owner')
     expect(wpActionPermission('cache_flush')).toBe('configure')
   })
@@ -384,5 +385,17 @@ describe.skipIf(!PHP)('the sign-in mu-plugin (real PHP, stubbed WordPress)', () 
     const http = run({ get: { apsamo_sso: t.token }, ssl: false, transients: { [t.key]: t.rec }, users })
     expect(http.result).toMatch(/HTTPS/)
     expect(http.cookie).toBeNull()
+  })
+})
+
+describe('editing a user name and email', () => {
+  it('updates only what changed, quoted, without mailing the old address', () => {
+    expect(buildUpdateDetailsScript(1, { email: 'new@example.com' })).toBe('wp user update 1 --user_email=new@example.com --skip-email')
+    expect(buildUpdateDetailsScript(2, { displayName: "Ann O'Neil" })).toBe("wp user update 2 --display_name='Ann O'\\''Neil' --skip-email")
+    expect(buildUpdateDetailsScript(3, { email: 'a@b.co', displayName: 'Ann; rm -rf /' })).toBe("wp user update 3 --user_email=a@b.co --display_name='Ann; rm -rf /' --skip-email")
+  })
+
+  it('refuses an empty change', () => {
+    expect(() => buildUpdateDetailsScript(1, {})).toThrow(SiteToolError)
   })
 })

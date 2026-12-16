@@ -14,6 +14,7 @@ import { listWordPressUsers, runWordPressUserAction, type WpUserActionInput } fr
  *        { action: 'user_create', login, email, role, displayName?, password?, sendEmail? }
  *        { action: 'user_set_role', userId, role }
  *        { action: 'user_set_password', userId, password? }
+ *        { action: 'user_update', userId, email?, displayName? }
  *        { action: 'user_delete', userId, reassignTo }
  *        { action: 'user_sign_in', userId }   → { signInUrl } single use, 60 s
  *

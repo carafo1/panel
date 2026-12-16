@@ -52,6 +52,7 @@ import { encrypt, decrypt } from '@/lib/encryption'
 import { broadcastDeploymentLog, broadcastDeploymentStatus } from '@/lib/realtime'
 import { announceDeployment } from '@/lib/deploy-events'
 import { supersedePreviousLive } from '@/lib/deploy-history'
+import { WP_UPDATE_GUARD_PATH, WP_UPDATE_GUARD_PLUGIN } from '@/lib/wordpress-update-guard'
 import { clearRollbackPin } from '@/lib/deploy-rollback'
 import { siteUrl } from '@/lib/site-address'
 import { intendedSiteHost } from '@/lib/site-domain'
@@ -814,8 +815,9 @@ async function writeWordPressMailFiles(
 }
 
 /**
- * Install the managed must-use mail plugin (inert unless wp-config defines the
- * APSAMO_SMTP_* constants). Idempotent: rewritten on every deploy, so existing
+ * Install the managed must-use plugins: the mail plugin (inert unless wp-config
+ * defines the APSAMO_SMTP_* constants) and the update guard (WordPress's own
+ * background updates off; updates go through the panel). Idempotent: rewritten on every deploy, so existing
  * sites pick it up on their next redeploy.
  *
  * wp-content is writable by the site (uid 33). A link planted at wp-content or
@@ -836,6 +838,7 @@ async function writeWordPressMailPlugin(
       `mkdir -p wp-content/mu-plugins || exit 4`,
       `chown 33:33 wp-content wp-content/mu-plugins`,
       `[ -L ${shellQuote(WP_MAIL_PLUGIN_PATH)} ] && rm -f -- ${shellQuote(WP_MAIL_PLUGIN_PATH)}; true`,
+      `[ -L ${shellQuote(WP_UPDATE_GUARD_PATH)} ] && rm -f -- ${shellQuote(WP_UPDATE_GUARD_PATH)}; true`,
     ].join('\n'),
     { timeoutMs: 30000 }
   )
@@ -848,6 +851,8 @@ async function writeWordPressMailPlugin(
     return
   }
   await putFile(client, `${site}/${WP_MAIL_PLUGIN_PATH}`, WP_MAIL_PLUGIN, { mode: 0o644 })
+  // Updates only through the panel (backup first): see lib/wordpress-update-guard.
+  await putFile(client, `${site}/${WP_UPDATE_GUARD_PATH}`, WP_UPDATE_GUARD_PLUGIN, { mode: 0o644 })
 }
 
 /**

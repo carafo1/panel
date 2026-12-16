@@ -26,6 +26,7 @@ import {
   EyeOff,
   ChevronLeft,
   ChevronRight,
+  UserPen,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -210,6 +211,7 @@ export function WordPressUsers({ projectId }: { projectId: string }) {
   } | null>(null)
   const [roleFor, setRoleFor] = useState<{ user: WpUser; role: string } | null>(null)
   const [pwFor, setPwFor] = useState<{ user: WpUser; mode: 'generate' | 'type'; password: string } | null>(null)
+  const [editFor, setEditFor] = useState<{ user: WpUser; displayName: string; email: string } | null>(null)
   const [removing, setRemoving] = useState<{ user: WpUser; reassignTo: string; candidates: WpUser[] } | null>(null)
   const [shown, setShown] = useState<{ login: string; password: string } | null>(null)
 
@@ -464,6 +466,9 @@ export function WordPressUsers({ projectId }: { projectId: string }) {
                     <DropdownMenuItem onSelect={() => fromRow(u, () => setRoleFor({ user: u, role: u.roles[0] || '' }))}>
                       <ShieldCheck className="size-4" /> Change role
                     </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => fromRow(u, () => setEditFor({ user: u, displayName: u.displayName, email: u.email }))}>
+                      <UserPen className="size-4" /> Edit name &amp; email
+                    </DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => fromRow(u, () => setPwFor({ user: u, mode: 'generate', password: '' }))}>
                       <KeyRound className="size-4" /> Set password
                     </DropdownMenuItem>
@@ -642,6 +647,64 @@ export function WordPressUsers({ projectId }: { projectId: string }) {
             >
               {busy?.startsWith('role:') && <Loader2 className="me-2 size-4 animate-spin" />}
               Change role
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Edit name & email */}
+      <Dialog open={!!editFor} onOpenChange={(o) => !o && setEditFor(null)}>
+        <DialogContent onCloseAutoFocus={returnFocus}>
+          <DialogHeader>
+            <DialogTitle>Edit {editFor?.user.login}</DialogTitle>
+            <DialogDescription>
+              The username “{editFor?.user.login}” cannot be changed in WordPress. To use a different username, add a new user and remove this one,
+              giving their content to the new user. WordPress does not email the old address about this change.
+            </DialogDescription>
+          </DialogHeader>
+          {editFor && (
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="wp-edit-name">Display name</Label>
+                <Input id="wp-edit-name" maxLength={100} value={editFor.displayName} onChange={(e) => setEditFor({ ...editFor, displayName: e.target.value })} />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="wp-edit-email">Email address</Label>
+                <Input id="wp-edit-email" type="email" autoComplete="off" maxLength={100} value={editFor.email} onChange={(e) => setEditFor({ ...editFor, email: e.target.value })} />
+                <p className="text-xs text-muted-foreground">Password resets and WordPress notices for this user go here.</p>
+              </div>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEditFor(null)}>
+              Cancel
+            </Button>
+            <Button
+              disabled={
+                !editFor ||
+                !!busy ||
+                !editFor.email.trim() ||
+                (editFor.displayName.trim() === editFor.user.displayName && editFor.email.trim() === editFor.user.email)
+              }
+              onClick={async () => {
+                if (!editFor) return
+                const name = editFor.displayName.trim()
+                const email = editFor.email.trim()
+                const r = await post(`edit:${editFor.user.id}`, {
+                  action: 'user_update',
+                  userId: editFor.user.id,
+                  displayName: name && name !== editFor.user.displayName ? name : undefined,
+                  email: email !== editFor.user.email ? email : undefined,
+                })
+                if (r) {
+                  const login = editFor.user.login
+                  setEditFor(null)
+                  await done(r, login)
+                }
+              }}
+            >
+              {busy?.startsWith('edit:') && <Loader2 className="me-2 size-4 animate-spin" />}
+              Save
             </Button>
           </DialogFooter>
         </DialogContent>
