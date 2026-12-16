@@ -6,6 +6,7 @@ import { withRateLimit } from '@/lib/rate-limit'
 import { attachSession } from '@/lib/session'
 import { normalizeEmail } from '@/lib/password-policy'
 import { findUserIdByEmail } from '@/lib/account-security'
+import { signInDeveloperTools } from '@/lib/developer-tools'
 
 // Brute-force protection: 10 login attempts per IP per minute.
 export const POST = withRateLimit(loginHandler, { limit: 10, windowMs: 60_000 })
@@ -139,6 +140,8 @@ async function loginHandler(request: Request) {
           emailVerified: user.emailVerified,
           twoFactorEnabled: user.twoFactorEnabled,
           createdAt: user.createdAt,
+          // Which developer sections the menu shows (lib/developer-sections).
+          developerTools: await signInDeveloperTools(user),
         },
         token,
       }),

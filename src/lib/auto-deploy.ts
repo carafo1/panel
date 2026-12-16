@@ -17,6 +17,7 @@ import { getServerCredentials } from './vps/provisioner'
 import { withConnection, exec, shellQuote, type SshCredentials } from './vps/ssh'
 import { deployProject, withGitCredentials } from './vps/deployer'
 import { claimDeploySlot } from './deploy-guard'
+import { readRollbackPin } from './deploy-rollback'
 
 export interface AutoDeployResult {
   checked: number
@@ -92,6 +93,13 @@ export async function autoDeploySweep(
     // to compare against. Redeploying on that basis would fire on every sweep.
     if (!p.sourceCommit) {
       out.skipped.push({ project: p.slug, reason: 'no recorded commit yet' })
+      continue
+    }
+    // Rolled back on purpose: the branch head must not replace it. Turning
+    // auto-deploy back on clears the pin (lib/deploy-rollback); this is the
+    // belt-and-braces check in case the flag was set some other way.
+    if (readRollbackPin(p.installSettings)) {
+      out.skipped.push({ project: p.slug, reason: 'rolled back; auto-deploy paused until it is turned on again' })
       continue
     }
     // Mid-deploy, or being deleted — leave it alone.

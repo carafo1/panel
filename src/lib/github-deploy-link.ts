@@ -14,6 +14,7 @@
  */
 import { db } from './db'
 import { githubTokenKind, withGitTokenSetting } from './github-token'
+import { clearRollbackPin } from './deploy-rollback'
 
 export interface DeployLinkResult {
   /** True when the website's deployments now follow this repository. */
@@ -103,5 +104,7 @@ export async function updateLinkedProject(opts: {
       ...(opts.autoDeploy !== undefined ? { autoDeploy: opts.autoDeploy } : {}),
     },
   })
+  // Auto-deploy turned back on: a rollback's pin no longer applies.
+  if (opts.autoDeploy === true) await clearRollbackPin(project.id)
   return true
 }

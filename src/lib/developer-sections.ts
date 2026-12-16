@@ -80,6 +80,30 @@ export function visibleNavItems<T extends { id: string }>(
 }
 
 /**
+ * The menu's version of showsDeveloperSection, which also knows "not loaded
+ * yet". `undefined` (a user object without counts, e.g. right after a
+ * sign-in answer from an older server, until /api/auth/me returns) hides the
+ * developer sections for that moment, so a WordPress-only customer never sees
+ * them flash in and disappear. `null` (the server could not count) still
+ * shows them, as showsDeveloperSection does.
+ */
+export function menuShowsDeveloperSection(
+  section: DeveloperSection,
+  summary: DeveloperToolsSummary | null | undefined
+): boolean {
+  if (summary === undefined) return false
+  return showsDeveloperSection(section, summary)
+}
+
+/** visibleNavItems for the menu and command palette (see menuShowsDeveloperSection). */
+export function menuNavItems<T extends { id: string }>(
+  items: readonly T[],
+  summary: DeveloperToolsSummary | null | undefined
+): T[] {
+  return items.filter((item) => !isDeveloperSection(item.id) || menuShowsDeveloperSection(item.id, summary))
+}
+
+/**
  * True when the account has no pipeline websites at all: the dashboard then
  * talks about WordPress activity instead of deployments.
  */

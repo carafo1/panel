@@ -5,6 +5,7 @@ import { issueSession, verifyTwoFactorTempToken, consumeTwoFactorAttempt } from 
 import { spendBackupCode } from '@/lib/account-security'
 import { logAudit } from '@/lib/audit'
 import { attachSession } from '@/lib/session'
+import { signInDeveloperTools } from '@/lib/developer-tools'
 
 /**
  * POST /api/auth/2fa/verify-backup
@@ -112,6 +113,8 @@ async function postHandler(request: Request) {
           emailVerified: user.emailVerified,
           twoFactorEnabled: true,
           createdAt: user.createdAt,
+          // Which developer sections the menu shows (lib/developer-sections).
+          developerTools: await signInDeveloperTools(user),
         },
       }),
       token,

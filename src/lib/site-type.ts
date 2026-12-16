@@ -315,6 +315,8 @@ export function triggerLabel(triggeredBy: string | null | undefined): string {
       return 'Started when the website was created'
     case 'staging':
       return 'Started by a staging sync'
+    case 'rollback':
+      return 'Rolled back to an earlier deployment'
     default:
       return triggeredBy ? `Started by ${triggeredBy}` : 'Started from the panel'
   }
@@ -339,6 +341,8 @@ export function triggerShort(triggeredBy: string | null | undefined): string {
       return 'Website setup'
     case 'staging':
       return 'Staging sync'
+    case 'rollback':
+      return 'Rollback'
     default:
       return triggeredBy!.charAt(0).toUpperCase() + triggeredBy!.slice(1)
   }

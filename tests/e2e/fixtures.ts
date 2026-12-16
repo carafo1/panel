@@ -85,3 +85,19 @@ export const SITE = {
 
 /** Session file written by auth.setup.ts and reused by signed-in specs. */
 export const CUSTOMER_STATE = 'tests/e2e/.auth/customer.json'
+
+/**
+ * A customer whose website is built from a Git repository, with one replaced
+ * and one live deployment: the rollback spec returns to the replaced commit.
+ * Its server has no SSH, so VPS_DEMO_MODE simulates the build.
+ */
+export const GIT_CUSTOMER = {
+  id: 'e2e-git-customer',
+  name: 'Gary Gitson',
+  email: 'e2e-git@example.test',
+  password: 'E2e-Git-Pass-9024!',
+  projectId: 'e2e-git-site',
+  projectName: 'Gary Docs Site',
+  oldCommit: '1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c',
+  liveCommit: '9a8b7c6d5e4f30219a8b7c6d5e4f30219a8b7c6d',
+} as const

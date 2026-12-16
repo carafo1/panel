@@ -255,6 +255,9 @@ export const EMAIL_DNS_INTERVAL_MS = 60 * MINUTE
 /** Off-site (Bunny) sweep: retries, local retention, remote retention. */
 export const OFFSITE_SWEEP_INTERVAL_MS = 10 * MINUTE
 const OFFSITE_RUN_LEASE_MS = 2 * 60 * MINUTE
+/** Automatic WordPress updates: how often the sweep looks for sites whose backup is ready. */
+export const WP_AUTO_UPDATE_SWEEP_INTERVAL_MS = 5 * MINUTE
+const WP_AUTO_UPDATE_RUN_LEASE_MS = 2 * 60 * MINUTE
 const SWEEP_BATCH = 20
 
 /** Exact text activatePayment writes into the metadata JSON. */
@@ -595,6 +598,31 @@ export async function runScheduledReconcile(): Promise<void> {
   }
   scheduleNightlyBackups()
   scheduleOffsiteSweep()
+  scheduleWordPressAutoUpdates()
+}
+
+/**
+ * Automatic WordPress updates (lib/wp-auto-update.ts), after each site's
+ * nightly backup. Not awaited, like the backups: a run updates and checks
+ * sites one after another. The run lease keeps a second sweep (in this or
+ * another process) from starting while one is still going, so sites are
+ * always updated one at a time.
+ */
+function scheduleWordPressAutoUpdates(): void {
+  if (process.env.NODE_ENV === 'test') return
+  void (async () => {
+    if (!(await acquireCronLease('wp-auto-updates', WP_AUTO_UPDATE_SWEEP_INTERVAL_MS))) return
+    const holder = await acquireCronLease('wp-auto-updates-run', WP_AUTO_UPDATE_RUN_LEASE_MS)
+    if (!holder) return
+    try {
+      const { runWordPressAutoUpdates } = await import('@/lib/wp-auto-update')
+      await runWordPressAutoUpdates()
+    } finally {
+      await releaseCronLease('wp-auto-updates-run', holder)
+    }
+  })().catch((err) =>
+    console.error('[reconcile] WordPress auto-updates failed:', err instanceof Error ? err.message : err)
+  )
 }
 
 /**

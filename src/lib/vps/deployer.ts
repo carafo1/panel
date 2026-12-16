@@ -52,6 +52,7 @@ import { encrypt, decrypt } from '@/lib/encryption'
 import { broadcastDeploymentLog, broadcastDeploymentStatus } from '@/lib/realtime'
 import { announceDeployment } from '@/lib/deploy-events'
 import { supersedePreviousLive } from '@/lib/deploy-history'
+import { clearRollbackPin } from '@/lib/deploy-rollback'
 import { siteUrl } from '@/lib/site-address'
 import { intendedSiteHost } from '@/lib/site-domain'
 import {
@@ -91,7 +92,9 @@ import { archiveListingCommand, findUnsafeArchiveEntries, unsafeArchiveMessage }
 import { putFileFromPath } from '../migration/remote'
 import { zipEntryNames, zipFolderToFlatten, ZIP_FLATTEN_METHODS } from './zip-layout'
 import { parseWpSalts, renderWpSalts } from './wp-salts'
-import { apacheTuningConf, sitePhpIni, effectiveSiteRamMB, phpMemoryLimitMB } from './php-sizing'
+import { apacheTuningConf, sitePhpIni, effectiveSiteRamMB, WORDPRESS_PHP_ERROR_LOG } from './php-sizing'
+import { effectivePhpValues, phpIniDirectives, storedPhpOverrides, wordpressImage, type PhpIniValues, type PhpSiteKind } from '@/lib/php-settings'
+import { reapplyFolderProtectionsOnHost } from './folder-protection'
 import { ensureSiteMail, getSiteMailRuntime } from '@/lib/site-mail'
 import {
   isSiteMailMethod,
@@ -109,6 +112,11 @@ import {
 export interface DeployRequest {
   projectId: string
   deploymentId: string
+  /**
+   * Deploy this exact Git commit instead of the branch head (a rollback, see
+   * lib/deploy-rollback). Git-sourced sites only; 7–40 hex characters.
+   */
+  commit?: string
   onLog?: (msg: string) => void
   onStreamChunk?: (chunk: StreamChunk) => void
 }
@@ -194,8 +202,12 @@ export async function withGitCredentials(
   repoUrl: string,
   token: string | null
 ): Promise<GitCreds> {
+  // The prefix is the whole `git` invocation: callers append the subcommand
+  // (`${prefix}clone …`, `${prefix}ls-remote …`). Without a token it used to be
+  // just the variable assignment, so those commands ran `clone` / `ls-remote`
+  // as programs of their own ("not found") for every repository without a token.
   const none: GitCreds = {
-    prefix: 'GIT_TERMINAL_PROMPT=0 ',
+    prefix: 'GIT_TERMINAL_PROMPT=0 git ',
     cleanup: async () => {},
   }
   if (!token) return none
@@ -277,6 +289,58 @@ function gitAccessError(repoUrl: string, branch: string, stderr: string): string
   return `git clone failed: ${stderr}`
 }
 
+/** A Git commit id the deployer may check out: 7–40 hex characters. */
+export function isSafeCommitSha(commit: string | null | undefined): boolean {
+  return /^[0-9a-f]{7,40}$/i.test((commit || '').trim())
+}
+
+/** Printed on stderr when a rollback's commit is not in the repository. */
+export const COMMIT_NOT_FOUND_MARK = 'APSAMO_COMMIT_NOT_FOUND'
+
+/**
+ * The shell command that brings the site's folder to the source to build.
+ *
+ * Without `commit`: the branch head (fetch + hard reset to origin/<branch>, or
+ * a fresh clone of the branch). With `commit` (a rollback): the same fetch or
+ * clone, then that exact commit checked out detached. A later normal deploy
+ * checks the branch out again, so nothing stays pinned in the repository.
+ *
+ * `gitPrefix` is the whole git invocation (withGitCredentials().prefix), e.g.
+ * "GIT_TERMINAL_PROMPT=0 git ". Pure, so the exact command is unit-tested.
+ */
+export function buildGitSourceCommand(opts: {
+  deployPath: string
+  branch: string
+  cloneUrl: string
+  gitPrefix: string
+  commit?: string | null
+}): string {
+  const { deployPath, branch, cloneUrl, gitPrefix: G } = opts
+  const DP = shellQuote(deployPath)
+  const DG = shellQuote(deployPath + '/.git')
+  const B = shellQuote(branch)
+  const clear = `rm -rf ${DP}/* ${DP}/.[!.]* 2>/dev/null`
+  if (!opts.commit) {
+    return `if [ -d ${DG} ]; then cd ${DP} && ${G}fetch --all && ${G}checkout ${B} && ${G}reset --hard origin/${B}; else ${clear}; ${G}clone --branch ${B} -- ${shellQuote(cloneUrl)} ${DP}; fi`
+  }
+  const sha = opts.commit.trim().toLowerCase()
+  if (!isSafeCommitSha(sha)) throw new Error(`"${opts.commit}" is not a valid commit.`)
+  const S = shellQuote(sha)
+  return (
+    `if [ -d ${DG} ]; then cd ${DP} && ${G}fetch --all; else ${clear}; ${G}clone --branch ${B} -- ${shellQuote(cloneUrl)} ${DP} && cd ${DP}; fi` +
+    ` && { git cat-file -e ${shellQuote(sha + '^{commit}')} 2>/dev/null || { echo ${COMMIT_NOT_FOUND_MARK} >&2; exit 3; }; }` +
+    ` && git -c advice.detachedHead=false checkout --force --detach ${S}`
+  )
+}
+
+/** The customer's message when a rollback's commit is gone from the repository. */
+export function commitNotFoundMessage(commit: string): string {
+  return (
+    `Commit ${commit.slice(0, 7)} is no longer in the repository (the branch may have been force-pushed or the commit deleted), ` +
+    `so this version cannot be built again. Choose another deployment, or deploy the branch.`
+  )
+}
+
 // ─── Main deploy function ────────────────────────────────────────────────
 
 export async function deployProject(req: DeployRequest): Promise<DeployResult> {
@@ -299,6 +363,9 @@ export async function deployProject(req: DeployRequest): Promise<DeployResult> {
   if (!project) throw new Error(`Project ${projectId} not found`)
   if (!project.serverId || !project.server) {
     throw new Error('Project has no server assigned')
+  }
+  if (req.commit !== undefined && !isSafeCommitSha(req.commit)) {
+    throw new Error(`"${req.commit}" is not a valid commit.`)
   }
 
   // Mark deployment as building.
@@ -426,6 +493,9 @@ export async function deployProject(req: DeployRequest): Promise<DeployResult> {
       method && getDeploymentMethod(method)
         ? await deployMethodProject(req, project, method, runStage, stageLog, buildLog, start, deployState)
         : await deployLegacyProject(req, project, runStage, stageLog, buildLog, start, deployState)
+    // The branch head is live again: a rollback's auto-deploy pin no longer
+    // describes the site (auto-deploy itself stays as the owner left it).
+    if (result.ok && !req.commit) await clearRollbackPin(projectId)
     broadcastDeploymentStatus(deploymentId, projectId, result.ok ? 'live' : 'failed')
     void announceDeployment({
       projectId,
@@ -520,6 +590,25 @@ const COMPOSE_FILE_NAMES = [
  * generated Dockerfile" into "overwrite any file on the host". A symlink at
  * one of these names is never something we want to keep.
  */
+/** Compose volume line for a WordPress site's PHP error log (see writeSiteTuningFiles). */
+const PHP_LOG_MOUNT = './logs:/var/log/apsamo'
+
+/**
+ * Prepare ./logs for PHP's error log and rotate it. Runs as root on the host
+ * in the site's deploy folder, in a folder the container can write, so it
+ * only ever renames and removes directory entries (mv / rm never follow a
+ * link the container may have planted) and never reads or writes through one.
+ * Rotation: over 10 MB the log becomes php-errors.log.1 (one generation kept).
+ */
+const PHP_LOG_DIR_SCRIPT = [
+  'if [ -L logs ]; then rm -f logs; fi',
+  'mkdir -p logs',
+  'chown 33:33 logs && chmod 0750 logs',
+  'f=logs/php-errors.log',
+  'if [ -f "$f" ] && [ ! -L "$f" ] && [ "$(stat -c %s "$f")" -gt 10485760 ]; then rm -f "$f.1"; mv -f "$f" "$f.1"; fi',
+  'true',
+].join('; ')
+
 /**
  * Write the files the WordPress compose mounts read-only: php.ini and the
  * Apache worker sizing (see php-sizing.ts), both derived from the site's
@@ -532,7 +621,8 @@ async function writeSiteTuningFiles(
   deployPath: string,
   planRamMB: number | null | undefined,
   hostRamGB: number | null | undefined,
-  log?: (m: string) => void
+  log?: (m: string) => void,
+  opts: { overrides?: Partial<PhpIniValues>; errorLog?: boolean } = {}
 ): Promise<void> {
   const ram = effectiveSiteRamMB(planRamMB, hostRamGB)
   await unlinkSymlinks(client, deployPath, ['php.ini', 'apache-tuning.conf'])
@@ -541,7 +631,19 @@ async function writeSiteTuningFiles(
     `cd ${shellQuote(deployPath)} && for f in php.ini apache-tuning.conf; do if [ -d "$f" ] && [ ! -L "$f" ]; then rmdir "$f" 2>/dev/null; fi; done; true`,
     { timeoutMs: 15000 }
   )
-  await putFile(client, `${deployPath}/php.ini`, sitePhpIni(ram), { mode: 0o644 })
+  if (opts.errorLog) {
+    // ./logs is mounted at /var/log/apsamo: PHP (www-data, uid 33) writes
+    // its error log there and the panel reads it for the customer
+    // (lib/vps/php-error-log). Made before `compose up`, or Docker would
+    // create it root-owned and PHP could not write. Rotated here too.
+    await exec(client, `cd ${shellQuote(deployPath)} && ${PHP_LOG_DIR_SCRIPT}`, { timeoutMs: 15000 })
+  }
+  await putFile(
+    client,
+    `${deployPath}/php.ini`,
+    sitePhpIni(ram, opts.overrides ?? {}, opts.errorLog ? { errorLog: WORDPRESS_PHP_ERROR_LOG } : {}),
+    { mode: 0o644 }
+  )
   await putFile(client, `${deployPath}/apache-tuning.conf`, apacheTuningConf(ram), { mode: 0o644 })
   log?.(`PHP and Apache sized for ${ram} MB of memory.`)
 }
@@ -984,6 +1086,31 @@ async function verifyHttpUpstream(
 }
 
 /**
+ * Record the commit that was actually checked out: on the project (what the
+ * auto-deploy sweep compares the branch head against) and on this deployment
+ * row (what history shows and a later rollback returns to). A rollback must
+ * land on exactly the commit it asked for, otherwise the deploy stops here.
+ */
+async function recordDeployedCommit(
+  client: Parameters<typeof exec>[0],
+  projectId: string,
+  deploymentId: string,
+  deployPath: string,
+  wanted: string | undefined,
+  stageLog: StageLog
+): Promise<void> {
+  const r = await exec(client, `cd ${shellQuote(deployPath)} && git rev-parse HEAD`, { timeoutMs: 10000 })
+  const sha = r.stdout.trim().toLowerCase()
+  const real = /^[0-9a-f]{40}$/.test(sha) ? sha : null
+  if (wanted && (!real || !real.startsWith(wanted.trim().toLowerCase()))) {
+    throw new Error(`The checked-out commit (${real ? real.slice(0, 7) : 'unknown'}) is not the requested ${wanted.slice(0, 7)}.`)
+  }
+  if (real && wanted) stageLog(`Checked out ${real.slice(0, 7)}.`)
+  await db.project.update({ where: { id: projectId }, data: { sourceCommit: real } }).catch(() => {})
+  if (real) await db.deployment.update({ where: { id: deploymentId }, data: { commit: real } }).catch(() => {})
+}
+
+/**
  * Mark the deployment live only if it is still active. The stale-deploy
  * reaper may have marked it failed meanwhile; overwriting that would report a
  * run as live that the panel had already given up on.
@@ -1054,7 +1181,9 @@ async function deployMethodProject(
 
   // ── DEMO MODE: simulated deploy with realistic build log ────────────
   if (isServerInDemoMode(project.server)) {
-    const buildLogStr = generateDemoBuildLog(project, method.name, containerName, containerPort, externalPort)
+    const buildLogStr =
+      (req.commit ? `Rollback: checking out commit ${req.commit.slice(0, 7)} instead of the branch head.\n` : '') +
+      generateDemoBuildLog(project, method.name, containerName, containerPort, externalPort)
     for (const line of buildLogStr.split('\n')) {
       req.onStreamChunk?.({ stream: 'stdout', data: line + '\n' })
       await sleep(120)
@@ -1110,7 +1239,7 @@ async function deployMethodProject(
         sslCertExpiry: project.sslEnabled
           ? new Date(Date.now() + 90 * 24 * 60 * 60 * 1000)
           : null,
-        sourceCommit: 'demo-' + Date.now(),
+        sourceCommit: req.commit ? req.commit.toLowerCase() : 'demo-' + Date.now(),
       },
     })
 
@@ -1156,6 +1285,9 @@ async function deployMethodProject(
   await runStage('download_source', 'Downloading source…', async () => {
     await withConnection(creds, async (client) => {
       const source = project.deploymentSource || 'git'
+      if (req.commit && !(source === 'git' && project.repoUrl)) {
+        throw new Error('Only a website deployed from a Git repository can be deployed at an earlier commit.')
+      }
       if (source === 'imported') {
         // The migration runner already placed the customer's real site here.
         // Every other branch below either replaces the directory contents or
@@ -1192,13 +1324,22 @@ async function deployMethodProject(
         if (gitToken) stageLog('Using the stored access token for this repository.')
         // GIT_TERMINAL_PROMPT=0: without it git blocks trying to prompt for a
         // username on a private repo and only dies at the 180s timeout.
-        const G = creds2.prefix
-        const cloneCmd = `if [ -d ${shellQuote(deployPath + '/.git')} ]; then cd ${shellQuote(deployPath)} && ${G}fetch --all && ${G}checkout ${shellQuote(branch)} && ${G}reset --hard origin/${shellQuote(branch)}; else rm -rf ${shellQuote(deployPath)}/* ${shellQuote(deployPath)}/.[!.]* 2>/dev/null; ${G}clone --branch ${shellQuote(branch)} -- ${shellQuote(cloneUrl)} ${shellQuote(deployPath)}; fi`
+        if (req.commit) stageLog(`Rollback: checking out commit ${req.commit.slice(0, 7)} instead of the head of ${branch}.`)
+        const cloneCmd = buildGitSourceCommand({
+          deployPath,
+          branch,
+          cloneUrl,
+          gitPrefix: creds2.prefix,
+          commit: req.commit,
+        })
         const r = await exec(client, cloneCmd, { timeoutMs: 180000 }).finally(
           () => void creds2.cleanup()
         )
         stageLog(redactToken(r.stdout.slice(-500), gitToken))
         if (r.exitCode !== 0) {
+          if (req.commit && (r.stderr || '').includes(COMMIT_NOT_FOUND_MARK)) {
+            throw new Error(commitNotFoundMessage(req.commit))
+          }
           throw new Error(
             gitAccessError(
               project.repoUrl,
@@ -1208,11 +1349,7 @@ async function deployMethodProject(
           )
         }
         // Capture commit sha.
-        const sha = await exec(client, `cd ${shellQuote(deployPath)} && git rev-parse HEAD`, { timeoutMs: 10000 })
-        await db.project.update({
-          where: { id: projectId },
-          data: { sourceCommit: sha.stdout.trim() || null },
-        }).catch(() => {})
+        await recordDeployedCommit(client, projectId, deploymentId, deployPath, req.commit, stageLog)
       } else if (source === 'zip' && settings.uploadId) {
         const localZip = path.join(uploadRoot(), `${settings.uploadId}.zip`)
         let zipSize: number
@@ -1386,6 +1523,14 @@ async function deployMethodProject(
         deployPath,
         usesOwnBuildFiles ? ['.dockerignore'] : ['Dockerfile', '.dockerignore']
       )
+      // A PHP site's files are baked into its image, and a Git pull may have
+      // reset a .htaccess: write the password-protected folders the customer
+      // set up (Advanced → PHP) into the source before it is built.
+      if (methodId === 'php') {
+        await reapplyFolderProtectionsOnHost(client, projectId, deployPath, stageLog).catch((err: unknown) => {
+          stageLog(`Password-protected folders could not be written: ${scrubInternals(err instanceof Error ? err.message : String(err))}`)
+        })
+      }
       const theirs = usesOwnBuildFiles
         ? await exec(
             client,
@@ -1450,7 +1595,10 @@ async function deployMethodProject(
         await putFile(client, `${deployPath}/docker-compose.yml`, composeYml, { mode: 0o644 })
         stageLog('docker-compose.yml written')
         if (composeYml.includes('apache-tuning.conf')) {
-          await writeSiteTuningFiles(client, deployPath, project.resourceRamMB, project.server?.ramGB, stageLog)
+          await writeSiteTuningFiles(client, deployPath, project.resourceRamMB, project.server?.ramGB, stageLog, {
+            overrides: storedPhpOverrides(settings),
+            errorLog: composeYml.includes(PHP_LOG_MOUNT),
+          })
         }
       }
       // Validate what compose will really run, for customer and generated
@@ -1932,7 +2080,9 @@ async function deployLegacyProject(
 
   // DEMO MODE
   if (isServerInDemoMode(project.server)) {
-    const buildLogStr = generateDemoBuildLog(project, stack.name, containerName, containerPort, externalPort)
+    const buildLogStr =
+      (req.commit ? `Rollback: checking out commit ${req.commit.slice(0, 7)} instead of the branch head.\n` : '') +
+      generateDemoBuildLog(project, stack.name, containerName, containerPort, externalPort)
     log('[demo mode] Simulating deploy…')
     for (const line of buildLogStr.split('\n')) {
       req.onStreamChunk?.({ stream: 'stdout', data: line + '\n' })
@@ -1973,6 +2123,7 @@ async function deployLegacyProject(
         externalPort,
         deployPath,
         lastDeployedAt: new Date(),
+        ...(req.commit ? { sourceCommit: req.commit.toLowerCase() } : {}),
         sslCertStatus: project.sslEnabled ? 'issued' : 'none',
         sslCertExpiry: project.sslEnabled
           ? new Date(Date.now() + 90 * 24 * 60 * 60 * 1000)
@@ -2015,22 +2166,42 @@ async function deployLegacyProject(
 
   await runStage('download_source', 'Downloading source…', async () => {
     await withConnection(creds, async (client) => {
+      if (req.commit && !project.repoUrl) {
+        throw new Error('Only a website deployed from a Git repository can be deployed at an earlier commit.')
+      }
       if (project.repoUrl) {
         log(`Cloning ${project.repoUrl}…`)
         if (!isRemoteGitUrl(project.repoUrl)) {
           throw new Error('The repository URL must be an https:// or git@host:owner/repo address.')
         }
+        const legacyBranch = project.sourceBranch || 'main'
+        if (!isSafeGitBranch(legacyBranch)) throw new Error(`"${legacyBranch}" is not a valid branch name.`)
+        if (req.commit) stageLog(`Rollback: checking out commit ${req.commit.slice(0, 7)} instead of the head of ${legacyBranch}.`)
         const clone = await exec(
           client,
-          `if [ -d ${shellQuote(deployPath + '/.git')} ]; then cd ${shellQuote(deployPath)} && GIT_TERMINAL_PROMPT=0 git pull; else rm -rf ${shellQuote(deployPath)}/* ${shellQuote(deployPath)}/.[!.]* 2>/dev/null; GIT_TERMINAL_PROMPT=0 git clone -- ${shellQuote(project.repoUrl)} ${shellQuote(deployPath)}; fi`,
+          req.commit
+            ? buildGitSourceCommand({
+                deployPath,
+                branch: legacyBranch,
+                cloneUrl: project.repoUrl,
+                gitPrefix: 'GIT_TERMINAL_PROMPT=0 git ',
+                commit: req.commit,
+              })
+            : // After a rollback the checkout is detached, and `git pull` refuses
+              // to run there: return to the branch first.
+              `if [ -d ${shellQuote(deployPath + '/.git')} ]; then cd ${shellQuote(deployPath)} && { git symbolic-ref -q HEAD >/dev/null || git checkout --force ${shellQuote(legacyBranch)}; } && GIT_TERMINAL_PROMPT=0 git pull; else rm -rf ${shellQuote(deployPath)}/* ${shellQuote(deployPath)}/.[!.]* 2>/dev/null; GIT_TERMINAL_PROMPT=0 git clone -- ${shellQuote(project.repoUrl)} ${shellQuote(deployPath)}; fi`,
           { timeoutMs: 120000 }
         )
         stageLog(clone.stdout.slice(-400))
         if (clone.exitCode !== 0) {
+          if (req.commit && (clone.stderr || '').includes(COMMIT_NOT_FOUND_MARK)) {
+            throw new Error(commitNotFoundMessage(req.commit))
+          }
           throw new Error(
-            gitAccessError(project.repoUrl, project.sourceBranch || 'main', clone.stderr || '')
+            gitAccessError(project.repoUrl, legacyBranch, clone.stderr || '')
           )
         }
+        if (req.commit) await recordDeployedCommit(client, projectId, deploymentId, deployPath, req.commit, stageLog)
       } else {
         log('No repo URL — writing placeholder app from stack template…')
         const placeholder = generatePlaceholderApp(project.stack as DeploymentMethodId, project.name)
@@ -2424,7 +2595,10 @@ export async function applyEnvironment(
       await unlinkSymlinks(client, deployPath, ['docker-compose.yml'])
       await putFile(client, `${deployPath}/docker-compose.yml`, composeYml, { mode: 0o644 })
       if (composeYml.includes('apache-tuning.conf')) {
-        await writeSiteTuningFiles(client, deployPath, project.resourceRamMB, project.server?.ramGB)
+        await writeSiteTuningFiles(client, deployPath, project.resourceRamMB, project.server?.ramGB, undefined, {
+          overrides: storedPhpOverrides(settings),
+          errorLog: composeYml.includes(PHP_LOG_MOUNT),
+        })
       }
       await validateComposeOnHost(client, {
         deployPath,
@@ -2830,7 +3004,8 @@ function generateMethodDockerfile(
   // These are interpolated into FROM / COPY / RUN lines below. Unchecked,
   // a newline in any of them appends arbitrary build instructions.
   const phpVersion = safeRuntimeVersion(project.runtimeVersion, '8.2')
-  const phpIni = phpIniBlock(project.resourceRamMB)
+  const phpKind: PhpSiteKind = methodId === 'wordpress' ? 'wordpress' : methodId === 'laravel' ? 'laravel' : 'php'
+  const phpIni = phpIniBlock(project.resourceRamMB, storedPhpOverrides(settings), phpKind)
   const nodeVersion = safeRuntimeVersion(project.runtimeVersion, '20')
   const pythonVersion = safeRuntimeVersion(project.runtimeVersion, '3.11')
   const documentRoot = safeDocumentRoot(project.documentRoot, '/var/www/html')
@@ -3105,28 +3280,32 @@ CMD ["sh", "-c", "${startCmd}"]
  * instead of failing one request. A quarter of container RAM, clamped to a
  * sane 128M–512M, is the usual shape.
  */
-function phpIniBlock(ramMB?: number | null): string {
+function phpIniBlock(
+  ramMB?: number | null,
+  overrides: Partial<PhpIniValues> = {},
+  kind: PhpSiteKind = 'php'
+): string {
   // 256M by default, scaled for bigger plans (see php-sizing.ts). The old
   // "a quarter of RAM up to 512M" gave 512M per request on a 2 GB plan,
   // which with Apache's default 150 workers let the site OOM itself.
-  const memoryLimit = phpMemoryLimitMB(ramMB)
-  // Uploads are bounded by the request memory, and post_max_size must exceed
-  // upload_max_filesize or the upload fails with an empty $_FILES.
-  const uploadMB = Math.min(256, Math.max(8, Math.round(memoryLimit / 2)))
-  const postMB = uploadMB + 8
+  // Uploads default to half the request memory; post_max_size follows the
+  // upload size. The customer's saved values (Advanced → PHP, validated
+  // against the plan in lib/php-settings) replace the defaults. Integers
+  // only: these land in a RUN line.
+  const values = effectivePhpValues(kind, ramMB, overrides)
+  const memoryLimit = values.memoryLimitMB
 
   // Deliberately a single physical line. Multi-line RUN blocks need shell
   // continuations, and those backslashes are hostile to escape correctly
   // through a TS template literal into a generated Dockerfile.
   const ini = '/usr/local/etc/php/conf.d/zz-apsamo.ini'
   const directives = [
-    `memory_limit = ${memoryLimit}M`,
-    `upload_max_filesize = ${uploadMB}M`,
-    `post_max_size = ${postMB}M`,
-    'max_execution_time = 120',
-    'max_input_time = 120',
-    'max_input_vars = 3000',
+    ...phpIniDirectives(values),
     'expose_php = Off',
+    // Errors go to the log (Apache's error log, i.e. the container's
+    // stderr, where the PHP error log viewer reads them), never to visitors.
+    'display_errors = Off',
+    'log_errors = On',
     // ── OPcache ──────────────────────────────────────────────────────
     // The single largest PHP win available and it was simply off: without
     // it every request re-parses and re-compiles every .php file it touches,
@@ -3334,6 +3513,8 @@ function generateMethodCompose(
   methodId: DeploymentMethodId,
   project: {
     slug: string
+    /** PHP version (WordPress image tag; validated by wordpressImage). */
+    runtimeVersion?: string | null
     resourceCpuCores?: number | null
     resourceRamMB?: number | null
     databaseHost?: string | null
@@ -3373,7 +3554,7 @@ function generateMethodCompose(
     return `# Auto-generated by APSAMO Panel — WordPress
 services:
   wordpress:
-    image: wordpress:php8.2-apache
+    image: ${wordpressImage(project.runtimeVersion)}
     container_name: ${opts.containerName}
     restart: unless-stopped
     ports:
@@ -3393,6 +3574,8 @@ ${envEntries(opts.envVars) ? envEntries(opts.envVars) + '\n' : ''}    volumes:
       # writeSiteTuningFiles): PHP limits and Apache worker counts.
       - ./php.ini:/usr/local/etc/php/conf.d/zz-apsamo.ini:ro
       - ./apache-tuning.conf:/etc/apache2/conf-enabled/zz-apsamo-tuning.conf:ro
+      # PHP's error log (outside the site folder, so never served).
+      - ${PHP_LOG_MOUNT}
 ${limits ? limits + '\n' : ''}${health ? health + '\n' : ''}    networks:
       - default
       - deployhub
@@ -3762,3 +3945,16 @@ function sleep(ms: number): Promise<void> {
 // Re-export stack definitions for convenience
 export { STACK_DEFINITIONS, getStackDefinition }
 export type { ExecResult, StreamChunk }
+
+/**
+ * Generators exposed to unit tests only (tests/unit/php-settings.test.ts):
+ * the compose file and Dockerfile lines the customer's PHP settings end up in.
+ * Not part of the module's API.
+ */
+export const __deployerTestHooks = {
+  generateMethodCompose,
+  generateMethodDockerfile,
+  phpIniBlock,
+  PHP_LOG_MOUNT,
+  PHP_LOG_DIR_SCRIPT,
+}

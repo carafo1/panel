@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { clearRollbackPin, readRollbackPin, rollbackPinNote } from '@/lib/deploy-rollback'
 import { githubTokenKind, openGithubToken } from '@/lib/github-token'
 import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
@@ -121,6 +122,11 @@ export async function GET(
         parentProjectId: project.parentProjectId,
         repoUrl: project.repoUrl,
         autoDeploy: project.autoDeploy,
+        // Set while a rollback has paused auto-deploy (lib/deploy-rollback).
+        rollbackPin: (() => {
+          const pin = readRollbackPin(project.installSettings)
+          return pin ? { commit: pin.commit, at: pin.at, deploymentId: pin.deploymentId, note: rollbackPinNote(pin) } : null
+        })(),
         sslEnabled: project.sslEnabled,
         // SECURITY: hide Docker container internals + deploy path from non-admin
         // customers. These fields aid attackers if a customer account is compromised.
@@ -380,6 +386,9 @@ export async function PATCH(
         data: updateData,
       })
     }
+    // Turning auto-deploy back on ends a rollback's pin (lib/deploy-rollback):
+    // the next sweep deploys the branch head again, as the owner asked.
+    if (autoDeploy === true) await clearRollbackPin(id, { resumeAutoDeploy: true })
     let sslResult: { ok: boolean; message: string } | null = null
     if (sslChange) {
       sslResult = await toggleSsl(id, sslEnabled as boolean).catch((err: unknown) => ({

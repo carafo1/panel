@@ -26,6 +26,7 @@ export type AreaId =
 export type AdvancedId =
   | 'deployments'
   | 'environment'
+  | 'php'
   | 'container'
   | 'terminal'
   | 'cron'
@@ -47,6 +48,7 @@ export interface AdvancedDef {
 export const ADVANCED_SECTIONS: AdvancedDef[] = [
   { id: 'deployments', label: 'Deployments', description: 'Deploy history, build logs and GitHub' },
   { id: 'environment', label: 'Environment', description: 'Environment variables' },
+  { id: 'php', label: 'PHP', description: 'Version, limits, protected folders, error log' },
   { id: 'container', label: 'Status & logs', description: 'Restart, stop and live logs' },
   { id: 'terminal', label: 'Terminal', description: 'Run commands on the site' },
   { id: 'cron', label: 'Cron jobs', description: 'Scheduled tasks' },
@@ -61,6 +63,8 @@ export interface AdvancedOptions {
   wordpress?: boolean
   /** The site already has environment variables. */
   hasEnvVars?: boolean
+  /** The site runs PHP the panel configures (lib/php-settings phpSiteKind). */
+  php?: boolean
   /** Shown even when it would be left out (the tool the address bar names). */
   current?: AdvancedId
 }
@@ -85,6 +89,7 @@ export function advancedSectionsFor(pipeline: boolean, opts: AdvancedOptions = {
   return ADVANCED_SECTIONS.filter((s) => {
     if (s.id === 'deployments') return pipeline
     if (s.id === 'environment') return env
+    if (s.id === 'php') return !!opts.php
     return true
   }).map((s) => {
     if (s.id === 'settings' && !pipeline) return { ...s, description: 'Delete website' }
@@ -124,6 +129,10 @@ const SECTION_TO_AREA: Record<string, { area: AreaId; advanced?: AdvancedId }> =
   github: { area: 'advanced', advanced: 'deployments' },
   environment: { area: 'advanced', advanced: 'environment' },
   env: { area: 'advanced', advanced: 'environment' },
+  php: { area: 'advanced', advanced: 'php' },
+  'php-settings': { area: 'advanced', advanced: 'php' },
+  'protected-folders': { area: 'advanced', advanced: 'php' },
+  'php-error-log': { area: 'advanced', advanced: 'php' },
   container: { area: 'advanced', advanced: 'container' },
   logs: { area: 'advanced', advanced: 'container' },
   terminal: { area: 'advanced', advanced: 'terminal' },

@@ -66,3 +66,26 @@ test('bottom navigation reaches the main sections without sideways scrolling', a
   await page.waitForLoadState('networkidle')
   await expectNoSidewaysScroll(page, 'the website page')
 })
+
+test('Advanced → PHP fits a phone: settings, protected folders and the error log', async ({ page, health }) => {
+  await page.goto('/#php')
+  const bottomNav = page.getByRole('navigation', { name: 'Main sections' })
+  if (await drawerIsOpen(page)) {
+    await sidebar(page).getByRole('button').first().tap()
+    await expect.poll(() => drawerIsOpen(page)).toBe(false)
+  }
+  await bottomNav.getByRole('button', { name: 'Websites', exact: true }).tap()
+  await page.getByText(SITE.name).tap()
+  await expect(page.getByRole('heading', { name: SITE.name })).toBeVisible()
+  await page.evaluate(() => (window.location.hash = '#php'))
+  for (const id of ['php-settings', 'protected-folders', 'php-error-log']) {
+    const section = page.locator(`#${id}`)
+    await section.scrollIntoViewIfNeeded()
+    await expect(section).toBeVisible()
+  }
+  await page.waitForLoadState('networkidle')
+  await expect(page.getByRole('log', { name: 'PHP error log lines' })).toBeVisible()
+  await expectNoSidewaysScroll(page, 'Advanced → PHP')
+  await page.locator('#php-settings').screenshot({ path: 'test-results/php-settings-phone.png' })
+  health.expectClean('on Advanced → PHP at phone width')
+})

@@ -14,6 +14,18 @@ import { accessibleProjectsWhere } from '@/lib/project-access'
 import { usesDeployPipeline } from '@/lib/site-type'
 import type { DeveloperToolsSummary } from '@/lib/developer-sections'
 
+/**
+ * The counts for a sign-in answer (password, 2FA code, backup code), so the
+ * menu is right from the first render instead of showing every developer
+ * section until /api/auth/me returns. Staff get null (they see everything),
+ * as /api/auth/me does; so does a failed count, which the client reads as
+ * "show everything".
+ */
+export async function signInDeveloperTools(user: { id: string; role: string | null }): Promise<DeveloperToolsSummary | null> {
+  if (user.role === 'admin' || user.role === 'super_admin') return null
+  return developerToolsSummary(user.id).catch(() => null)
+}
+
 export async function developerToolsSummary(userId: string): Promise<DeveloperToolsSummary> {
   const visible = accessibleProjectsWhere(userId)
   const [projects, pipelines, githubConnections, webhooks] = await Promise.all([

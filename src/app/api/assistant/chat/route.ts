@@ -8,6 +8,8 @@ import { claudeReply, isClaudeConfigured } from '@/lib/ai-claude'
 import path from 'node:path'
 import { semanticSearch, isPgvectorEnabled } from '@/lib/embeddings'
 import { rateLimit } from '@/lib/rate-limit'
+import { developerToolsSummary } from '@/lib/developer-tools'
+import { assistantSystemPrompt, isWordPressOnlyAccount } from '@/lib/assistant-prompt'
 import {
   MAX_ASSISTANT_MESSAGE_CHARS,
   appendMessage,
@@ -20,17 +22,16 @@ import {
 /** Messages per user per window (AI calls cost money; the offline helper is cheap but still DB work). */
 const CHAT_RATE = { limit: 20, windowMs: 60 * 1000 }
 
-const SYSTEM_PROMPT = `You are Apsamo Panel AI Assistant, an expert in web hosting, domain management, deployment, CI/CD pipelines, and cloud infrastructure.
-
-When responding to user questions about THEIR projects, deployments, or activity, use the "User Context" section provided at the top of each message. This context is retrieved via semantic search over the user's actual data — projects, deployments, audit logs.
-
-Guidelines:
-- If the user asks about "my projects" or "my deployments" and context is provided, reference specific projects by name.
-- If no context is provided (empty section), the user may not have data yet, or the query didn't match anything — say so.
-- Be concise, helpful, and friendly.
-- When suggesting commands or code, use markdown code blocks.
-- When referencing a project, mention its status (running/failed/stopped) if relevant.
-- For deployment failures, look at the build log snippet in the context to diagnose the issue.`
+/**
+ * The system prompt depends on the account (lib/assistant-prompt): a
+ * customer with only managed WordPress websites is never steered towards
+ * deployments, CI/CD or GitHub.
+ */
+async function promptFor(decoded: { userId: string; role?: string | null; impersonatedBy?: string }) {
+  const staff = (decoded.role === 'admin' || decoded.role === 'super_admin') && !decoded.impersonatedBy
+  const summary = staff ? null : await developerToolsSummary(decoded.userId).catch(() => null)
+  return { systemPrompt: assistantSystemPrompt(summary, { staff }), wordpressOnly: isWordPressOnlyAccount(summary, { staff }) }
+}
 
 /**
  * The AI SDK reads its credentials from a .z-ai-config file (project folder,
@@ -98,7 +99,7 @@ function shouldRetrieveContext(query: string): boolean {
 }
 
 // ── Retrieve user context via semantic search ────────────────────────────
-async function retrieveUserContext(userId: string, query: string): Promise<string | null> {
+async function retrieveUserContext(userId: string, query: string, wordpressOnly = false): Promise<string | null> {
   if (!shouldRetrieveContext(query)) return null
 
   try {
@@ -107,7 +108,7 @@ async function retrieveUserContext(userId: string, query: string): Promise<strin
 
     if (results.length === 0) {
       // Fall back to a quick DB summary if semantic search returned nothing
-      return await getUserSummary(userId)
+      return await getUserSummary(userId, wordpressOnly)
     }
 
     const sections: string[] = []
@@ -127,7 +128,15 @@ async function retrieveUserContext(userId: string, query: string): Promise<strin
       }
     }
 
-    if (deployments.length > 0) {
+    if (deployments.length > 0 && wordpressOnly) {
+      // WordPress runs are installs and settings changes: no branches,
+      // commits or build logs to talk about.
+      sections.push('\n## Matching installs and settings changes')
+      for (const d of deployments) {
+        const data = d.data as { status: string }
+        sections.push(`- status: **${data.status}**  [similarity: ${((1 - d.score) * 100).toFixed(0)}%]`)
+      }
+    } else if (deployments.length > 0) {
       sections.push('\n## Matching Deployments')
       for (const d of deployments) {
         const data = d.data as { branch: string; status: string; commit?: string | null; buildLog?: string | null }
@@ -161,7 +170,7 @@ async function retrieveUserContext(userId: string, query: string): Promise<strin
 }
 
 // ── Quick summary fallback (when semantic search returns nothing) ────────
-async function getUserSummary(userId: string): Promise<string | null> {
+async function getUserSummary(userId: string, wordpressOnly = false): Promise<string | null> {
   try {
     const [projectCount, runningProjects, failedDeployments, recentLogs] = await Promise.all([
       db.project.count({ where: { userId } }),
@@ -179,7 +188,11 @@ async function getUserSummary(userId: string): Promise<string | null> {
 
     const lines: string[] = []
     lines.push(`- Websites: ${projectCount} (${runningProjects} running)`)
-    lines.push(`- Failed deployments: ${failedDeployments}`)
+    lines.push(
+      wordpressOnly
+        ? `- Installs or settings changes that did not finish: ${failedDeployments}`
+        : `- Failed deployments: ${failedDeployments}`
+    )
     if (recentLogs.length > 0) {
       lines.push('- Recent activity:')
       for (const log of recentLogs) {
@@ -263,18 +276,22 @@ export async function POST(request: Request) {
     }
 
     // Open the caller's own session (or start one). Someone else's id is a 404.
-    const opened = openSession(decoded.userId, providedSessionId || undefined, SYSTEM_PROMPT)
+    const { systemPrompt, wordpressOnly } = await promptFor(decoded)
+    const opened = openSession(decoded.userId, providedSessionId || undefined, systemPrompt)
     if (!opened.ok) {
       return NextResponse.json({ error: 'Conversation not found' }, { status: 404 })
     }
     const sessionId = opened.sessionId
     appendMessage(decoded.userId, sessionId, { role: 'user', content: message.trim() })
-    const history = getHistory(decoded.userId, sessionId) ?? opened.history
+    const stored = getHistory(decoded.userId, sessionId) ?? opened.history
+    // history[0] is the system prompt: use the current one, so a session
+    // that started before the account changed is not stuck with the old one.
+    const history = stored.length ? [{ ...stored[0], content: systemPrompt }, ...stored.slice(1)] : stored
 
     // ── RAG: Retrieve relevant user data via semantic search ─────────────
     // For queries about "my projects", "deployments", "what failed", etc.,
     // we pull the user's actual data and inject it as context for the LLM.
-    const userContext = await retrieveUserContext(decoded.userId, message)
+    const userContext = await retrieveUserContext(decoded.userId, message, wordpressOnly)
 
     // Build the augmented message: prepend context to the latest user message
     const augmentedHistory = userContext
@@ -300,14 +317,14 @@ export async function POST(request: Request) {
           content: m.content,
         }))
         aiResponse =
-          (await claudeReply(SYSTEM_PROMPT, turns)) ||
-          offlineReply(await getUserSummary(decoded.userId))
+          (await claudeReply(systemPrompt, turns)) ||
+          offlineReply(await getUserSummary(decoded.userId, wordpressOnly))
       } catch (err) {
         // Log the status only: never the request, which holds account data.
         const status = err instanceof Anthropic.APIError ? err.status : undefined
         console.error('[assistant] Claude request failed:', status ?? (err instanceof Error ? err.name : 'error'))
         aiAvailable = false
-        aiResponse = offlineReply(await getUserSummary(decoded.userId))
+        aiResponse = offlineReply(await getUserSummary(decoded.userId, wordpressOnly))
       }
     } else if (aiAvailable) {
       try {
@@ -320,10 +337,10 @@ export async function POST(request: Request) {
       } catch (err) {
         console.error('[assistant] AI provider failed:', err instanceof Error ? err.message : err)
         aiAvailable = false
-        aiResponse = offlineReply(await getUserSummary(decoded.userId))
+        aiResponse = offlineReply(await getUserSummary(decoded.userId, wordpressOnly))
       }
     } else {
-      aiResponse = offlineReply(await getUserSummary(decoded.userId))
+      aiResponse = offlineReply(await getUserSummary(decoded.userId, wordpressOnly))
     }
 
     appendMessage(decoded.userId, sessionId, { role: 'assistant', content: aiResponse })

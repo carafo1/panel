@@ -388,7 +388,7 @@ export function SiteOverview({
           <DetailRow label="Created">{formatDate(project.createdAt)}</DetailRow>
           {pipeline && isGitSourced(project) && (
             <DetailRow label="Auto-deploy">
-              {project.autoDeploy ? 'On' : 'Off'}{' '}
+              {project.rollbackPin ? 'Paused after a rollback' : project.autoDeploy ? 'On' : 'Off'}{' '}
               <Button variant="link" className="h-auto p-0 text-sm" onClick={() => onNavigate('advanced', 'settings')}>
                 Change
               </Button>

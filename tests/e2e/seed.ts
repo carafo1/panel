@@ -15,7 +15,7 @@
 import { mkdirSync, rmSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import bcrypt from 'bcryptjs'
-import { ADMIN, PLAIN_ADMIN, CUSTOMER, OTHER_TENANT, PLAN, SITE, WEBHOOK_CUSTOMER } from './fixtures'
+import { ADMIN, PLAIN_ADMIN, CUSTOMER, GIT_CUSTOMER, OTHER_TENANT, PLAN, SITE, WEBHOOK_CUSTOMER } from './fixtures'
 import { E2E_DB_FILE, E2E_DIR, e2eEnv } from './env'
 
 const DAY = 24 * 60 * 60 * 1000
@@ -74,7 +74,7 @@ export async function seed(): Promise<void> {
       },
     })
 
-    for (const u of [CUSTOMER, OTHER_TENANT, WEBHOOK_CUSTOMER]) {
+    for (const u of [CUSTOMER, OTHER_TENANT, WEBHOOK_CUSTOMER, GIT_CUSTOMER]) {
       await db.user.create({
         data: {
           id: u.id,
@@ -187,6 +187,49 @@ export async function seed(): Promise<void> {
         deployPath: '/opt/apsamo/sites/other-tenant-shop',
       },
     })
+
+    // Built from Git, on the (simulated) e2e server, with a replaced and a
+    // live deployment (see GIT_CUSTOMER): the rollback spec.
+    await db.project.create({
+      data: {
+        id: GIT_CUSTOMER.projectId,
+        userId: GIT_CUSTOMER.id,
+        serverId: 'e2e-server',
+        name: GIT_CUSTOMER.projectName,
+        slug: 'gary-docs-site',
+        framework: 'static',
+        stack: 'static',
+        deploymentMethod: 'static',
+        deploymentSource: 'git',
+        sourceProvider: 'github',
+        repoUrl: 'https://github.com/gary-example/docs-site.git',
+        sourceBranch: 'main',
+        sourceCommit: GIT_CUSTOMER.liveCommit,
+        autoDeploy: true,
+        status: 'running',
+        subdomain: 'gary-docs-site.apsamo.test',
+        deployPath: '/opt/apsamo/sites/gary-docs-site',
+      },
+    })
+    for (const [commit, status, hoursAgo] of [
+      [GIT_CUSTOMER.oldCommit, 'superseded', 30],
+      [GIT_CUSTOMER.liveCommit, 'live', 6],
+    ] as const) {
+      const at = new Date(now - hoursAgo * 3600_000)
+      await db.deployment.create({
+        data: {
+          projectId: GIT_CUSTOMER.projectId,
+          userId: GIT_CUSTOMER.id,
+          status,
+          commit,
+          branch: 'main',
+          triggeredBy: 'user',
+          duration: 42,
+          buildLog: 'Seeded deployment',
+          createdAt: at,
+        },
+      })
+    }
 
     // WordPress only, plus an existing webhook (see WEBHOOK_CUSTOMER).
     await db.project.create({
