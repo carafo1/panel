@@ -65,6 +65,27 @@ describe('WordPress tools', () => {
     expect(body.adminUrl).toContain('/wp-admin/')
   })
 
+  it('remembers the last reading, reads again on ?fresh=1 and after any change', async () => {
+    const wpGetFresh = (u: U) => wp.GET(authed(u.token, `/api/hosting/${wpSite}/wordpress?fresh=1`), params({ id: wpSite }))
+    const first = await (await wpGetFresh(owner)).json()
+    expect(first.cached).toBe(false)
+    expect(Date.parse(first.checkedAt)).toBeGreaterThan(0)
+
+    const again = await (await wpGet(owner)).json()
+    expect(again.cached).toBe(true)
+    expect(again.checkedAt).toBe(first.checkedAt)
+    // Access is still checked on every read, remembered or not.
+    expect([403, 404]).toContain((await wpGet(outsider)).status)
+
+    expect((await wpGetFresh(owner)).status).toBe(200)
+    expect((await wpPost(owner, { action: 'maintenance_on' })).status).toBe(200)
+    const after = await (await wpGet(owner)).json()
+    expect(after.cached).toBe(false)
+    expect(after.maintenance).toBe(true)
+    expect((await wpPost(owner, { action: 'maintenance_off' })).status).toBe(200)
+    expect((await (await wpGet(owner)).json()).maintenance).toBe(false)
+  })
+
   it('installs, activates, deactivates and deletes a plugin', async () => {
     expect((await wpPost(owner, { action: 'plugin_install', slug: 'woocommerce', activate: true })).status).toBe(200)
     let plugins = (await (await wpGet(owner)).json()).plugins as Array<{ name: string; status: string }>

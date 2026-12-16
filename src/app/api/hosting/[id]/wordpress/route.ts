@@ -3,7 +3,7 @@ import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
 import { requireProjectAccess } from '@/lib/project-access'
 import { logAudit } from '@/lib/audit'
 import {
-  getWordPressOverview,
+  readWordPressOverview,
   runWordPressAction,
   wpActionPermission,
   WP_ACTIONS,
@@ -13,6 +13,7 @@ import {
 
 /**
  * GET  /api/hosting/[id]/wordpress   core, plugins, themes, maintenance/debug state
+ *      ?fresh=1 reads WordPress now instead of returning a reading from the last 30 minutes
  * POST /api/hosting/[id]/wordpress   { action, slug?, activate?, from?, to?, dryRun?, user? }
  *
  * WordPress management via WP-CLI (lib/vps/wordpress.ts). Reading needs
@@ -38,7 +39,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     const { id } = await params
     const access = await requireProjectAccess(decoded, id, 'view')
     if (!access.ok) return access.response
-    return NextResponse.json(await getWordPressOverview(id), { headers: { 'Cache-Control': 'no-store' } })
+    // ?fresh=1 reads WordPress now; otherwise a reading from the last 30 minutes may be returned (cached: true).
+    const fresh = new URL(request.url).searchParams.get('fresh') === '1'
+    return NextResponse.json(await readWordPressOverview(id, { fresh }), { headers: { 'Cache-Control': 'no-store' } })
   } catch (error) {
     return failure(error, '[wordpress] GET failed:')
   }

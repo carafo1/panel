@@ -212,6 +212,27 @@ describe('passwords', () => {
   })
 })
 
+describe('name and email', () => {
+  it('changes the only administrator\'s email and name, and keeps the panel\'s copy in step', async () => {
+    const res = await act(owner, { action: 'user_update', userId: 1, email: 'owner-new@example.test', displayName: 'Site Owner' })
+    expect(res.status).toBe(200)
+    const users = await (await list(owner)).json()
+    const admin = users.users.find((u: { id: number }) => u.id === 1)
+    expect(admin).toMatchObject({ email: 'owner-new@example.test', displayName: 'Site Owner' })
+    const row = await db.project.findUnique({ where: { id: site }, select: { wpAdminEmail: true, wpAdminUser: true } })
+    if (row!.wpAdminUser === admin.login) expect(row!.wpAdminEmail).toBe('owner-new@example.test')
+  })
+
+  it('refuses a bad email, an empty change and an email another user has', async () => {
+    expect((await act(owner, { action: 'user_update', userId: 1, email: 'not-an-email' })).status).toBe(400)
+    expect((await act(owner, { action: 'user_update', userId: 1, email: '-x@example.test' })).status).toBe(400)
+    expect((await act(owner, { action: 'user_update', userId: 1 })).status).toBe(400)
+    const users = await (await list(owner)).json()
+    const other = users.users.find((u: { id: number }) => u.id !== 1)
+    if (other) expect((await act(owner, { action: 'user_update', userId: 1, email: other.email })).status).toBe(422)
+  })
+})
+
 describe('removing users', () => {
   it('requires a different, existing user to receive the content', async () => {
     const tom = await byLogin('tom')
@@ -317,7 +338,7 @@ describe('refusals and permissions', () => {
   it('every change is audited, without any password or sign-in token', async () => {
     const rowsAudit = await db.auditLog.findMany({ where: { resourceId: site, action: { startsWith: 'project.wordpress.user_' } } })
     const actions = new Set(rowsAudit.map((r) => r.action))
-    for (const a of ['user_create', 'user_set_role', 'user_set_password', 'user_delete', 'user_sign_in']) expect(actions.has(`project.wordpress.${a}`)).toBe(true)
+    for (const a of ['user_create', 'user_set_role', 'user_set_password', 'user_update', 'user_delete', 'user_sign_in']) expect(actions.has(`project.wordpress.${a}`)).toBe(true)
     expect(secrets.length).toBeGreaterThan(10)
     const all = JSON.stringify(rowsAudit)
     for (const s of secrets) expect(all).not.toContain(s)

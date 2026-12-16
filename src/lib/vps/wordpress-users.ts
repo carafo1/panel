@@ -39,6 +39,7 @@ import {
   buildParallelWpScript,
   SiteToolError,
   WP_USER_ACTIONS,
+  forgetWordPressOverview,
   type WpUserAction,
   type Site,
 } from './wordpress'
@@ -316,6 +317,17 @@ export function buildSetRoleScript(id: number, role: string): string {
 
 export function buildSetPasswordScript(id: number, password: string): string {
   return `wp user update ${id} --user_pass=${shellQuote(password)} --skip-email`
+}
+
+/** Name and / or email of an existing user. --skip-email: WordPress does not mail the old address. */
+export function buildUpdateDetailsScript(id: number, d: { email?: string; displayName?: string }): string {
+  if (!d.email && !d.displayName) throw new SiteToolError('Change the name or the email address first.')
+  return (
+    `wp user update ${id}` +
+    (d.email ? ` --user_email=${shellQuote(d.email)}` : '') +
+    (d.displayName ? ` --display_name=${shellQuote(d.displayName)}` : '') +
+    ' --skip-email'
+  )
 }
 
 export function buildDeleteScript(id: number, reassignTo: number): string {
@@ -611,8 +623,10 @@ export async function runWordPressUserAction(projectId: string, input: WpUserAct
     throw new SiteToolError('The user receiving the content cannot be the user being removed.')
   }
   const login = a === 'user_create' ? needNewLogin(input.login) : ''
-  const email = a === 'user_create' ? needEmail(input.email) : ''
-  const displayName = a === 'user_create' ? needDisplayName(input.displayName) : undefined
+  const updateEmail = a === 'user_update' && input.email !== undefined && input.email !== null && input.email !== ''
+  const email = a === 'user_create' || updateEmail ? needEmail(input.email) : ''
+  const displayName = a === 'user_create' || a === 'user_update' ? needDisplayName(input.displayName) : undefined
+  if (a === 'user_update' && !email && !displayName) throw new SiteToolError('Change the name or the email address first.')
   const roleKey = a === 'user_create' || a === 'user_set_role' ? needRoleKey(input.role) : ''
   const wantsPassword = a === 'user_create' || a === 'user_set_password'
   const typed = wantsPassword && input.password !== undefined && input.password !== null && input.password !== ''
@@ -651,6 +665,13 @@ export async function runWordPressUserAction(projectId: string, input: WpUserAct
       script = buildSetPasswordScript(userId, password)
       message = typed ? `New password set for ${target.login}.` : `New password set for ${target.login}. Copy it now — it is not shown again.`
       Object.assign(audit, { wpUserId: userId, login: target.login, passwordSource: typed ? 'typed' : 'generated' })
+      break
+    }
+    case 'user_update': {
+      target = needUser(state, userId)
+      script = buildUpdateDetailsScript(userId, { email: email || undefined, displayName })
+      message = `Details of ${target.login} saved.`
+      Object.assign(audit, { wpUserId: userId, login: target.login, emailChanged: !!email, nameChanged: !!displayName })
       break
     }
     case 'user_delete': {
@@ -695,6 +716,10 @@ export async function runWordPressUserAction(projectId: string, input: WpUserAct
   if (a === 'user_set_password' && target && project.wpAdminUser && target.login === project.wpAdminUser) {
     await db.project.update({ where: { id: projectId }, data: { wpAdminPassword: encrypt(password) } })
   }
+  // ...and of its admin email, shown on the site's overview.
+  if (a === 'user_update' && email && target && project.wpAdminUser && target.login === project.wpAdminUser) {
+    await db.project.update({ where: { id: projectId }, data: { wpAdminEmail: email } })
+  }
 
   let signInUrl: string | undefined
   if (signIn) {
@@ -705,6 +730,9 @@ export async function runWordPressUserAction(projectId: string, input: WpUserAct
     }
     signInUrl = `${base.replace(/\/+$/, '')}/wp-login.php?${WP_SSO_QUERY_ARG}=${signIn.token}`
   }
+
+  // The WordPress tab lists the administrators: read them again next time.
+  if (a !== 'user_sign_in') forgetWordPressOverview(projectId)
 
   return {
     ok: true,
@@ -743,6 +771,15 @@ function applyDemo(
       return undefined
     case 'user_set_password':
       return undefined
+    case 'user_update': {
+      const u = find(v.userId)!
+      if (v.email && s.users.some((o) => o.id !== u.id && o.email.toLowerCase() === v.email.toLowerCase())) {
+        throw new SiteToolError('WordPress said: Error: Sorry, that email address is already used!', 422)
+      }
+      if (v.email) u.email = v.email
+      if (v.displayName) u.displayName = v.displayName
+      return undefined
+    }
     case 'user_delete':
       s.users.splice(s.users.indexOf(find(v.userId)!), 1)
       return undefined

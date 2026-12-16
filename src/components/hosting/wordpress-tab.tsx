@@ -8,7 +8,7 @@
  * (wordpress-auto-updates.tsx).
  * Backed by /api/hosting/[id]/wordpress (WP-CLI on the server).
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Loader2,
   RefreshCw,
@@ -68,11 +68,23 @@ interface Overview {
   themes: Ext[]
   admins: Array<{ user_login: string; user_email: string }>
   problem: string | null
+  /** When WordPress was read (ISO). */
+  checkedAt?: string
+  /** A remembered reading: a fresh one is fetched behind it. */
+  cached?: boolean
 }
 interface ActionResult {
   message: string
   password?: string
   replacements?: number
+}
+
+/** "just now", "4 min ago", "2 h ago". */
+function checkedAgo(iso: string): string {
+  const min = Math.floor((Date.now() - new Date(iso).getTime()) / 60_000)
+  if (!Number.isFinite(min) || min < 1) return 'just now'
+  if (min < 60) return `${min} min ago`
+  return `${Math.floor(min / 60)} h ago`
 }
 
 async function call<T>(url: string, init?: RequestInit): Promise<T> {
@@ -96,14 +108,35 @@ export function WordPressTab({ projectId }: { projectId: string }) {
   const [srPreview, setSrPreview] = useState<number | null>(null)
   const [newPassword, setNewPassword] = useState<{ user: string; password: string } | null>(null)
 
-  const load = useCallback(async () => {
-    setError(null)
-    try {
-      setData(await call<Overview>(base))
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not load WordPress details')
-    }
-  }, [base])
+  // Shows the panel's last reading at once (if there is one), then reads
+  // WordPress again behind it: a full read boots WordPress several times and
+  // asks wordpress.org for updates, which takes 10–60 seconds.
+  const [refreshing, setRefreshing] = useState(false)
+  const loadSeq = useRef(0)
+  const load = useCallback(
+    async (fresh = false) => {
+      const seq = ++loadSeq.current
+      setError(null)
+      try {
+        const first = await call<Overview>(fresh ? `${base}?fresh=1` : base)
+        if (seq !== loadSeq.current) return
+        setData(first)
+        if (!first.cached) return
+        setRefreshing(true)
+        try {
+          const now = await call<Overview>(`${base}?fresh=1`)
+          if (seq === loadSeq.current) setData(now)
+        } catch (e) {
+          if (seq === loadSeq.current) toast.error(e instanceof Error ? `Could not refresh: ${e.message}` : 'Could not refresh WordPress details')
+        } finally {
+          if (seq === loadSeq.current) setRefreshing(false)
+        }
+      } catch (e) {
+        if (seq === loadSeq.current) setError(e instanceof Error ? e.message : 'Could not load WordPress details')
+      }
+    },
+    [base]
+  )
   useEffect(() => {
     void load()
   }, [load])
@@ -115,7 +148,7 @@ export function WordPressTab({ projectId }: { projectId: string }) {
     try {
       const r = await call<ActionResult>(base, { method: 'POST', body: JSON.stringify(body) })
       if (!r.password) toast.success(r.message)
-      if (opts.reload !== false) await load()
+      if (opts.reload !== false) await load(true)
       return r
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Action failed')
@@ -136,7 +169,7 @@ export function WordPressTab({ projectId }: { projectId: string }) {
             <span className="flex items-center gap-2">
               <AlertTriangle className="size-4" /> {error}
             </span>
-            <Button size="sm" variant="outline" onClick={() => void load()}>
+            <Button size="sm" variant="outline" onClick={() => void load(true)}>
               Retry
             </Button>
           </div>
@@ -201,7 +234,8 @@ export function WordPressTab({ projectId }: { projectId: string }) {
                   {spin(k('activate'), Power)} <span className="ms-1.5">Activate</span>
                 </Button>
               )}
-              {!(kind === 'theme' && active) && (
+              {/* Must-use plugins and drop-ins are not deletable through WordPress (and the Apsamo ones are managed by the panel). */}
+              {!(kind === 'theme' && active) && x.status !== 'must-use' && x.status !== 'dropin' && (
                 <Button
                   size="sm"
                   variant="ghost"
@@ -235,6 +269,17 @@ export function WordPressTab({ projectId }: { projectId: string }) {
               {data.coreVersion ? `WordPress ${data.coreVersion}` : 'WordPress'}
               {data.siteUrl ? ` · ${data.siteUrl}` : ''}
             </CardDescription>
+            {data.checkedAt && (
+              <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground" aria-live="polite">
+                {refreshing ? (
+                  <>
+                    <Loader2 className="size-3 animate-spin" aria-hidden /> Checking WordPress for changes and updates…
+                  </>
+                ) : (
+                  <>Checked {checkedAgo(data.checkedAt)}</>
+                )}
+              </p>
+            )}
           </div>
           <div className="flex flex-wrap gap-2">
             {data.adminUrl && (
@@ -244,8 +289,8 @@ export function WordPressTab({ projectId }: { projectId: string }) {
                 </a>
               </Button>
             )}
-            <Button size="sm" variant="ghost" onClick={() => void load()} disabled={!!busy} aria-label="Refresh">
-              <RefreshCw className="size-4" />
+            <Button size="sm" variant="ghost" onClick={() => void load(true)} disabled={!!busy || refreshing} aria-label="Check WordPress again">
+              <RefreshCw className={`size-4${refreshing ? ' animate-spin' : ''}`} />
             </Button>
           </div>
         </div>

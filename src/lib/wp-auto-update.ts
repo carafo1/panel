@@ -47,7 +47,7 @@ import { isWordPressSite } from '@/lib/site-type'
 import { siteHostname } from '@/lib/site-address'
 import { BACKUP_MAX_ATTEMPTS_PER_DAY, BACKUP_WINDOW_END_HOUR, BACKUP_WINDOW_START_HOUR } from '@/lib/vps/scheduled-backups'
 import type { BackupResult, BackupType, RestoreResult } from '@/lib/vps/backups'
-import { loadSite, SiteToolError, type Site } from '@/lib/vps/wordpress'
+import { forgetWordPressOverview, loadSite, SiteToolError, type Site } from '@/lib/vps/wordpress'
 import {
   applyUpdates as realApplyUpdates,
   checkHealth as realCheckHealth,
@@ -482,6 +482,7 @@ export async function runAutoUpdateForSite(
       backupId?: string | null
       paused?: boolean
     }): Promise<RunOutcome> => {
+      forgetWordPressOverview(projectId)
       const message = clean(r.message)
       const changes = r.changes ?? []
       await db.wpAutoUpdateRun.update({
