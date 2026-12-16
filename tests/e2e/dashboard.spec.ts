@@ -9,7 +9,8 @@ import { OTHER_TENANT, SITE } from './fixtures'
 /**
  * Sidebar label → the title the top bar shows for it. The seeded customer's
  * only website is WordPress, so Deployments, GitHub, Pipelines and Webhooks
- * are not in their menu (menu-visibility.spec.ts covers the other cases).
+ * are not in their menu (menu-visibility.spec.ts covers the other cases), and
+ * no traffic has been collected for it yet, so neither is Analytics.
  */
 const SECTIONS: Array<[label: string, title: string]> = [
   ['Overview', 'Dashboard'],
@@ -18,7 +19,6 @@ const SECTIONS: Array<[label: string, title: string]> = [
   ['Domains', 'Domains'],
   ['Billing', 'Billing'],
   ['Teams', 'Teams'],
-  ['Analytics', 'Analytics'],
   ['Monitoring', 'Monitoring'],
   ['Support', 'Support'],
   ['Settings', 'Settings'],
