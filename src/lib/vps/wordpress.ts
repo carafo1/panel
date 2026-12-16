@@ -57,6 +57,37 @@ export interface WpExtension {
   version: string
   update: string // available | none
   update_version: string
+  /** Switched off when the site moved here (folder renamed); never offered for update. */
+  switchedOffByMove?: boolean
+}
+
+/**
+ * Plugins the migration switched off by renaming their folder to
+ * `<slug>.apsamo-disabled` (lib/migration/wordpress disableCaching: caching
+ * plugins of the old host). They must never be updated: an update installs
+ * the plugin back under its original folder name, and because WordPress still
+ * lists it as active, it switches itself on again.
+ */
+export const MOVE_DISABLED_SUFFIX = '.apsamo-disabled'
+
+export function isSwitchedOffByMove(name: string): boolean {
+  return name.endsWith(MOVE_DISABLED_SUFFIX)
+}
+
+/** Plugins as listed by WP-CLI, with the switched-off ones marked and their updates hidden. */
+export function markSwitchedOffByMove(plugins: WpExtension[]): WpExtension[] {
+  return plugins.map((p) => (isSwitchedOffByMove(p.name) ? { ...p, update: 'none', update_version: '', switchedOffByMove: true } : p))
+}
+
+/**
+ * "Update all plugins", leaving out the ones switched off by the move. Pure
+ * (unit-tested). The names come from WP-CLI on the site at run time.
+ */
+export function buildUpdateAllPluginsScript(): string {
+  return [
+    `ex=$(wp plugin list --field=name --skip-plugins --skip-themes 2>/dev/null | grep -F ${shellQuote(MOVE_DISABLED_SUFFIX)} | tr '\\n' ',' | sed 's/,$//')`,
+    'if [ -n "$ex" ]; then wp plugin update --all --exclude="$ex"; else wp plugin update --all; fi',
+  ].join('\n')
 }
 
 export interface WpOverview {
@@ -142,6 +173,19 @@ export function wpActionPermission(action: WpAction | WpUserAction | 'user_list'
 
 const SLUG = /^[a-z0-9][a-z0-9_-]{0,99}$/
 const LOGIN = /^[A-Za-z0-9._@-]{1,60}$/
+
+/**
+ * The folder name of an installed plugin, as WP-CLI lists it. Wider than a
+ * wordpress.org slug: folders may contain dots (e.g. a plugin switched off by
+ * the move, "litespeed-cache.apsamo-disabled"). Never "..", never a path.
+ */
+const PLUGIN_NAME = /^[a-z0-9][a-z0-9_.-]{0,119}$/
+
+function needInstalledPlugin(name: string | undefined): string {
+  const s = (name || '').trim().toLowerCase()
+  if (!PLUGIN_NAME.test(s) || s.includes('..')) throw new SiteToolError('Choose a plugin from the list.')
+  return s
+}
 
 function needSlug(slug: string | undefined, what: 'plugin' | 'theme'): string {
   const s = (slug || '').trim().toLowerCase()
@@ -338,7 +382,7 @@ export async function getWordPressOverview(projectId: string): Promise<WpOvervie
       adminUrl: host ? `https://${host}/wp-admin/` : null,
       maintenance: s.maintenance,
       debug: s.debug,
-      plugins: s.plugins,
+      plugins: markSwitchedOffByMove(s.plugins),
       themes: s.themes,
       admins: [{ user_login: project.wpAdminUser || 'admin', user_email: project.wpAdminEmail || 'admin@example.com' }],
       problem: null,
@@ -383,7 +427,7 @@ export async function getWordPressOverview(projectId: string): Promise<WpOvervie
   }
   const updates = parseJsonArray<{ version: string }>(sections.update || '')
   const siteUrl = publicSiteUrl(sections.siteurl, host)
-  const plugins = parseJsonArray<WpExtension>(sections.plugins || '')
+  const plugins = markSwitchedOffByMove(parseJsonArray<WpExtension>(sections.plugins || ''))
   const coreVersion = (sections.core || '').trim() || null
 
   return {
@@ -500,14 +544,20 @@ async function runWordPressActionUncached(projectId: string, input: WpActionInpu
     case 'plugin_activate':
     case 'plugin_deactivate':
     case 'plugin_update': {
-      const s = needSlug(input.slug, 'plugin')
+      const s = needInstalledPlugin(input.slug)
       const op = a.split('_')[1]
+      if (op === 'update' && isSwitchedOffByMove(s)) {
+        throw new SiteToolError(
+          'This plugin was switched off when the site moved to Apsamo and is not updated: an update would switch it back on. Delete it if you no longer need it.',
+          409
+        )
+      }
       script = `wp plugin ${op} ${shellQuote(s)}`
       message = `Plugin ${s} ${op === 'update' ? 'updated' : op + 'd'}.`
       break
     }
     case 'plugin_delete': {
-      const s = needSlug(input.slug, 'plugin')
+      const s = needInstalledPlugin(input.slug)
       script = `wp plugin deactivate ${shellQuote(s)} >/dev/null 2>&1; wp plugin delete ${shellQuote(s)}`
       message = `Plugin ${s} deleted.`
       break
@@ -519,7 +569,7 @@ async function runWordPressActionUncached(projectId: string, input: WpActionInpu
       break
     }
     case 'plugins_update_all':
-      script = 'wp plugin update --all'
+      script = buildUpdateAllPluginsScript()
       message = 'All plugins updated.'
       break
     case 'theme_activate':
@@ -637,7 +687,7 @@ function applyDemo(projectId: string, input: WpActionInput): { replacements?: nu
       break
     }
     case 'plugins_update_all':
-      for (const x of s.plugins) if (x.update === 'available') Object.assign(x, { version: x.update_version, update: 'none', update_version: '' })
+      for (const x of s.plugins) if (x.update === 'available' && !isSwitchedOffByMove(x.name)) Object.assign(x, { version: x.update_version, update: 'none', update_version: '' })
       break
     case 'plugin_delete':
     case 'theme_delete': {

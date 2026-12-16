@@ -55,6 +55,8 @@ interface Ext {
   version: string
   update: string
   update_version: string
+  /** Switched off when the site moved here; never offered for update. */
+  switchedOffByMove?: boolean
 }
 interface Overview {
   demo: boolean
@@ -209,8 +211,15 @@ export function WordPressTab({ projectId }: { projectId: string }) {
                     Update to {x.update_version}
                   </Badge>
                 )}
+                {x.switchedOffByMove && <Badge variant="secondary">Switched off by the move</Badge>}
               </div>
               <p className="font-mono text-xs text-muted-foreground">{x.name}</p>
+              {x.switchedOffByMove && (
+                <p className="mt-1 max-w-prose text-xs text-muted-foreground">
+                  A caching plugin from your previous host, switched off when the site moved to Apsamo. It is not updated, because an
+                  update would switch it back on. Delete it if you no longer need it.
+                </p>
+              )}
             </div>
             <div className="flex flex-wrap gap-1.5">
               {x.update === 'available' && (
@@ -344,7 +353,12 @@ export function WordPressTab({ projectId }: { projectId: string }) {
         </div>
 
         {/* Nightly automatic updates (backed up first, checked after) */}
-        <WordPressAutoUpdates projectId={projectId} plugins={data.plugins.map((p) => ({ name: p.name, title: p.title }))} />
+        <WordPressAutoUpdates
+          projectId={projectId}
+          plugins={data.plugins
+            .filter((p) => p.status !== 'must-use' && p.status !== 'dropin' && !p.switchedOffByMove)
+            .map((p) => ({ name: p.name, title: p.title }))}
+        />
 
         {/* Plugins */}
         <section className="space-y-2">

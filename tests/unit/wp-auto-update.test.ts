@@ -136,6 +136,14 @@ describe('update plan', () => {
     expect(computeUpdatePlan({ ...on, themes: true }, inventory()).themes).toEqual(['twentytwentyfour'])
   })
 
+  // Found on a staging copy of a moved site: updating a caching plugin the move
+  // had switched off (folder renamed) reinstalled it under its own name, active.
+  it('never updates a plugin switched off by the move, not even when chosen', () => {
+    const inv = inventory({ plugins: [ext('litespeed-cache.apsamo-disabled', '7.9.2', '7.9.5'), ext('woocommerce', '9.1.0', '9.2.0')] })
+    expect(computeUpdatePlan(on, inv).plugins).toEqual(['woocommerce'])
+    expect(computeUpdatePlan({ ...on, plugins: 'selected', pluginList: ['litespeed-cache.apsamo-disabled'] }, inv).plugins).toEqual([])
+  })
+
   it('is empty when nothing selected has an update', () => {
     const plan = computeUpdatePlan({ ...on, core: false, plugins: 'selected', pluginList: ['hello-dolly'] }, inventory())
     expect(planIsEmpty(plan)).toBe(true)
