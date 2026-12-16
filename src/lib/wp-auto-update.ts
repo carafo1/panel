@@ -47,7 +47,7 @@ import { isWordPressSite } from '@/lib/site-type'
 import { siteHostname } from '@/lib/site-address'
 import { BACKUP_MAX_ATTEMPTS_PER_DAY, BACKUP_WINDOW_END_HOUR, BACKUP_WINDOW_START_HOUR } from '@/lib/vps/scheduled-backups'
 import type { BackupResult, BackupType, RestoreResult } from '@/lib/vps/backups'
-import { forgetWordPressOverview, loadSite, SiteToolError, type Site } from '@/lib/vps/wordpress'
+import { forgetWordPressOverview, isSwitchedOffByMove, loadSite, SiteToolError, type Site } from '@/lib/vps/wordpress'
 import {
   applyUpdates as realApplyUpdates,
   checkHealth as realCheckHealth,
@@ -202,7 +202,8 @@ export function computeUpdatePlan(settings: AutoUpdateSettings, inv: WpInventory
   const minor = settings.core
     ? inv.coreUpdates.filter((v) => isMinorCoreUpdate(inv.coreVersion, v)).sort((a, b) => compareVersions(b, a))[0] ?? null
     : null
-  const pluginsWithUpdate = inv.plugins.filter((p) => p.update === 'available' && SLUG.test(p.name))
+  // Never a plugin switched off by the move: updating it would switch it back on.
+  const pluginsWithUpdate = inv.plugins.filter((p) => p.update === 'available' && SLUG.test(p.name) && !isSwitchedOffByMove(p.name))
   const plugins =
     settings.plugins === 'all'
       ? pluginsWithUpdate.map((p) => p.name)
