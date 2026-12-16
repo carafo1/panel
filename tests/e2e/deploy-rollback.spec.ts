@@ -41,7 +41,8 @@ test('roll back to a replaced deployment: dialog, progress, live, auto-deploy pa
   await dialog.getByRole('button', { name: `Roll back to ${short(GIT_CUSTOMER.oldCommit)}` }).click()
 
   // The new rollback deployment opens with the usual progress view.
-  await expect(page.getByText('Rollback started')).toBeVisible()
+  // exact: the build log also says "↩️ Rollback started by …" once it streams in.
+  await expect(page.getByText('Rollback started', { exact: true })).toBeVisible()
   const meta = page.getByRole('main')
   await expect(meta.getByText('Deployment Metadata')).toBeVisible()
   await expect(meta.getByText('Rollback', { exact: true }).first()).toBeVisible()
