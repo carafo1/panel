@@ -14,10 +14,13 @@
  * are mapped to their WinAnsi bytes; anything the standard fonts cannot draw
  * is left out rather than written as garbage.
  */
-import type { InvoiceDocument, InvoiceTone } from '@/lib/invoice-document'
+import type { InvoiceDocument, InvoiceTone, ServiceKind } from '@/lib/invoice-document'
+import type { PdfImage } from '@/lib/pdf-image'
 
-export const PAGE_W = 595.28 // A4 @ 72dpi
-export const PAGE_H = 841.89
+// A5 portrait at 72 dpi (148 × 210 mm): an invoice that reads well on paper
+// and on a phone without the empty space of A4.
+export const PAGE_W = 419.53
+export const PAGE_H = 595.28
 
 // ── Text encoding ──────────────────────────────────────────────────────────
 
@@ -118,6 +121,7 @@ export interface TextOpts {
 
 export class PdfBuilder {
   private pages: string[][] = [[]]
+  private images: PdfImage[] = []
 
   private get ops(): string[] {
     return this.pages[this.pages.length - 1]
@@ -200,11 +204,30 @@ export class PdfBuilder {
     return this
   }
 
+  /** Draw an image with its top-left corner at (x, y), `w` × `h` points. */
+  image(img: PdfImage, x: number, y: number, w: number, h: number): this {
+    let i = this.images.indexOf(img)
+    if (i < 0) i = this.images.push(img) - 1
+    this.ops.push(`q ${w.toFixed(2)} 0 0 ${h.toFixed(2)} ${x.toFixed(2)} ${(PAGE_H - y - h).toFixed(2)} cm /Im${i + 1} Do Q`)
+    return this
+  }
+
   /** Serialise to a complete PDF file. */
   build(): Buffer {
     const n = this.pages.length
     const fontRegular = 3 + n * 2
     const fontBold = fontRegular + 1
+    // Images follow the fonts: each is an XObject plus, when it has
+    // transparency, a greyscale soft mask right after it.
+    const imageIds: number[] = []
+    let next = fontBold + 1
+    for (const img of this.images) {
+      imageIds.push(next)
+      next += img.alpha ? 2 : 1
+    }
+    const xobjects = imageIds.length
+      ? ` /XObject << ${imageIds.map((id, i) => `/Im${i + 1} ${id} 0 R`).join(' ')} >>`
+      : ''
     const objects: string[] = [
       '<< /Type /Catalog /Pages 2 0 R >>',
       `<< /Type /Pages /Kids [${this.pages.map((_, i) => `${3 + i * 2} 0 R`).join(' ')}] /Count ${n} >>`,
@@ -213,7 +236,7 @@ export class PdfBuilder {
       const content = ops.join('\n')
       objects.push(
         `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_W} ${PAGE_H}] ` +
-          `/Resources << /Font << /F1 ${fontRegular} 0 R /F2 ${fontBold} 0 R >> >> /Contents ${4 + i * 2} 0 R >>`,
+          `/Resources << /Font << /F1 ${fontRegular} 0 R /F2 ${fontBold} 0 R >>${xobjects} >> /Contents ${4 + i * 2} 0 R >>`,
         `<< /Length ${Buffer.byteLength(content, 'latin1')} >>\nstream\n${content}\nendstream`
       )
     })
@@ -221,6 +244,18 @@ export class PdfBuilder {
       '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
       '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>'
     )
+    this.images.forEach((img, i) => {
+      const dims = `/Width ${img.width} /Height ${img.height} /BitsPerComponent 8 /Filter /FlateDecode`
+      const smask = img.alpha ? ` /SMask ${imageIds[i] + 1} 0 R` : ''
+      objects.push(
+        `<< /Type /XObject /Subtype /Image ${dims} /ColorSpace /DeviceRGB${smask} /Length ${img.rgb.length} >>\nstream\n${img.rgb.toString('latin1')}\nendstream`
+      )
+      if (img.alpha) {
+        objects.push(
+          `<< /Type /XObject /Subtype /Image ${dims} /ColorSpace /DeviceGray /Length ${img.alpha.length} >>\nstream\n${img.alpha.toString('latin1')}\nendstream`
+        )
+      }
+    })
 
     let out = '%PDF-1.4\n%\xE2\xE3\xCF\xD3\n'
     const offsets: number[] = []
@@ -238,7 +273,20 @@ export class PdfBuilder {
   }
 }
 
-// ── Invoice layout ─────────────────────────────────────────────────────────
+// ── Invoice layout (A5 portrait) ───────────────────────────────────────────
+//
+//   ┌──────────────── tinted band ────────────────┐
+//   │ INVOICE                              [logo] │
+//   │ Company, address, email            [STATUS] │
+//   └─────────────────────────────────────────────┘
+//   BILL TO                     Invoice #   INV-…
+//   Name / email                Date        …
+//                               Due date    …
+//   ┌ Service │ Details │ Qty │ Rate │ Amount ┐  (tinted header row)
+//   rows …
+//   Payment instructions          Subtotal / Total / Paid
+//   bank details, link            ▌Amount due  $20.48▐
+//   ─────────── footer: thanks · company · page x of n
 
 const C = {
   ink: '#0f172a',
@@ -246,9 +294,8 @@ const C = {
   muted: '#64748b',
   faint: '#94a3b8',
   line: '#e2e8f0',
-  soft: '#f8fafc',
   accent: '#4f46e5',
-  accentSoft: '#eef2ff',
+  tint: '#eef2ff',
 }
 
 const TONE: Record<InvoiceTone, { bg: string; fg: string }> = {
@@ -258,221 +305,281 @@ const TONE: Record<InvoiceTone, { bg: string; fg: string }> = {
   muted: { bg: '#f1f5f9', fg: '#475569' },
 }
 
-const L = 48 // left margin
-const R = PAGE_W - 48 // right edge
-const FOOTER_Y = PAGE_H - 46
-const CONTENT_BOTTOM = PAGE_H - 92
+/** Service label colours: hosting indigo, email teal, domain amber. */
+const KIND_COLOR: Record<ServiceKind, string> = {
+  hosting: '#4f46e5',
+  email: '#0f766e',
+  domain: '#b45309',
+  other: '#64748b',
+}
 
-/** Render an invoice document (lib/invoice-document) to a PDF. */
-export function renderInvoicePdf(doc: InvoiceDocument): Buffer {
+const M = 30 // page margin
+const L = M
+const R = PAGE_W - M
+const FOOTER_Y = PAGE_H - 30
+const CONTENT_BOTTOM = PAGE_H - 62
+
+// Table columns (x positions; numeric columns are right-aligned edges).
+const COL_SERVICE = L + 8
+const COL_DETAILS = L + 128
+const COL_QTY_R = R - 108
+const COL_RATE_R = R - 56
+const COL_AMOUNT_R = R - 8
+const SERVICE_W = COL_DETAILS - COL_SERVICE - 10
+const DETAILS_W = COL_QTY_R - 22 - COL_DETAILS
+
+/**
+ * Render an invoice document (lib/invoice-document) to an A5 portrait PDF.
+ * `logo` is the brand wordmark (lib/pdf-image loadInvoiceLogo); without it
+ * the header shows only the company name.
+ */
+export function renderInvoicePdf(doc: InvoiceDocument, opts: { logo?: PdfImage | null } = {}): Buffer {
   const p = new PdfBuilder()
   let y = 0
 
-  const pageTop = () => {
-    p.rect(0, 0, PAGE_W, 6, C.accent)
-    y = 40
+  const smallLabel = (x: number, yy: number, s: string) =>
+    p.text(x, yy, s.toUpperCase(), { size: 6.5, font: 'B', color: C.muted })
+
+  const tableHeader = () => {
+    p.rect(L, y, R - L, 19, C.tint, 3)
+    const ty = y + 12.5
+    p.text(COL_SERVICE, ty, 'Service', { size: 7.5, font: 'B', color: C.ink })
+    p.text(COL_DETAILS, ty, 'Details', { size: 7.5, font: 'B', color: C.ink })
+    p.textRight(COL_QTY_R, ty, 'Qty', { size: 7.5, font: 'B', color: C.ink })
+    p.textRight(COL_RATE_R, ty, 'Rate', { size: 7.5, font: 'B', color: C.ink })
+    p.textRight(COL_AMOUNT_R, ty, 'Amount', { size: 7.5, font: 'B', color: C.ink })
+    y += 19
   }
-  /** Start a new page when `needed` points would not fit; returns true when it did. */
-  const ensure = (needed: number, onNewPage?: () => void) => {
-    if (y + needed <= CONTENT_BOTTOM) return false
+
+  /** New page when `needed` points do not fit; the table header repeats if asked. */
+  const ensure = (needed: number, repeatHeader = false) => {
+    if (y + needed <= CONTENT_BOTTOM) return
     p.newPage()
-    pageTop()
-    p.text(L, y + 8, `${doc.title} ${doc.number} (continued)`, { size: 9, font: 'B', color: C.muted })
-    y += 28
-    onNewPage?.()
-    return true
+    y = M
+    p.text(L, y + 8, `${doc.title} ${doc.number} (continued)`, { size: 8, font: 'B', color: C.muted })
+    y += 22
+    if (repeatHeader) tableHeader()
   }
 
-  // ── Header ──────────────────────────────────────────────────────────
-  pageTop()
-  y = 62
-  p.text(L, y, doc.seller.name, { size: 18, font: 'B', color: C.ink })
-  p.textRight(R, y, doc.title.toUpperCase(), { size: 22, font: 'B', color: C.accent })
-  let ly = y + 16
-  const sellerLines = [...doc.seller.lines, doc.seller.domain, ...(doc.seller.email ? [doc.seller.email] : [])]
-  for (const line of sellerLines.slice(0, 7)) {
-    p.text(L, ly, line, { size: 8.5, color: C.muted })
-    ly += 11.5
+  // ── Header band ─────────────────────────────────────────────────────
+  const bandTop = 26
+  const pad = 16
+  const sellerLines = [...doc.seller.lines, ...(doc.seller.email ? [doc.seller.email] : [doc.seller.domain])].slice(0, 6)
+  const bandH = Math.max(92, 66 + sellerLines.length * 9.5 + 12)
+  p.rect(L, bandTop, R - L, bandH, C.tint, 6)
+
+  p.text(L + pad, bandTop + 36, doc.title.toUpperCase(), { size: doc.title === 'Invoice' ? 26 : 20, font: 'B', color: C.ink })
+  p.text(L + pad, bandTop + 58, doc.seller.name, { size: 9.5, font: 'B', color: C.ink })
+  let sy = bandTop + 70
+  for (const line of sellerLines) {
+    p.text(L + pad, sy, line, { size: 7, color: C.muted })
+    sy += 9.5
   }
-  p.textRight(R, y + 17, doc.number, { size: 10.5, font: 'B', color: C.body })
-  // Status badge
+
+  let rightY = bandTop + pad
+  if (opts.logo) {
+    const ratio = opts.logo.width / opts.logo.height
+    const lw = Math.min(112, 28 * ratio)
+    const lh = lw / ratio
+    p.image(opts.logo, R - pad - lw, rightY, lw, lh)
+    rightY += lh + 12
+  } else {
+    rightY += 6
+  }
   const badgeText = doc.status.label.toUpperCase()
-  const bw = textWidth(badgeText, 8, 'B') + 16
+  const bw = textWidth(badgeText, 7, 'B') + 14
   const tone = TONE[doc.status.tone]
-  p.rect(R - bw, y + 25, bw, 16, tone.bg, 8)
-  p.textCenter(R - bw / 2, y + 36, badgeText, { size: 8, font: 'B', color: tone.fg })
-  y = Math.max(ly, y + 48) + 14
+  p.rect(R - pad - bw, rightY, bw, 14, tone.bg, 7)
+  p.textCenter(R - pad - bw / 2, rightY + 9.6, badgeText, { size: 7, font: 'B', color: tone.fg })
 
-  // ── Summary band: bill to · dates · amount ──────────────────────────
-  const bandH = Math.max(78, 30 + doc.dates.length * 14)
-  p.rect(L, y, R - L, bandH, C.soft, 8)
-  const col1 = L + 16
-  const col2 = L + (R - L) * 0.38
-  const col3R = R - 16
-  const label = (x: number, yy: number, s: string, right = false) =>
-    right
-      ? p.textRight(x, yy, s.toUpperCase(), { size: 7.5, font: 'B', color: C.faint })
-      : p.text(x, yy, s.toUpperCase(), { size: 7.5, font: 'B', color: C.faint })
-  label(col1, y + 20, 'Billed to')
-  let by = y + 36
-  for (const s of wrapText(doc.billTo.name, col2 - col1 - 16, 10.5, 'B').slice(0, 2)) {
-    p.text(col1, by, s, { size: 10.5, font: 'B', color: C.ink })
-    by += 13
-  }
-  if (doc.billTo.email !== doc.billTo.name) p.text(col1, by, doc.billTo.email, { size: 9, color: C.muted })
+  y = bandTop + bandH + 22
 
-  let dy = y + 20
-  for (const d of doc.dates) {
-    p.text(col2, dy, d.label, { size: 8.5, color: C.muted })
-    p.text(col2 + 78, dy, d.value, { size: 8.5, font: 'B', color: C.body })
-    dy += 14
+  // ── Bill to · invoice details ───────────────────────────────────────
+  const top = y
+  smallLabel(L, y, 'Bill to')
+  y += 13
+  for (const s of wrapText(doc.billTo.name, 170, 10, 'B').slice(0, 2)) {
+    p.text(L, y, s, { size: 10, font: 'B', color: C.ink })
+    y += 12
   }
+  if (doc.billTo.email !== doc.billTo.name) {
+    p.text(L, y, doc.billTo.email, { size: 7.5, color: C.muted })
+    y += 10
+  }
+  const leftBottom = y
 
-  label(col3R, y + 20, doc.balanceDue ? 'Amount due' : doc.title === 'Credit note' ? 'Credit' : 'Total', true)
-  const headline = doc.balanceDue ?? doc.totals.find((t) => t.label === 'Total')?.value ?? ''
-  p.textRight(col3R, y + 44, headline, { size: 19, font: 'B', color: doc.balanceDue ? C.accent : C.ink })
-  if (doc.paidNote) p.textRight(col3R, y + 60, doc.paidNote, { size: 8.5, color: TONE.paid.fg })
-  else if (doc.balanceDue) {
-    const due = doc.dates.find((d) => d.label === 'Due')
-    if (due) p.textRight(col3R, y + 60, `Due ${due.value}`, { size: 8.5, color: doc.status.tone === 'overdue' ? TONE.overdue.fg : C.muted })
+  const meta: Array<[string, string]> = [
+    [doc.title === 'Invoice' ? 'Invoice #' : 'Number', doc.number],
+    ...doc.dates.map((d): [string, string] => [d.label === 'Issued' ? 'Date' : d.label === 'Due' ? 'Due date' : d.label, d.value]),
+  ]
+  const valueW = Math.max(...meta.map(([, v]) => textWidth(v, 7.5)))
+  const labelR = R - valueW - 12
+  let my = top + 2
+  for (const [label, value] of meta) {
+    p.textRight(labelR, my, label, { size: 7.5, font: 'B', color: C.ink })
+    p.textRight(R, my, value, { size: 7.5, color: C.body })
+    my += 12
   }
-  y += bandH + 26
+  y = Math.max(leftBottom, my) + 14
 
   // ── Items ───────────────────────────────────────────────────────────
-  const xQty = R - 190
-  const xUnit = R - 95
-  const descW = xQty - L - 40
-  const tableHeader = () => {
-    p.text(L, y, 'DESCRIPTION', { size: 7.5, font: 'B', color: C.faint })
-    p.textRight(xQty, y, 'QTY', { size: 7.5, font: 'B', color: C.faint })
-    p.textRight(xUnit, y, 'UNIT PRICE', { size: 7.5, font: 'B', color: C.faint })
-    p.textRight(R, y, 'AMOUNT', { size: 7.5, font: 'B', color: C.faint })
-    y += 8
-    p.line(L, y, R, y, C.ink, 0.9)
-    y += 17
-  }
   tableHeader()
   for (const item of doc.lines) {
-    const descLines = wrapText(item.description, descW, 10, 'B').slice(0, 3)
-    const detailLines = item.detail ? wrapText(item.detail, descW, 8.5).slice(0, 2) : []
-    const h = descLines.length * 13 + detailLines.length * 11.5 + 12
-    ensure(h, tableHeader)
-    const top = y
-    for (const s of descLines) {
-      p.text(L, y, s, { size: 10, font: 'B', color: C.ink })
-      y += 13
+    const svc = wrapText(item.description, SERVICE_W, 8, 'B').slice(0, 3)
+    const det = item.detail ? wrapText(item.detail, DETAILS_W, 7.5).slice(0, 3) : []
+    const rowH = Math.max(9 + svc.length * 10, det.length * 9.5) + 14
+    ensure(rowH, true)
+    const ry = y + 12
+    p.text(COL_SERVICE, ry, item.kindLabel.toUpperCase(), { size: 5.8, font: 'B', color: KIND_COLOR[item.kind] })
+    let ly = ry + 10
+    for (const s of svc) {
+      p.text(COL_SERVICE, ly, s, { size: 8, font: 'B', color: C.ink })
+      ly += 10
     }
-    for (const s of detailLines) {
-      p.text(L, y - 1, s, { size: 8.5, color: C.muted })
-      y += 11.5
+    let dy = ry + 10
+    for (const s of det) {
+      p.text(COL_DETAILS, dy, s, { size: 7.5, color: C.body })
+      dy += 9.5
     }
-    p.textRight(xQty, top, String(item.quantity), { size: 10, color: C.body })
-    p.textRight(xUnit, top, item.unitPrice, { size: 10, color: C.body })
-    p.textRight(R, top, item.amount, { size: 10, font: 'B', color: C.ink })
-    y += 2
-    p.line(L, y, R, y, C.line)
-    y += 16
+    p.textRight(COL_QTY_R, ry + 10, String(item.quantity), { size: 8, color: C.body })
+    p.textRight(COL_RATE_R, ry + 10, item.unitPrice, { size: 8, color: C.body })
+    p.textRight(COL_AMOUNT_R, ry + 10, item.amount, { size: 8, font: 'B', color: C.ink })
+    y += rowH
+    p.line(L, y, R, y, C.line, 0.6)
   }
+  y += 18
 
-  // ── Totals ──────────────────────────────────────────────────────────
-  const tl = R - 230
-  ensure(doc.totals.length * 18 + 60)
-  y += 2
-  for (const t of doc.totals) {
-    if (t.strong) {
-      p.line(tl, y - 9, R, y - 9, C.line)
-      y += 4
-      p.text(tl, y, t.label, { size: 11, font: 'B', color: C.ink })
-      p.textRight(R, y, t.value, { size: 11, font: 'B', color: C.ink })
-      y += 19
-    } else {
-      p.text(tl, y, t.label, { size: 9.5, color: t.muted ? C.muted : C.body })
-      p.textRight(R, y, t.value, { size: 9.5, color: t.muted ? C.muted : C.body })
-      y += 16
-    }
-  }
-  if (doc.balanceDue) {
-    y += 4
-    p.rect(tl - 12, y - 4, R - tl + 12, 30, C.accentSoft, 6)
-    p.text(tl, y + 15, 'Amount due', { size: 11, font: 'B', color: C.accent })
-    p.textRight(R - 10, y + 15, doc.balanceDue, { size: 12, font: 'B', color: C.accent })
-    y += 40
-  } else if (doc.paidNote) {
-    y += 4
-    p.rect(tl - 12, y - 4, R - tl + 12, 28, TONE.paid.bg, 6)
-    p.textCenter((tl - 12 + R) / 2, y + 14, doc.paidNote, { size: 10, font: 'B', color: TONE.paid.fg })
-    y += 38
-  }
+  // ── Totals (right) · payment (left, or full width below) ─────────────
+  const totL = R - 160
+  const totalsH = doc.totals.length * 16 + 36
 
-  // ── How to pay ──────────────────────────────────────────────────────
-  if (doc.payment) {
-    const pay = doc.payment
-    const bankH = pay.accounts.reduce((n, a) => n + 18 + a.rows.length * 13, 0)
-    const instr = pay.instructions ? wrapText(pay.instructions, R - L - 32, 8.5) : []
-    const boxH = 46 + (pay.online ? 26 : 0) + bankH + instr.length * 11.5 + 14
-    ensure(Math.min(boxH, CONTENT_BOTTOM - 60) + 20)
-    y += 12
-    const top = y
-    p.rect(L, top, R - L, boxH, '#ffffff', 8)
-    p.line(L, top, R, top, C.line)
-    p.text(L + 16, y + 22, 'HOW TO PAY', { size: 7.5, font: 'B', color: C.faint })
-    p.textRight(R - 16, y + 22, `Reference: ${pay.reference}`, { size: 8.5, font: 'B', color: C.body })
-    y += 40
-    if (pay.online) {
-      p.text(L + 16, y, 'Pay online in your customer panel:', { size: 9, color: C.body })
-      p.text(L + 16 + textWidth('Pay online in your customer panel: ', 9), y, pay.viewUrl, { size: 9, font: 'B', color: C.accent })
-      y += 22
-    }
-    for (const a of pay.accounts) {
-      p.text(L + 16, y, a.label, { size: 9.5, font: 'B', color: C.ink })
-      y += 14
-      for (const r of a.rows) {
-        p.text(L + 16, y, r.label, { size: 8.5, color: C.muted })
-        p.text(L + 130, y, r.value, { size: 8.5, font: 'B', color: C.body })
-        y += 13
+  /** Payment and notes as lines to draw; `width` decides the wrapping. */
+  type Run = { text: string; size: number; font?: FontStyle; color: string; after: number }
+  const paymentRuns = (width: number): { head: Run[]; accounts: Run[][]; tail: Run[] } => {
+    const runs = (text: string, size: number, color: string, font?: FontStyle, after = 3.5): Run[] =>
+      wrapText(text, width, size, font).map((t, i, all) => ({ text: t, size, font, color, after: i === all.length - 1 ? after : 3 }))
+    const head: Run[] = []
+    const accounts: Run[][] = []
+    const tail: Run[] = []
+    if (doc.payment) {
+      const pay = doc.payment
+      let host = pay.viewUrl
+      try {
+        host = new URL(pay.viewUrl).host
+      } catch {}
+      head.push(...runs('Payment instructions', 8.5, C.ink, 'B', 5))
+      head.push(...runs(`Reference: ${pay.reference}`, 7.5, C.body, 'B', 5))
+      if (!doc.payInPanel) head.push(...runs(`Pay this order online: sign in at ${host} and open Domains, Orders.`, 7.5, C.body, undefined, 7))
+      else if (pay.online) head.push(...runs(`Pay online: sign in at ${host} and open Billing.`, 7.5, C.body, undefined, 7))
+      else if (!pay.accounts.length) head.push(...runs(`See how to pay: sign in at ${host} and open Billing.`, 7.5, C.body, undefined, 7))
+      for (const a of pay.accounts) {
+        const acc: Run[] = [...runs(a.label, 7.5, C.ink, 'B', 3)]
+        for (const r of a.rows) acc.push(...runs(`${r.label}: ${r.value}`, 7, C.body, undefined, 3))
+        accounts.push(acc)
       }
-      y += 4
+      if (pay.instructions) tail.push(...runs(pay.instructions, 7, C.muted))
+    } else if (doc.paidNote) {
+      head.push(...runs('Payment received', 8.5, C.ink, 'B', 4))
+      head.push(...runs(`${doc.paidNote}. Thank you.`, 7.5, C.body))
     }
-    for (const s of instr) {
-      p.text(L + 16, y, s, { size: 8.5, color: C.muted })
-      y += 11.5
+    if (doc.notes) {
+      tail.push(...runs('Notes', 8.5, C.ink, 'B', 4).map((r, i) => (i === 0 && (head.length || accounts.length) ? { ...r } : r)))
+      tail.push(...runs(doc.notes, 7.5, C.body))
     }
-    if (!pay.online && !pay.accounts.length) {
-      p.text(L + 16, y, `View this invoice and how to pay: ${pay.viewUrl}`, { size: 9, color: C.body })
-      y += 14
+    return { head, accounts, tail }
+  }
+  const runsH = (rs: Run[]) => rs.reduce((h, r) => h + r.size + r.after, 0)
+  /** Height of the payment block laid out in `cols` account columns. */
+  const paymentH = (pr: ReturnType<typeof paymentRuns>, cols: number) => {
+    let h = runsH(pr.head)
+    for (let i = 0; i < pr.accounts.length; i += cols) {
+      h += Math.max(...pr.accounts.slice(i, i + cols).map(runsH)) + 5
     }
-    y = top + boxH + 10
+    return h + (pr.tail.length ? 4 + runsH(pr.tail) : 0)
+  }
+  const drawRuns = (rs: Run[], x: number, yy: number) => {
+    for (const r of rs) {
+      p.text(x, yy, r.text, { size: r.size, font: r.font, color: r.color })
+      yy += r.size + r.after
+    }
+    return yy
+  }
+  const drawPayment = (pr: ReturnType<typeof paymentRuns>, x: number, yy: number, cols: number, colW: number) => {
+    yy = drawRuns(pr.head, x, yy)
+    for (let i = 0; i < pr.accounts.length; i += cols) {
+      const row = pr.accounts.slice(i, i + cols)
+      row.forEach((acc, c) => drawRuns(acc, x + c * (colW + 16), yy))
+      yy += Math.max(...row.map(runsH)) + 5
+    }
+    if (pr.tail.length) yy = drawRuns(pr.tail, x, yy + 4)
+    return yy
   }
 
-  // ── Notes ───────────────────────────────────────────────────────────
-  if (doc.notes) {
-    const lines = wrapText(doc.notes, R - L, 9)
-    ensure(Math.min(lines.length, 12) * 12 + 30)
-    y += 14
-    p.text(L, y, 'NOTES', { size: 7.5, font: 'B', color: C.faint })
-    y += 14
-    for (const s of lines.slice(0, 30)) {
-      ensure(12)
-      p.text(L, y, s, { size: 9, color: C.body })
-      y += 12
+  const drawTotals = (top: number) => {
+    let ty = top + 8
+    for (const t of doc.totals) {
+      if (t.strong) {
+        p.line(totL, ty - 8, R, ty - 8, C.line, 0.6)
+        p.text(totL + 8, ty + 1, t.label, { size: 8.5, font: 'B', color: C.ink })
+        p.textRight(R - 8, ty + 1, t.value, { size: 8.5, font: 'B', color: C.ink })
+        ty += 17
+      } else {
+        p.text(totL + 8, ty, t.label, { size: 8, color: t.muted ? C.muted : C.body })
+        p.textRight(R - 8, ty, t.value, { size: 8, color: t.muted ? C.muted : C.body })
+        ty += 15
+      }
     }
+    const boxTop = ty - 4
+    if (doc.balanceDue) {
+      p.rect(totL, boxTop, R - totL, 30, C.tint, 3)
+      p.text(totL + 8, boxTop + 19, 'Amount due', { size: 9.5, font: 'B', color: C.ink })
+      p.textRight(R - 8, boxTop + 20, doc.balanceDue, { size: 13, font: 'B', color: C.accent })
+      return boxTop + 30
+    }
+    if (doc.paidNote) {
+      p.rect(totL, boxTop, R - totL, 26, TONE.paid.bg, 3)
+      p.textCenter((totL + R) / 2, boxTop + 16.5, 'Paid in full', { size: 9.5, font: 'B', color: TONE.paid.fg })
+      return boxTop + 26
+    }
+    return ty
+  }
+
+  const sideW = totL - L - 18
+  const side = paymentRuns(sideW)
+  const sideH = paymentH(side, 1)
+  if (y + Math.max(sideH, totalsH) <= CONTENT_BOTTOM) {
+    // Everything fits: payment on the left, totals on the right.
+    const top = y
+    const ty = drawTotals(top)
+    const py = drawPayment(side, L, top + 8, 1, sideW)
+    y = Math.max(ty, py)
+  } else {
+    // Totals stay with the items; payment runs full width below, accounts side by side.
+    ensure(totalsH)
+    y = drawTotals(y) + 22
+    const fullW = R - L
+    const colW = (fullW - 16) / 2
+    const full = paymentRuns(colW)
+    ensure(Math.min(paymentH(full, 2), CONTENT_BOTTOM - M - 30))
+    p.line(L, y - 10, R, y - 10, C.line, 0.6)
+    y = drawPayment(full, L, y + 2, 2, colW)
   }
 
   // ── Footer on every page ────────────────────────────────────────────
   const pages = p.pageCount
   for (let i = 0; i < pages; i++) {
     p.onPage(i, () => {
-      p.line(L, FOOTER_Y - 14, R, FOOTER_Y - 14, C.line)
+      p.line(L, FOOTER_Y - 12, R, FOOTER_Y - 12, C.line, 0.6)
       p.text(L, FOOTER_Y, i === pages - 1 ? 'Thank you for your business.' : `${doc.title} ${doc.number}`, {
-        size: 8.5,
+        size: 7,
         font: i === pages - 1 ? 'B' : 'R',
         color: C.body,
       })
-      p.text(L, FOOTER_Y + 12, [doc.seller.name, doc.seller.domain, doc.seller.email].filter(Boolean).join('  ·  '), {
-        size: 7.5,
+      p.text(L, FOOTER_Y + 10, [doc.seller.name, doc.seller.domain, doc.seller.email].filter(Boolean).join('  ·  '), {
+        size: 6,
         color: C.faint,
       })
-      p.textRight(R, FOOTER_Y, `Page ${i + 1} of ${pages}`, { size: 8, color: C.faint })
+      p.textRight(R, FOOTER_Y, `Page ${i + 1} of ${pages}`, { size: 6.5, color: C.faint })
     })
   }
 

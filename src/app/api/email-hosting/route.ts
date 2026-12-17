@@ -6,10 +6,15 @@
 import { NextResponse } from 'next/server'
 import { listOwnEmailServices, emailServiceErrorResponse } from '@/lib/email-service-guard'
 import { effectiveLimits, webmailUrl } from '@/lib/email-hosting'
+import { websiteMailSummary } from '@/lib/vps/website-mailbox'
 
 export async function GET(request: Request) {
   try {
-    const { services } = await listOwnEmailServices(request)
+    const { auth, services } = await listOwnEmailServices(request)
+    const websiteMail = await websiteMailSummary(auth.userId).catch((err) => {
+      console.error('[email-hosting] website mail summary failed:', err)
+      return null
+    })
     return NextResponse.json({
       services: services.map((s) => ({
         id: s.id,
@@ -22,6 +27,7 @@ export async function GET(request: Request) {
         createdAt: s.createdAt,
       })),
       webmail: webmailUrl(),
+      websiteMail,
     })
   } catch (err) {
     const { error, status } = emailServiceErrorResponse(err)

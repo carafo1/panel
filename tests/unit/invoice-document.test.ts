@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'bun:test'
-import { buildInvoiceDocument, formatInvoiceMoney, tidyItemText, type InvoiceDocumentInput } from '../../src/lib/invoice-document'
+import { buildInvoiceDocument, formatInvoiceMoney, lineServiceKind, tidyItemText, type InvoiceDocumentInput } from '../../src/lib/invoice-document'
+import { decodePng, pngToPdfImage } from '../../src/lib/pdf-image'
+import { deflateSync } from 'zlib'
+import { readFileSync } from 'fs'
 import { renderInvoicePdf, textWidth, toWinAnsi, wrapText } from '../../src/lib/pdf'
 
 const NOW = new Date('2026-12-16T12:00:00Z')
@@ -88,7 +91,9 @@ describe('invoice document', () => {
 
   it('older invoices without items still get a line', () => {
     const doc = buildInvoiceDocument({ ...input({ items: '' }), planName: 'Business' })
-    expect(doc.lines).toEqual([{ description: 'Business', detail: null, quantity: 1, unitPrice: '$10.00', amount: '$10.00' }])
+    expect(doc.lines).toEqual([
+      { kind: 'other', kindLabel: 'Service', description: 'Business', detail: null, quantity: 1, unitPrice: '$10.00', amount: '$10.00' },
+    ])
   })
 
   it('tidies dates written by the old toDateString descriptions', () => {
@@ -140,5 +145,95 @@ describe('invoice reminder timing', () => {
     expect(reminderStage(due, at('2026-12-21T10:00:00Z'))).toBe('overdue')
     expect(reminderStage(due, at('2027-01-03T10:00:00Z'))).toBe('overdue')
     expect(reminderStage(due, at('2027-01-05T10:00:00Z'))).toBeNull() // long overdue: the plan lifecycle speaks
+  })
+})
+
+describe('what each invoice line is for', () => {
+  const items = (d: string) => JSON.stringify([{ description: d, quantity: 1, unitPrice: 5, total: 5 }])
+
+  it('a hosting plan invoice says Web hosting; an email plan says Email hosting', () => {
+    const hosting = buildInvoiceDocument({ ...input({ items: items('Starter — Dec 1 – Dec 31, 2026') }), service: { hasPlan: true, planIsEmail: false } })
+    expect(hosting.lines[0].kindLabel).toBe('Web hosting')
+    const email = buildInvoiceDocument({ ...input({ items: items('Starter Email — Dec 1 – Dec 31, 2026') }), service: { hasPlan: true, planIsEmail: true } })
+    expect(email.lines[0].kindLabel).toBe('Email hosting')
+  })
+
+  it('a domain order says registration, renewal or transfer, and is paid from Domains', () => {
+    const doc = buildInvoiceDocument({ ...input({ items: items('qansorobad.so — 1 year') }), service: { domainOrderType: 'renew' } })
+    expect(doc.lines[0]).toMatchObject({ kind: 'domain', kindLabel: 'Domain renewal' })
+    expect(doc.payInPanel).toBe(false)
+    expect(buildInvoiceDocument(input()).payInPanel).toBe(true)
+  })
+
+  it('a mixed invoice labels each line by its own words', () => {
+    expect(lineServiceKind('Domain renewal example.so — 1 year', 'hosting')).toBe('domain')
+    expect(lineServiceKind('Extra mailboxes', 'hosting')).toBe('email')
+    expect(lineServiceKind('Starter — Dec 1 – Dec 31, 2026', 'hosting')).toBe('hosting')
+    expect(lineServiceKind('Setup fee', null)).toBe('other')
+  })
+})
+
+describe('invoice logo', () => {
+  /** A 2×1 RGBA PNG: one opaque red pixel, one transparent pixel. */
+  function tinyPng(): Buffer {
+    const crcTable = Array.from({ length: 256 }, (_, n) => {
+      let c = n
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+      return c >>> 0
+    })
+    const crc = (b: Buffer) => {
+      let c = 0xffffffff
+      for (const x of b) c = crcTable[(c ^ x) & 0xff] ^ (c >>> 8)
+      return (c ^ 0xffffffff) >>> 0
+    }
+    const chunk = (type: string, data: Buffer) => {
+      const len = Buffer.alloc(4)
+      len.writeUInt32BE(data.length)
+      const td = Buffer.concat([Buffer.from(type, 'latin1'), data])
+      const c = Buffer.alloc(4)
+      c.writeUInt32BE(crc(td))
+      return Buffer.concat([len, td, c])
+    }
+    const ihdr = Buffer.alloc(13)
+    ihdr.writeUInt32BE(2, 0)
+    ihdr.writeUInt32BE(1, 4)
+    ihdr[8] = 8
+    ihdr[9] = 6
+    const raw = Buffer.from([0, 255, 0, 0, 255, 0, 0, 0, 0])
+    return Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      chunk('IHDR', ihdr),
+      chunk('IDAT', deflateSync(raw)),
+      chunk('IEND', Buffer.alloc(0)),
+    ])
+  }
+
+  it('decodes an RGBA PNG and keeps its transparency as a mask', () => {
+    const d = decodePng(tinyPng())
+    expect(d?.width).toBe(2)
+    expect([...(d?.rgba ?? [])]).toEqual([255, 0, 0, 255, 0, 0, 0, 0])
+    const img = pngToPdfImage(tinyPng())
+    expect(img?.alpha).not.toBeNull()
+  })
+
+  it('the brand logo decodes, scales to print size and lands in the PDF as an image', () => {
+    const logo = pngToPdfImage(readFileSync('public/apsamo-logo.png'))
+    expect(logo).not.toBeNull()
+    expect(logo!.width).toBe(600)
+    const text = renderInvoicePdf(buildInvoiceDocument(input()), { logo }).toString('latin1')
+    expect(text).toContain('/Subtype /Image')
+    expect(text).toContain('/SMask')
+    expect(text).toContain('/Im1 Do')
+    // A5 portrait (148 × 210 mm).
+    expect(text).toContain('/MediaBox [0 0 419.53 595.28]')
+    const m = text.match(/startxref\s+(\d+)/)
+    const table = text.slice(Number(m![1]))
+    for (const off of [...table.matchAll(/^(\d{10}) \d{5} n/gm)].map((x) => Number(x[1]))) {
+      expect(text.slice(off).match(/^\d+ \d+ obj/)).not.toBeNull()
+    }
+  })
+
+  it('an unsupported image gives no logo instead of a broken PDF', () => {
+    expect(pngToPdfImage(Buffer.from('not a png'))).toBeNull()
   })
 })

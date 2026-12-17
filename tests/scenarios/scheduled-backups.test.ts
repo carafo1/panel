@@ -216,8 +216,10 @@ describe('retention with daily backups', () => {
     const res = await pruneBackups(p.id)
     expect(res.policy).toBe('plan')
     const left = await db.websiteBackup.count({ where: { projectId: p.id } })
-    expect(left).toBeGreaterThanOrEqual(DEFAULT_KEEP_SCHEDULED + 3)
-    expect(left).toBeLessThanOrEqual(DEFAULT_KEEP_SCHEDULED + 4)
+    // The 23 older backups (7–29 days) fall into 4 or 5 weekly buckets, depending on
+    // where today sits in the week, so the count is 7 dailies + 4 or 5 roll-ups.
+    expect(left).toBeGreaterThanOrEqual(DEFAULT_KEEP_SCHEDULED + 4)
+    expect(left).toBeLessThanOrEqual(DEFAULT_KEEP_SCHEDULED + 5)
   })
 })
 

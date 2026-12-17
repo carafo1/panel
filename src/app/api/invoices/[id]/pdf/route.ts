@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
 import { loadInvoiceDocument } from '@/lib/invoice-document-server'
 import { renderInvoicePdf } from '@/lib/pdf'
+import { loadInvoiceLogo } from '@/lib/pdf-image'
 
 /**
  * GET /api/invoices/:id/pdf
@@ -31,7 +32,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       return NextResponse.json({ error: 'Invoice not found' }, { status: 404 })
     }
 
-    const pdf = renderInvoicePdf(result.doc)
+    const pdf = renderInvoicePdf(result.doc, { logo: loadInvoiceLogo() })
     const disposition = new URL(request.url).searchParams.get('download') === '1' ? 'attachment' : 'inline'
 
     return new NextResponse(new Uint8Array(pdf), {
