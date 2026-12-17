@@ -79,6 +79,7 @@ describe('what counts as a page view', () => {
       '/wp-admin/',
       '/wp-admin/admin-ajax.php',
       '/wp-json/wp/v2/posts',
+      '/index.php/wp-json/wp/v2/users',
       '/wp-login.php',
       '/wp-cron.php',
       '/blog/feed/',
