@@ -8,6 +8,7 @@
  *   - pipelines: on those projects (as GET /api/pipelines lists them)
  *   - GitHub connections: the user's own, or on a project they can see
  *   - webhooks: the user's own (as GET /api/webhooks lists them)
+ *   - traffic: whether any of those sites has recorded traffic (Analytics)
  */
 import { db } from '@/lib/db'
 import { accessibleProjectsWhere } from '@/lib/project-access'
@@ -43,7 +44,11 @@ export async function developerToolsSummary(userId: string): Promise<DeveloperTo
     db.pipeline.count({ where: { project: visible } }),
     db.githubIntegration.count({ where: { OR: [{ userId }, { project: visible }] } }),
     db.webhook.count({ where: { userId } }),
-    db.analyticsEvent.findFirst({ where: { project: visible }, select: { id: true } }),
+    // Analytics shows once any of the sites has recorded traffic (access-log
+    // totals, or events recorded through the API).
+    db.siteTrafficHour
+      .findFirst({ where: { project: visible }, select: { id: true } })
+      .then((h) => h ?? db.analyticsEvent.findFirst({ where: { project: visible }, select: { id: true } })),
   ])
   return {
     pipelineSites: projects.filter((p) => usesDeployPipeline(p)).length,

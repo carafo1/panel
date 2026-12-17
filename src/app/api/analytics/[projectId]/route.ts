@@ -2,40 +2,71 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
 import { requireProjectAccess } from '@/lib/project-access'
+import { histP95, parseHist, parseTopPaths } from '@/lib/site-traffic'
 
 /**
  * GET /api/analytics/[projectId]?period=24h|7d|30d
  *
- * Traffic figures computed from recorded AnalyticsEvent rows only. Nothing is
- * estimated or invented:
- *  - totals and the error count are exact counts over the period;
- *  - every "change" figure compares with the period of the same length just
- *    before it, and is null when that period had no data;
- *  - bandwidth is not reported (no byte counts are recorded);
- *  - charts and top paths use the most recent SAMPLE_LIMIT events, and say so
- *    with `sampled: true`.
- *
- * Websites do not write access logs today (the Caddy site blocks have no
- * `log` directive), so most projects get `hasData: false` and the UI shows an
- * honest "not collected yet" state.
+ * Website traffic from the site's own access log, as stored hourly by
+ * lib/site-traffic-ingest. Every figure is a count of what the web server
+ * served; nothing is estimated:
+ *  - visitors are distinct (hashed address + browser) over the whole period;
+ *  - response time is measured on page views (p95 from a histogram, so it is
+ *    the upper edge of the bucket it falls in);
+ *  - every change compares with the period of the same length just before,
+ *    and is null when that period has no data (or visitor ids have expired);
+ *  - 24h is shown by hour, 7d and 30d by day (UTC).
  */
-const SAMPLE_LIMIT = 5000
 const PERIODS = { '24h': 1, '7d': 7, '30d': 30 } as const
 type Period = keyof typeof PERIODS
+const HOUR = 3_600_000
+const DAY = 24 * HOUR
+/** Visitor ids are kept this long (lib/site-traffic-ingest). */
+const VISITOR_DAYS = 35
 
-function dayKey(d: Date): string {
-  return d.toISOString().split('T')[0]
-}
-
-function pctChange(current: number, previous: number): number | null {
-  if (previous <= 0) return null
+function pctChange(current: number, previous: number | null): number | null {
+  if (previous == null || previous <= 0) return null
   return Math.round(((current - previous) / previous) * 1000) / 10
 }
 
-export async function GET(
-  req: NextRequest,
-  { params }: { params: Promise<{ projectId: string }> }
-) {
+type HourRow = {
+  hour: Date
+  requests: number
+  pageViews: number
+  botRequests: number
+  errors4xx: number
+  errors5xx: number
+  bytesSent: bigint
+  timed: number
+  durationMsSum: number
+  durationHist: string
+  topPaths: string
+  lastRequestAt: Date | null
+}
+
+function sum(rows: HourRow[]) {
+  const hist = parseHist('[]')
+  const t = { requests: 0, pageViews: 0, botRequests: 0, errors4xx: 0, errors5xx: 0, bytes: 0, timed: 0, msSum: 0 }
+  for (const r of rows) {
+    t.requests += r.requests
+    t.pageViews += r.pageViews
+    t.botRequests += r.botRequests
+    t.errors4xx += r.errors4xx
+    t.errors5xx += r.errors5xx
+    t.bytes += Number(r.bytesSent)
+    t.timed += r.timed
+    t.msSum += r.durationMsSum
+    parseHist(r.durationHist).forEach((v, i) => (hist[i] += v))
+  }
+  return {
+    ...t,
+    avgResponseMs: t.timed ? Math.round(t.msSum / t.timed) : null,
+    p95ResponseMs: histP95(hist),
+    serverErrorRate: t.requests ? Math.round((t.errors5xx / t.requests) * 10000) / 100 : null,
+  }
+}
+
+export async function GET(req: NextRequest, { params }: { params: Promise<{ projectId: string }> }) {
   try {
     const token = extractTokenFromHeader(req.headers.get('authorization'))
     if (!token) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -47,132 +78,120 @@ export async function GET(
     const access = await requireProjectAccess(payload, projectId, 'view')
     if (!access.ok) return access.response
 
-    const rawPeriod = req.nextUrl.searchParams.get('period') || '7d'
+    const rawPeriod = new URL(req.url).searchParams.get('period') || '7d'
     const period: Period = rawPeriod in PERIODS ? (rawPeriod as Period) : '7d'
     const days = PERIODS[period]
-    const now = new Date()
-    const spanMs = days * 24 * 60 * 60 * 1000
-    const since = new Date(now.getTime() - spanMs)
-    const prevSince = new Date(since.getTime() - spanMs)
+    const hourly = period === '24h'
+    const step = hourly ? HOUR : DAY
+    const now = Date.now()
+    // Buckets end with the current hour/day, so the latest one is partial.
+    const end = hourly ? Math.floor(now / HOUR) * HOUR + HOUR : Math.floor(now / DAY) * DAY + DAY
+    const count = hourly ? 24 : days
+    const since = new Date(end - count * step)
+    const prevSince = new Date(since.getTime() - count * step)
 
-    const cur = { projectId, timestamp: { gte: since } }
-    const prev = { projectId, timestamp: { gte: prevSince, lt: since } }
-    const errorWhere = { OR: [{ type: 'error' }, { status: { gte: 400 } }] }
-
-    const [
-      totalRequests,
-      prevRequests,
-      errorCount,
-      prevErrorCount,
-      avgCur,
-      avgPrev,
-      visitorsCur,
-      visitorsPrev,
-    ] = await Promise.all([
-      db.analyticsEvent.count({ where: cur }),
-      db.analyticsEvent.count({ where: prev }),
-      db.analyticsEvent.count({ where: { ...cur, ...errorWhere } }),
-      db.analyticsEvent.count({ where: { ...prev, ...errorWhere } }),
-      db.analyticsEvent.aggregate({ where: { ...cur, duration: { not: null } }, _avg: { duration: true } }),
-      db.analyticsEvent.aggregate({ where: { ...prev, duration: { not: null } }, _avg: { duration: true } }),
-      db.analyticsEvent.groupBy({ by: ['ip'], where: { ...cur, ip: { not: null } } }),
-      db.analyticsEvent.groupBy({ by: ['ip'], where: { ...prev, ip: { not: null } } }),
+    const select = {
+      hour: true,
+      requests: true,
+      pageViews: true,
+      botRequests: true,
+      errors4xx: true,
+      errors5xx: true,
+      bytesSent: true,
+      timed: true,
+      durationMsSum: true,
+      durationHist: true,
+      topPaths: true,
+      lastRequestAt: true,
+    } as const
+    const visitorsPrevKnown = prevSince.getTime() >= now - VISITOR_DAYS * DAY
+    const [cur, prev, visitorsCur, visitorsPrev, first, cursor] = await Promise.all([
+      db.siteTrafficHour.findMany({ where: { projectId, hour: { gte: since } }, select, orderBy: { hour: 'asc' } }),
+      db.siteTrafficHour.findMany({ where: { projectId, hour: { gte: prevSince, lt: since } }, select }),
+      db.siteTrafficVisitor.groupBy({ by: ['visitor'], where: { projectId, hour: { gte: since } } }),
+      visitorsPrevKnown
+        ? db.siteTrafficVisitor.groupBy({ by: ['visitor'], where: { projectId, hour: { gte: prevSince, lt: since } } })
+        : Promise.resolve(null),
+      db.siteTrafficHour.findFirst({ where: { projectId }, orderBy: { hour: 'asc' }, select: { hour: true } }),
+      db.accessLogCursor.findUnique({ where: { projectId }, select: { updatedAt: true } }),
     ])
 
-    // Day buckets cover the whole period, so the chart never collapses.
-    const requestsByDay: Array<{ date: string; count: number; errors: number }> = []
-    for (let i = days - 1; i >= 0; i--) {
-      requestsByDay.push({ date: dayKey(new Date(now.getTime() - i * 86400000)), count: 0, errors: 0 })
-    }
+    const totals = sum(cur)
+    const before = prev.length ? sum(prev) : null
 
-    const emptyShape = {
-      period,
-      hasData: false,
-      sampled: false,
-      totalRequests: 0,
-      avgResponseTime: null as number | null,
-      errorRate: null as number | null,
-      uniqueVisitors: 0,
-      changes: { requests: null, avgResponseTime: null, errorRate: null, uniqueVisitors: null } as Record<
-        string,
-        number | null
-      >,
-      lastEventAt: null as string | null,
-      requestsByDay,
-      topPaths: [] as Array<{ path: string; count: number; avgTime: number | null }>,
-      responseTimeByDay: [] as Array<{ date: string; avg: number; p95: number }>,
-      geoDistribution: [] as Array<{ country: string; count: number }>,
-    }
-    if (totalRequests === 0) return NextResponse.json(emptyShape)
-
-    const events = await db.analyticsEvent.findMany({
-      where: cur,
-      orderBy: { timestamp: 'desc' },
-      take: SAMPLE_LIMIT,
-      select: { type: true, path: true, status: true, duration: true, country: true, timestamp: true },
-    })
-
-    const byDay = new Map(requestsByDay.map((d) => [d.date, d]))
-    const rt = new Map<string, number[]>()
-    const paths = new Map<string, { count: number; total: number; timed: number }>()
-    const geo = new Map<string, number>()
-    for (const e of events) {
-      const key = dayKey(e.timestamp)
-      const bucket = byDay.get(key)
-      const isError = e.type === 'error' || (e.status ?? 0) >= 400
-      if (bucket) {
-        bucket.count++
-        if (isError) bucket.errors++
+    const buckets = Array.from({ length: count }, (_, i) => ({
+      start: new Date(since.getTime() + i * step).toISOString(),
+      requests: 0,
+      pageViews: 0,
+      errors: 0,
+    }))
+    const timing = new Map<number, { hist: number[]; ms: number; n: number }>()
+    const pages = new Map<string, { views: number; ms: number; n: number }>()
+    let lastRequestAt = 0
+    for (const r of cur) {
+      const i = Math.floor((r.hour.getTime() - since.getTime()) / step)
+      const b = buckets[i]
+      if (b) {
+        b.requests += r.requests
+        b.pageViews += r.pageViews
+        b.errors += r.errors4xx + r.errors5xx
       }
-      if (e.duration) rt.set(key, [...(rt.get(key) ?? []), e.duration])
-      if (e.path) {
-        const p = paths.get(e.path) ?? { count: 0, total: 0, timed: 0 }
-        p.count++
-        if (e.duration) {
-          p.total += e.duration
-          p.timed++
-        }
-        paths.set(e.path, p)
+      if (r.timed) {
+        const t = timing.get(i) ?? { hist: parseHist('[]'), ms: 0, n: 0 }
+        parseHist(r.durationHist).forEach((v, k) => (t.hist[k] += v))
+        t.ms += r.durationMsSum
+        t.n += r.timed
+        timing.set(i, t)
       }
-      if (e.country) geo.set(e.country, (geo.get(e.country) ?? 0) + 1)
+      for (const [path, views, ms, n] of parseTopPaths(r.topPaths)) {
+        const p = pages.get(path) ?? { views: 0, ms: 0, n: 0 }
+        p.views += views
+        p.ms += ms
+        p.n += n
+        pages.set(path, p)
+      }
+      if (r.lastRequestAt && r.lastRequestAt.getTime() > lastRequestAt) lastRequestAt = r.lastRequestAt.getTime()
     }
-
-    const errorRate = Math.round((errorCount / totalRequests) * 10000) / 100
-    const prevErrorRate = prevRequests > 0 ? (prevErrorCount / prevRequests) * 100 : null
-    const avgResponseTime = avgCur._avg.duration != null ? Math.round(avgCur._avg.duration) : null
-    const prevAvg = avgPrev._avg.duration
 
     return NextResponse.json({
-      ...emptyShape,
-      hasData: true,
-      sampled: totalRequests > events.length,
-      totalRequests,
-      avgResponseTime,
-      errorRate,
-      uniqueVisitors: visitorsCur.length,
-      changes: {
-        requests: pctChange(totalRequests, prevRequests),
-        avgResponseTime: avgResponseTime != null && prevAvg ? pctChange(avgResponseTime, prevAvg) : null,
-        // Percentage points, not percent.
-        errorRate: prevErrorRate == null ? null : Math.round((errorRate - prevErrorRate) * 100) / 100,
-        uniqueVisitors: pctChange(visitorsCur.length, visitorsPrev.length),
+      period,
+      granularity: hourly ? 'hour' : 'day',
+      hasData: totals.requests > 0,
+      /** Whether this site's access log has been read at all. */
+      collecting: Boolean(cursor || first),
+      collectingSince: first?.hour.toISOString() ?? null,
+      lastRequestAt: lastRequestAt ? new Date(lastRequestAt).toISOString() : null,
+      totals: {
+        requests: totals.requests,
+        pageViews: totals.pageViews,
+        visitors: visitorsCur.length,
+        botRequests: totals.botRequests,
+        errors4xx: totals.errors4xx,
+        errors5xx: totals.errors5xx,
+        bytes: totals.bytes,
+        avgResponseMs: totals.avgResponseMs,
+        p95ResponseMs: totals.p95ResponseMs,
+        serverErrorRate: totals.serverErrorRate,
       },
-      lastEventAt: events[0]?.timestamp.toISOString() ?? null,
-      requestsByDay,
-      topPaths: [...paths.entries()]
-        .map(([path, p]) => ({ path, count: p.count, avgTime: p.timed ? Math.round(p.total / p.timed) : null }))
-        .sort((a, b) => b.count - a.count)
-        .slice(0, 8),
-      responseTimeByDay: [...rt.entries()]
-        .map(([date, ds]) => {
-          const sorted = [...ds].sort((a, b) => a - b)
-          const avg = Math.round(ds.reduce((s, d) => s + d, 0) / ds.length)
-          return { date, avg, p95: sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] }
-        })
-        .sort((a, b) => a.date.localeCompare(b.date)),
-      geoDistribution: [...geo.entries()]
-        .map(([country, count]) => ({ country, count }))
-        .sort((a, b) => b.count - a.count)
+      changes: {
+        pageViews: before ? pctChange(totals.pageViews, before.pageViews) : null,
+        visitors: visitorsPrev && before ? pctChange(visitorsCur.length, visitorsPrev.length) : null,
+        avgResponseMs:
+          before && totals.avgResponseMs != null ? pctChange(totals.avgResponseMs, before.avgResponseMs) : null,
+        // Percentage points, not percent.
+        serverErrorRate:
+          before && totals.serverErrorRate != null && before.serverErrorRate != null
+            ? Math.round((totals.serverErrorRate - before.serverErrorRate) * 100) / 100
+            : null,
+      },
+      buckets,
+      responseTime: [...timing.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([i, t]) => ({ start: buckets[i]?.start, avg: Math.round(t.ms / t.n), p95: histP95(t.hist) ?? 0 }))
+        .filter((r) => r.start),
+      topPages: [...pages.entries()]
+        .map(([path, p]) => ({ path, views: p.views, avgMs: p.n ? Math.round(p.ms / p.n) : null }))
+        .sort((a, b) => b.views - a.views)
         .slice(0, 10),
     })
   } catch (error) {

@@ -28,6 +28,7 @@ import {
   withConnection,
   exec,
   putFile,
+  shellQuote,
   isVpsDemoMode,
   isServerInDemoMode,
 } from './ssh'
@@ -83,6 +84,107 @@ export interface ProxyConfig {
   redirects?: { fromPath: string; toUrl: string; statusCode: number }[]
   /** Active IP-block rules to inject as `@blocked client_ip ...` matchers (deny rules only). */
   ipBlocks?: { ipAddress: string; action: string }[]
+  /**
+   * Write this site's access log to siteAccessLogDir()/<accessLogId>.log
+   * (the project id), read by lib/site-traffic-ingest for Analytics. HTTPS
+   * sites only: the plain-HTTP form shares one block between sites.
+   */
+  accessLogId?: string
+}
+
+/**
+ * Per-website access logs on each server (JSON, one file per project).
+ * Kept small: rotated at 10 MiB, at most two old files and 48 hours — the
+ * panel reads new lines every few minutes and keeps only hourly totals.
+ */
+export function siteAccessLogDir(): string {
+  return process.env.SITE_ACCESS_LOG_DIR || '/var/log/caddy/sites'
+}
+const ACCESS_LOG_ID = /^[a-z0-9]{8,40}$/i
+
+/** The site-block lines that write the access log. */
+export function accessLogLines(accessLogId: string): string[] {
+  if (!ACCESS_LOG_ID.test(accessLogId)) throw new Error(`Refusing to write proxy config: bad access log id "${accessLogId}".`)
+  return [
+    `    log {`,
+    `      output file ${siteAccessLogDir()}/${accessLogId}.log {`,
+    `        roll_size 10MiB`,
+    `        roll_keep 2`,
+    `        roll_keep_for 48h`,
+    `      }`,
+    `      format json`,
+    `    }`,
+  ]
+}
+
+/**
+ * Make sure Caddy can create its access logs: the folder owned by the caddy
+ * user where one exists (Caddy runs as caddy on Debian/Ubuntu). False when it
+ * cannot be prepared — the Caddyfile is then written without access logs.
+ */
+async function prepareAccessLogDir(client: Parameters<typeof exec>[0]): Promise<boolean> {
+  const dir = shellQuote(siteAccessLogDir())
+  const r = await exec(
+    client,
+    `if id -u caddy >/dev/null 2>&1; then install -d -m 0750 -o caddy -g caddy ${dir}; else install -d -m 0750 ${dir}; fi && test -d ${dir} && echo ready`,
+    { timeoutMs: 10000 }
+  ).catch(() => null)
+  return !!r && r.exitCode === 0 && r.stdout.includes('ready')
+}
+
+/**
+ * Write, validate and reload the server's whole Caddyfile, restoring the
+ * previous one when validation or the reload fails. With access logs on,
+ * a failure is retried once without them, so logging can never stop a
+ * site from being routed. Returns the Caddyfile that is now live.
+ */
+async function applyCaddyfile(
+  client: Parameters<typeof exec>[0],
+  configs: ProxyConfig[],
+  isLocal: boolean,
+  log: (m: string) => void
+): Promise<string> {
+  const attempt = async (accessLogs: boolean): Promise<{ ok: true; caddyfile: string } | { ok: false; error: string }> => {
+    const caddyfile = generateFullCaddyfile(configs, { includePanelBlock: isLocal, accessLogs })
+    log(`Writing Caddyfile (${caddyfile.length} bytes, ${configs.length} sites)…`)
+    await exec(client, 'cp /etc/caddy/Caddyfile /etc/caddy/Caddyfile.bak 2>/dev/null || true', { timeoutMs: 5000 })
+    await putFile(client, '/etc/caddy/Caddyfile.new', caddyfile, { mode: 0o644 })
+    await exec(client, 'mv /etc/caddy/Caddyfile.new /etc/caddy/Caddyfile', { timeoutMs: 5000 })
+    const restore = () =>
+      exec(client, 'mv /etc/caddy/Caddyfile.bak /etc/caddy/Caddyfile 2>/dev/null || true', { timeoutMs: 5000 })
+    log('Validating Caddyfile…')
+    const validate = await exec(client, 'caddy validate --config /etc/caddy/Caddyfile', { timeoutMs: 20000 })
+    if (validate.exitCode !== 0) {
+      await restore()
+      return { ok: false, error: `Caddyfile validation failed: ${validate.stderr}` }
+    }
+    if (accessLogs) {
+      // `caddy validate` runs as root and opens (creates) the log files;
+      // hand them to the caddy user or the reload could not write them.
+      const dir = shellQuote(siteAccessLogDir())
+      await exec(client, `if id -u caddy >/dev/null 2>&1 && [ -d ${dir} ]; then chown -R caddy:caddy ${dir}; fi`, {
+        timeoutMs: 10000,
+      }).catch(() => null)
+    }
+    log('Reloading Caddy…')
+    const reload = await exec(client, 'systemctl reload caddy', { timeoutMs: 20000 })
+    if (reload.exitCode !== 0) {
+      await restore()
+      return { ok: false, error: `Caddy reload failed: ${reload.stderr}` }
+    }
+    log('Caddy reloaded successfully')
+    return { ok: true, caddyfile }
+  }
+
+  const withLogs = configs.some((c) => c.ssl && c.accessLogId) && (await prepareAccessLogDir(client))
+  let r = await attempt(withLogs)
+  if (!r.ok && withLogs) {
+    console.warn(`[proxy] Caddyfile with access logs was refused, writing it without: ${r.error}`)
+    log('Retrying without website access logs…')
+    r = await attempt(false)
+  }
+  if (!r.ok) throw new Error(r.error)
+  return r.caddyfile
 }
 
 export interface ProjectProxyResult {
@@ -186,26 +288,9 @@ export async function configureProjectProxy(
 
       // On single-box installs, include the panel's own block so regenerating
       // the Caddyfile for a project never knocks the control panel offline.
-      const caddyfile = generateFullCaddyfile(configs, { includePanelBlock: isLocal })
-      log(`Writing Caddyfile (${caddyfile.length} bytes, ${configs.length} sites)…`)
-
       // Write the REAL system Caddyfile + validate + reload — for BOTH localhost
       // (LocalClient runs cp/mv/caddy/systemctl on the panel host) and remote.
-      await exec(client, 'cp /etc/caddy/Caddyfile /etc/caddy/Caddyfile.bak 2>/dev/null || true', { timeoutMs: 5000 })
-      await putFile(client, '/etc/caddy/Caddyfile.new', caddyfile, { mode: 0o644 })
-      await exec(client, 'mv /etc/caddy/Caddyfile.new /etc/caddy/Caddyfile', { timeoutMs: 5000 })
-      log('Validating Caddyfile…')
-      const validate = await exec(client, 'caddy validate --config /etc/caddy/Caddyfile', { timeoutMs: 20000 })
-      if (validate.exitCode !== 0) {
-        await exec(client, 'mv /etc/caddy/Caddyfile.bak /etc/caddy/Caddyfile 2>/dev/null || true', { timeoutMs: 5000 })
-        throw new Error(`Caddyfile validation failed: ${validate.stderr}`)
-      }
-      log('Reloading Caddy…')
-      const reload = await exec(client, 'systemctl reload caddy', { timeoutMs: 20000 })
-      if (reload.exitCode !== 0) {
-        throw new Error(`Caddy reload failed: ${reload.stderr}`)
-      }
-      log('Caddy reloaded successfully')
+      const caddyfile = await applyCaddyfile(client, configs, isLocal, log)
       // Keep a copy in storage for display/debugging.
       if (isLocal) {
         try {
@@ -400,6 +485,7 @@ export async function buildServerProxyConfigs(
     ipBlocks: allIpBlocks
       .filter((b) => b.projectId === p.id)
       .map((b) => ({ ipAddress: b.ipAddress, action: b.action })),
+    accessLogId: p.id,
   }))
   return { configs, servedHosts }
 }
@@ -451,18 +537,9 @@ export async function removeProjectProxy(projectId: string): Promise<ProjectProx
     await withConnection(creds, async (client) => {
       const isLocal = isLocalHost(project.server?.sshHost)
       const { configs } = await buildServerProxyConfigs(project.serverId!, isLocal, { excludeProjectId: projectId })
-      const caddyfile = generateFullCaddyfile(configs, { includePanelBlock: isLocal })
-      await exec(client, 'cp /etc/caddy/Caddyfile /etc/caddy/Caddyfile.bak 2>/dev/null || true', { timeoutMs: 5000 })
-      await putFile(client, '/etc/caddy/Caddyfile.new', caddyfile, { mode: 0o644 })
-      const applied = await exec(client, 'mv /etc/caddy/Caddyfile.new /etc/caddy/Caddyfile && caddy validate --config /etc/caddy/Caddyfile && systemctl reload caddy', {
-        timeoutMs: 30000,
-      })
-      // exec resolves on a non-zero exit: an invalid config or failed reload
-      // used to be reported as removed. Restore the previous file and fail.
-      if (applied.exitCode !== 0) {
-        await exec(client, 'mv /etc/caddy/Caddyfile.bak /etc/caddy/Caddyfile 2>/dev/null || true', { timeoutMs: 5000 })
-        throw new Error(`Caddy update failed: ${(applied.stderr || applied.stdout).trim().slice(-300)}`)
-      }
+      // An invalid config or failed reload restores the previous file and
+      // throws (it used to be reported as removed).
+      const caddyfile = await applyCaddyfile(client, configs, isLocal, () => {})
       if (isLocal) {
         try {
           await ensureDir(LOCAL_CADDY_DIR)
@@ -623,8 +700,9 @@ export function generateCaddyBlock(cfg: ProxyConfig): string {
 
   if (cfg.ssl) {
     lines.push(`    encode gzip zstd`)
-    // (Access logs go to journald by default — no file-log directive, which
-    // would need a caddy-writable path and can break `caddy reload`.)
+    // Access log for Analytics (generateFullCaddyfile drops accessLogId
+    // unless the log folder was prepared, see applyCaddyfile).
+    if (cfg.accessLogId) lines.push(...accessLogLines(cfg.accessLogId))
     // Caddy will automatically use Let's Encrypt — no explicit tls directive needed.
     // But we can be explicit about the email for ACME account.
     // Hostname is explicit in the site address, so Caddy auto-issues a normal
@@ -647,8 +725,9 @@ export function generateCaddyBlock(cfg: ProxyConfig): string {
  */
 export function generateFullCaddyfile(
   configs: ProxyConfig[],
-  opts: { includePanelBlock?: boolean } = {}
+  opts: { includePanelBlock?: boolean; accessLogs?: boolean } = {}
 ): string {
+  if (!opts.accessLogs) configs = configs.map((c) => ({ ...c, accessLogId: undefined }))
   const email = process.env.LE_EMAIL || ADMIN_EMAIL
   const out: string[] = [
     `# Managed by Apsamo Panel — DO NOT EDIT MANUALLY`,

@@ -533,6 +533,9 @@ model Project {
   envVars            EnvironmentVariable[]
   githubIntegration  GithubIntegration?
   analyticsEvents    AnalyticsEvent[]
+  siteTrafficHours   SiteTrafficHour[]
+  siteTrafficVisitors SiteTrafficVisitor[]
+  accessLogCursor    AccessLogCursor?
   team               Team?              @relation(fields: [teamId], references: [id])
   teamId             String?
   webhooks           Webhook[]
@@ -1291,6 +1294,55 @@ model AnalyticsEvent {
   userAgent String?
   ip        String?
   timestamp DateTime @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+}
+
+/// Website traffic per hour (UTC), built from the site's access log by
+/// lib/site-traffic-ingest. See lib/site-traffic for what each figure counts.
+model SiteTrafficHour {
+  id            String   @id @default(cuid())
+  projectId     String
+  hour          DateTime // start of the UTC hour
+  requests      Int      @default(0)
+  pageViews     Int      @default(0)
+  botRequests   Int      @default(0)
+  errors4xx     Int      @default(0)
+  errors5xx     Int      @default(0)
+  bytesSent     BigInt   @default(0)
+  visitors      Int      @default(0) // distinct visitors this hour
+  timed         Int      @default(0) // page views with a response time
+  durationMsSum Float    @default(0)
+  durationHist  String   @default("[]") // JSON counts per lib/site-traffic DURATION_BUCKETS_MS bucket
+  topPaths      String   @default("[]") // JSON [[path, pageViews, msSum, timed]], busiest first
+  lastRequestAt DateTime?
+  updatedAt     DateTime @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, hour])
+  @@index([hour])
+}
+
+/// Hashed visitor ids (never an IP address) per website and hour, so distinct
+/// visitors can be counted over any period. Kept 35 days.
+model SiteTrafficVisitor {
+  projectId String
+  hour      DateTime
+  visitor   String // HMAC of address + browser, lib/site-traffic visitorId
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@id([projectId, hour, visitor])
+  @@index([hour])
+}
+
+/// Where reading stopped in a website's access log on its server.
+model AccessLogCursor {
+  projectId String   @id
+  inode     String
+  offset    Int
+  updatedAt DateTime @updatedAt
 
   project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 }
