@@ -91,7 +91,7 @@ export function combineOffsiteStatus(
       pool[0] ?? {
         state: 'unknown',
         detail:
-          'No off-site job has reported a result yet. Install deploy/scripts/apsamo-restic-status-hook.sh in the restic job (see the script header).',
+          'No off-site job has reported a result yet. The nightly server-config backup (/usr/local/sbin/apsamo-config-backup, 04:15) reports here after its first run.',
         source: 'none',
       }
     )

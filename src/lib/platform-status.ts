@@ -173,7 +173,7 @@ export async function integrationStatuses(): Promise<IntegrationStatus[]> {
     label: 'Off-site backup',
     state: offsite.state === 'ok' ? 'configured' : offsite.state === 'unknown' ? 'not_configured' : 'unhealthy',
     detail: offsite.detail,
-    howTo: 'The nightly restic job on the server (/etc/apsamo/offsite.env); details under Infrastructure → Backups.',
+    howTo: 'Reported by the nightly server-config backup (/usr/local/sbin/apsamo-config-backup); details under Infrastructure → Backups.',
   })
 
   // Bunny Storage for every backup (presence checks + upload results in the DB; no network call, no secret).

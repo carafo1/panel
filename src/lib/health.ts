@@ -203,7 +203,7 @@ export async function runHealthChecks(): Promise<HealthReport> {
       remedy:
         offsite?.state === 'ok'
           ? undefined
-          : 'Backups exist only on this VPS. Configure /etc/apsamo/offsite.env.',
+          : 'Backups exist only on this VPS. Set the Bunny Storage settings in .env (see Settings → Platform → Backup storage).',
     })
   } catch {
     checks.push({

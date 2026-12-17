@@ -100,6 +100,7 @@ import {
   Container,
   HeartPulse,
 } from 'lucide-react'
+import { shortVersion } from '@/lib/software-version'
 
 // ─── Types ──────────────────────────────────────────────────────────────
 
@@ -413,7 +414,7 @@ function SoftwareBadge({
             {label}
             {installed && version && (
               <span className="font-mono text-[9px] opacity-70">
-                {version.split(' ')[0]}
+                {shortVersion(version)}
               </span>
             )}
           </span>

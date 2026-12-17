@@ -192,7 +192,7 @@ export function BunnyOffsitePanel() {
             </CardTitle>
             <CardDescription className="mt-1">
               {data.configured
-                ? `Zone ${data.zone} at ${data.host}, folder “${data.prefix}”. ${data.encryption === 'off' ? 'Stored as plain files (not encrypted).' : 'Encrypted before upload.'} Local copies kept per site: ${data.localKeep}; system and mail copies kept ${data.keepDays} days.`
+                ? `Zone ${data.zone} at ${data.host}, folder “${data.prefix}”. ${data.encryption === 'off' ? 'Stored as plain files (not encrypted).' : 'Encrypted before upload.'} On this server: newest ${data.localKeep} of each. In Bunny: newest ${data.keepCount} of each system and mail backup; website backups as long as each plan promises.`
                 : 'Not configured: every backup exists only on this server.'}
             </CardDescription>
           </div>
