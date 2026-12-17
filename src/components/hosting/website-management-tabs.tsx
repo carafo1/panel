@@ -1955,10 +1955,10 @@ function WordPressTerminalHint({ onPick, compact = false }: { onPick?: (command:
   return (
     <div className="mx-auto mt-5 max-w-lg text-start" data-testid="wordpress-terminal-hint">
       <p className="text-xs text-muted-foreground">
-        The terminal opens in your WordPress folder (<span className="font-mono">{WORDPRESS_ROOT}</span>). Use it for
-        files and PHP: <span className="font-mono">wp-content</span> holds your themes, plugins and uploads, and{' '}
-        <span className="font-mono">wp-config.php</span> your site settings. Plugins, themes, users and updates are
-        easier in the WordPress tab.
+        The terminal opens in your WordPress folder (<span className="font-mono">{WORDPRESS_ROOT}</span>). WP-CLI is
+        ready: <span className="font-mono">wp</span> commands run as the web server user, so files they create keep
+        the right owner. <span className="font-mono">wp-content</span> holds your themes, plugins and uploads. Plugins,
+        themes, users and updates are also in the WordPress tab.
       </p>
       <p className="mt-3 text-xs font-medium">Example commands</p>
       <ul className="mt-1.5 divide-y rounded-lg border">

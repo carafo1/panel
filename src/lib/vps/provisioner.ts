@@ -661,6 +661,12 @@ export async function runServerHealthSweep(now = Date.now()): Promise<{
       details: err instanceof Error ? err.message : String(err),
     }))
     results.push({ serverId: s.id, name: s.name, status: r.status, details: r.details.slice(0, 300) })
+    // Put WP-CLI back into WordPress containers that were recreated since
+    // the last sweep (lib/vps/wp-cli). Cheap when nothing is missing.
+    if (r.status !== 'down') {
+      const { ensureWpCliOnServer } = await import('./wp-cli')
+      await ensureWpCliOnServer(s.id)
+    }
   }
   return { checked: results.length, skipped, results }
 }

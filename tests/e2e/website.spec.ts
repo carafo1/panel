@@ -381,7 +381,7 @@ test('WordPress terminal explains what it is for, with example commands', async 
   const hint = page.getByTestId('wordpress-terminal-hint')
   await expect(hint).toContainText('WordPress folder')
   await expect(hint.getByRole('listitem')).toHaveCount(4)
-  await expect(hint).toContainText('ls wp-content/plugins')
+  await expect(hint).toContainText('wp plugin list')
 
   // During a session the examples fill the command line (never run on their own).
   await page.getByRole('button', { name: 'Start session' }).click()

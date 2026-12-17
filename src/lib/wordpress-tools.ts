@@ -4,16 +4,14 @@
  * tests/unit/developer-sections.test.ts.
  *
  * The managed WordPress container runs the stock `wordpress:php*-apache`
- * image (lib/vps/deployer generateMethodCompose). That image has PHP and the
- * usual shell tools but NOT WP-CLI: the panel runs WP-CLI in a separate,
- * throwaway `wordpress:cli` container (lib/vps/wordpress runWp). The
- * terminal and cron jobs run inside the site's own container, so `wp …`
- * would answer "wp: not found" there. Everything below therefore uses PHP
- * and plain shell commands that work in that image today.
+ * image (lib/vps/deployer generateMethodCompose), which has PHP but no
+ * WP-CLI. The panel copies WP-CLI into every running WordPress container
+ * (lib/vps/wp-cli), so `wp …` works in the Terminal and in cron jobs and runs
+ * as www-data.
  *
- * Owner decision pending: once WP-CLI is part of the site image, the
- * examples can become `wp plugin list`, `wp cache flush`, `wp user list`,
- * `wp option get siteurl`, and the cron template `wp cron event run --due-now`.
+ * The cron template stays the plain-PHP form: it is equivalent, works even in
+ * the minutes before WP-CLI is copied into a new container, and jobs already
+ * added keep being recognised as the template.
  */
 
 /** Where WordPress lives in its container (the terminal starts here). */
@@ -26,9 +24,9 @@ export interface TerminalExample {
 
 /** Example commands shown in the terminal of a WordPress site. */
 export const WORDPRESS_TERMINAL_EXAMPLES: readonly TerminalExample[] = [
-  { command: 'ls wp-content/plugins', description: 'List the installed plugin folders' },
-  { command: 'du -sh wp-content/uploads', description: 'See how much space your media uses' },
-  { command: 'tail -n 50 wp-content/debug.log', description: 'Read the end of the WordPress debug log' },
+  { command: 'wp plugin list', description: 'List plugins with their status and version' },
+  { command: 'wp user list', description: 'List users and their roles' },
+  { command: 'wp cache flush', description: 'Clear the WordPress object cache' },
   { command: 'php -v', description: 'Show the PHP version the site runs' },
 ]
 

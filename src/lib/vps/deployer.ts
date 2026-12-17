@@ -2022,6 +2022,14 @@ async function deployMethodProject(
     },
   })
 
+  // WordPress: WP-CLI for the site's Terminal and cron jobs (lib/vps/wp-cli).
+  // Not part of the deploy's success: the health sweep retries it.
+  if (methodId === 'wordpress') {
+    const { ensureWpCliInContainer } = await import('./wp-cli')
+    const added = await withConnection(creds, (client) => ensureWpCliInContainer(client, containerName)).catch(() => false)
+    buildLog.push(added ? 'WP-CLI ready (wp command in Terminal and cron jobs).' : 'WP-CLI could not be added now; it is retried automatically.')
+  }
+
   const stillActive = await markDeploymentLive(projectId, deploymentId, {
     buildLog: buildLog.join('\n'),
     deployUrl: siteUrl(project),
