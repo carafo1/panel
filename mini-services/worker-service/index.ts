@@ -14,6 +14,7 @@
  *                                                       reap stuck deployments
  *   health         5m   POST /api/health/check         email/in-app admin alerts
  *   server-health 10m   POST /api/cron/server-health   SSH/Docker/Caddy per server
+ *   site-traffic   5m   POST /api/cron/site-traffic    website access logs → Analytics
  *                                                       when a system check breaks
  *   migrations    30m   POST /api/migrations/sweep     import housekeeping
  *   billing        1h   POST /api/billing/sweep        renewals, overdue → suspension,
@@ -127,6 +128,19 @@ const TASKS: TaskDef[] = [
     summarize: (b) => {
       const bad = Array.isArray(b.unhealthy) ? b.unhealthy.length : 0
       return bad ? `checked=${n(b.checked)} unhealthy=${bad}` : null
+    },
+  },
+  {
+    // Website access logs → hourly traffic totals for Analytics.
+    name: 'site-traffic',
+    path: '/api/cron/site-traffic',
+    everyMs: 5 * MINUTE,
+    timeoutMs: 4 * MINUTE,
+    summarize: (b) => {
+      const errors = Array.isArray(b.errors) ? b.errors.length : 0
+      return errors || n(b.proxyRefreshed) || n(b.removedLogs)
+        ? `sites=${n(b.sites)} lines=${n(b.lines)} proxyRefreshed=${n(b.proxyRefreshed)} removedLogs=${n(b.removedLogs)} errors=${errors}`
+        : null
     },
   },
   {

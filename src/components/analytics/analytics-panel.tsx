@@ -1,5 +1,10 @@
 'use client'
 
+/**
+ * Analytics: visitors and traffic for each website, from the web server's own
+ * access log (GET /api/analytics/[projectId], fed by lib/site-traffic-ingest
+ * every 5 minutes). Figures are counts of what was served, never estimates.
+ */
 import { useState, useEffect, useCallback } from 'react'
 import { apiFetch } from '@/store/auth-store'
 import {
@@ -7,92 +12,100 @@ import {
   TrendingUp,
   TrendingDown,
   Clock,
-  Zap,
   Users,
   AlertTriangle,
-  Activity,
-  Globe,
+  Eye,
+  FileText,
   Loader2,
+  RefreshCw,
 } from 'lucide-react'
-import {
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-  CardDescription,
-} from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { cn } from '@/lib/utils'
 
-// Types
+type Period = '24h' | '7d' | '30d'
+
+interface Bucket {
+  start: string
+  requests: number
+  pageViews: number
+  errors: number
+}
+
 interface AnalyticsData {
+  period: Period
+  granularity: 'hour' | 'day'
   hasData: boolean
-  sampled: boolean
-  totalRequests: number
-  avgResponseTime: number | null
-  errorRate: number | null
-  uniqueVisitors: number
+  collecting: boolean
+  collectingSince: string | null
+  lastRequestAt: string | null
+  totals: {
+    requests: number
+    pageViews: number
+    visitors: number
+    botRequests: number
+    errors4xx: number
+    errors5xx: number
+    bytes: number
+    avgResponseMs: number | null
+    p95ResponseMs: number | null
+    serverErrorRate: number | null
+  }
   /** vs the previous period of equal length; null when there is nothing to compare. */
   changes: {
-    requests: number | null
-    avgResponseTime: number | null
-    errorRate: number | null
-    uniqueVisitors: number | null
+    pageViews: number | null
+    visitors: number | null
+    avgResponseMs: number | null
+    serverErrorRate: number | null
   }
-  lastEventAt: string | null
-  requestsByDay: Array<{ date: string; count: number; errors: number }>
-  topPaths: Array<{ path: string; count: number; avgTime: number | null }>
-  responseTimeByDay: Array<{ date: string; avg: number; p95: number }>
-  geoDistribution: Array<{ country: string; count: number }>
+  buckets: Bucket[]
+  responseTime: Array<{ start: string; avg: number; p95: number }>
+  topPages: Array<{ path: string; views: number; avgMs: number | null }>
 }
 
 interface Project {
   id: string
   name: string
-  subdomain: string
-  customDomain?: string
-  status: string
+  customDomain?: string | null
 }
+
+const PERIOD_LABEL: Record<Period, string> = { '24h': 'last 24 hours', '7d': 'last 7 days', '30d': 'last 30 days' }
 
 function formatNumber(n: number): string {
-  if (n >= 1000000) return `${(n / 1000000).toFixed(1)}M`
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
+  if (n >= 10_000) return `${Math.round(n / 1000)}K`
   if (n >= 1000) return `${(n / 1000).toFixed(1)}K`
-  return n.toString()
+  return n.toLocaleString('en-US')
 }
 
-function formatDate(dateStr: string): string {
-  const d = new Date(dateStr)
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+function formatBytes(b: number): string {
+  if (b >= 1024 ** 3) return `${(b / 1024 ** 3).toFixed(1)} GB`
+  if (b >= 1024 ** 2) return `${(b / 1024 ** 2).toFixed(1)} MB`
+  if (b >= 1024) return `${Math.round(b / 1024)} KB`
+  return `${b} B`
+}
+
+function bucketLabel(iso: string, granularity: 'hour' | 'day'): string {
+  const d = new Date(iso)
+  return granularity === 'hour'
+    ? d.toLocaleTimeString('en-US', { hour: 'numeric' })
+    : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+}
+
+function formatWhen(iso: string): string {
+  return new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
 }
 
 /** Change vs the previous period. Shown only when there is a real comparison. */
-function Delta({
-  value,
-  unit = '%',
-  lowerIsBetter = false,
-}: {
-  value: number | null
-  unit?: string
-  lowerIsBetter?: boolean
-}) {
-  if (value == null) {
-    return <span className="text-xs text-muted-foreground">No earlier data to compare</span>
-  }
-  if (value === 0) {
-    return <span className="text-xs text-muted-foreground">No change vs previous period</span>
-  }
+function Delta({ value, unit = '%', lowerIsBetter = false }: { value: number | null; unit?: string; lowerIsBetter?: boolean }) {
+  if (value == null) return <span className="text-xs text-muted-foreground">No earlier period to compare</span>
+  if (value === 0) return <span className="text-xs text-muted-foreground">Same as the previous period</span>
   const up = value > 0
   const good = lowerIsBetter ? !up : up
   const Icon = up ? TrendingUp : TrendingDown
-  const color = good ? 'text-indigo-600 dark:text-indigo-400' : 'text-red-600 dark:text-red-400'
+  const color = good ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'
   return (
     <span className="flex items-center gap-1">
       <Icon className={`size-3 ${color}`} aria-hidden="true" />
@@ -101,305 +114,263 @@ function Delta({
         {value}
         {unit}
       </span>
-      <span className="text-xs text-muted-foreground">vs previous period</span>
+      <span className="text-xs text-muted-foreground">vs previous</span>
     </span>
+  )
+}
+
+function StatCard({
+  label,
+  icon: Icon,
+  value,
+  unit,
+  note,
+  children,
+}: {
+  label: string
+  icon: React.ElementType
+  value: string
+  unit?: string
+  note?: string
+  children?: React.ReactNode
+}) {
+  return (
+    <Card>
+      <CardContent className="p-5">
+        <div className="flex items-center justify-between">
+          <p className="text-sm text-muted-foreground">{label}</p>
+          <Icon className="size-4 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+        </div>
+        <p className="mt-2 font-mono text-2xl font-bold tabular-nums">
+          {value}
+          {unit && <span className="ms-1 text-sm font-normal text-muted-foreground">{unit}</span>}
+        </p>
+        <div className="mt-1 min-h-4">{children}</div>
+        {note && <p className="mt-1 text-xs text-muted-foreground">{note}</p>}
+      </CardContent>
+    </Card>
   )
 }
 
 /** Up to three distinct integer ticks from max down to 0. */
 function axisTicks(max: number): number[] {
   if (max <= 0) return [0]
-  const ticks = [max, Math.round(max / 2), 0]
-  return [...new Set(ticks)]
+  return [...new Set([max, Math.round(max / 2), 0])]
 }
 
-// ── Requests Over Time Chart ────────────────────────────────────────
-function RequestsChart({ data }: { data: Array<{ date: string; count: number; errors: number }> }) {
-  const peak = Math.max(0, ...data.map(d => d.count))
-  const maxCount = Math.max(peak, 1)
+// ── Traffic chart ───────────────────────────────────────────────────────
+function TrafficChart({ data, granularity }: { data: Bucket[]; granularity: 'hour' | 'day' }) {
+  const peak = Math.max(0, ...data.map((d) => d.requests))
+  const max = Math.max(peak, 1)
+  // Label every bar up to 8, otherwise about 6 evenly spaced labels.
+  const every = data.length <= 8 ? 1 : Math.ceil(data.length / 6)
+  const totalViews = data.reduce((s, d) => s + d.pageViews, 0)
+  const totalRequests = data.reduce((s, d) => s + d.requests, 0)
   return (
     <Card>
       <CardHeader className="pb-2">
-        <CardTitle className="text-base flex items-center gap-2">
-          <BarChart3 className="size-4 text-indigo-600" />
-          Requests Over Time
+        <CardTitle className="flex items-center gap-2 text-base">
+          <BarChart3 className="size-4 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+          Traffic
         </CardTitle>
-        <CardDescription>Daily request volume</CardDescription>
+        <CardDescription>{granularity === 'hour' ? 'Per hour' : 'Per day'}: page views within all requests</CardDescription>
       </CardHeader>
       <CardContent>
-        <div className="space-y-1">
-          {/* Y-axis labels */}
-          <div className="flex items-end gap-1 h-48">
-            <div className="flex flex-col justify-between h-48 text-[10px] text-muted-foreground font-mono w-8 text-end pe-1">
-              {axisTicks(peak).map((t) => (
-                <span key={t}>{formatNumber(t)}</span>
-              ))}
-            </div>
-            <div className="flex-1 flex items-end gap-1 h-48">
-              {data.map((day) => {
-                const barHeight = (day.count / maxCount) * 100
-                const errorHeight = (day.errors / maxCount) * 100
-                return (
-                  <div key={day.date} className="flex-1 flex flex-col items-center group/bar relative">
-                    <div className="flex items-end gap-px w-full h-44">
-                      <div className="flex-1 flex flex-col justify-end">
-                        <div
-                          className="bg-gradient-to-t from-indigo-600 to-indigo-400 rounded-t-sm transition-all duration-500 min-h-[2px] w-full"
-                          style={{ height: day.count > 0 ? `${Math.max(barHeight, 1)}%` : '0%' }}
-                        />
-                      </div>
-                      {day.errors > 0 && (
-                        <div className="flex-1 flex flex-col justify-end">
-                          <div
-                            className="bg-red-500/80 rounded-t-sm transition-all duration-500 min-h-[2px] w-full"
-                            style={{ height: `${Math.max(errorHeight, 1)}%` }}
-                          />
-                        </div>
-                      )}
-                    </div>
-                    {/* Tooltip */}
-                    <div className="absolute -top-10 bg-foreground text-background text-[10px] px-2 py-1 rounded-md opacity-0 group-hover/bar:opacity-100 transition-opacity whitespace-nowrap z-10 pointer-events-none">
-                      {formatNumber(day.count)} requests{day.errors > 0 ? `, ${day.errors} errors` : ''}
-                    </div>
-                    <span className="text-[9px] text-muted-foreground font-medium mt-0.5 truncate w-full text-center">
-                      {formatDate(day.date)}
-                    </span>
-                  </div>
-                )
-              })}
-            </div>
+        <div
+          role="img"
+          aria-label={`Traffic ${granularity === 'hour' ? 'per hour' : 'per day'}: ${totalViews} page views and ${totalRequests} requests in all.`}
+          className="flex h-48 items-end gap-1"
+        >
+          <div className="flex h-44 w-9 shrink-0 flex-col justify-between pe-1 text-end font-mono text-[10px] text-muted-foreground" aria-hidden="true">
+            {axisTicks(peak).map((t) => (
+              <span key={t}>{formatNumber(t)}</span>
+            ))}
           </div>
-          <div className="flex items-center gap-4 text-[10px] ps-9">
-            <div className="flex items-center gap-1">
-              <div className="size-2.5 rounded-sm bg-indigo-500" />
-              <span className="text-muted-foreground">Requests</span>
-            </div>
-            <div className="flex items-center gap-1">
-              <div className="size-2.5 rounded-sm bg-red-500/80" />
-              <span className="text-muted-foreground">Errors</span>
-            </div>
-          </div>
-        </div>
-      </CardContent>
-    </Card>
-  )
-}
-
-// ── Response Time Chart ─────────────────────────────────────────────
-function ResponseTimeChart({ data }: { data: Array<{ date: string; avg: number; p95: number }> }) {
-  if (data.length === 0) return null
-  const maxTime = Math.max(...data.map(d => d.p95), 1)
-  // (only rendered when at least one timed request exists)
-  const chartHeight = 160
-
-  return (
-    <Card>
-      <CardHeader className="pb-2">
-        <CardTitle className="text-base flex items-center gap-2">
-          <Clock className="size-4 text-indigo-600" />
-          Response Time
-        </CardTitle>
-        <CardDescription>Average and P95 latency</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <div className="space-y-1">
-          <div className="flex items-end gap-1">
-            <div className="flex flex-col justify-between text-[10px] text-muted-foreground font-mono w-8 text-end pe-1" style={{ height: chartHeight }}>
-              <span>{maxTime}ms</span>
-              <span>{Math.round(maxTime * 0.5)}ms</span>
-              <span>0ms</span>
-            </div>
-            <div className="flex-1 relative" style={{ height: chartHeight }}>
-              {/* Grid lines */}
-              <div className="absolute inset-0 flex flex-col justify-between pointer-events-none">
-                <div className="border-b border-border/40" />
-                <div className="border-b border-border/40" />
-                <div className="border-b border-border/40" />
-              </div>
-              {/* SVG line chart */}
-              {/* Lines: SVG points cannot use percentages ("0%,160" was rejected and
-                  nothing was drawn), so they use a 0-100 x-axis stretched to the
-                  width; non-scaling strokes keep the line width even. */}
-              <svg className="absolute inset-0 w-full h-full" viewBox={`0 0 100 ${chartHeight}`} preserveAspectRatio="none" aria-hidden="true">
-                {/* P95 line */}
-                <polyline
-                  fill="none"
-                  stroke="#f59e0b"
-                  strokeWidth="2"
-                  strokeLinejoin="round"
-                  vectorEffect="non-scaling-stroke"
-                  points={data.map((d, i) => {
-                    const x = (i / Math.max(data.length - 1, 1)) * 100
-                    const y = chartHeight - (d.p95 / maxTime) * chartHeight
-                    return `${x},${y}`
-                  }).join(' ')}
-                />
-                {/* Average line */}
-                <polyline
-                  fill="none"
-                  stroke="#10b981"
-                  strokeWidth="2"
-                  strokeLinejoin="round"
-                  vectorEffect="non-scaling-stroke"
-                  points={data.map((d, i) => {
-                    const x = (i / Math.max(data.length - 1, 1)) * 100
-                    const y = chartHeight - (d.avg / maxTime) * chartHeight
-                    return `${x},${y}`
-                  }).join(' ')}
-                />
-              </svg>
-              <svg className="absolute inset-0 w-full h-full" preserveAspectRatio="none" aria-hidden="true">
-                {/* Data points - avg */}
-                {data.map((d, i) => {
-                  const x = (i / Math.max(data.length - 1, 1)) * 100
-                  const y = chartHeight - (d.avg / maxTime) * chartHeight
-                  return <circle key={`avg-${i}`} cx={`${x}%`} cy={y} r="3" fill="#10b981" />
-                })}
-                {/* Data points - p95 */}
-                {data.map((d, i) => {
-                  const x = (i / Math.max(data.length - 1, 1)) * 100
-                  const y = chartHeight - (d.p95 / maxTime) * chartHeight
-                  return <circle key={`p95-${i}`} cx={`${x}%`} cy={y} r="3" fill="#f59e0b" />
-                })}
-              </svg>
-            </div>
-          </div>
-          <div className="flex items-center justify-between ps-9">
-            <div className="flex items-center gap-4 text-[10px]">
-              <div className="flex items-center gap-1">
-                <div className="size-2.5 rounded-full bg-indigo-500" />
-                <span className="text-muted-foreground">Avg</span>
-              </div>
-              <div className="flex items-center gap-1">
-                <div className="size-2.5 rounded-full bg-amber-500" />
-                <span className="text-muted-foreground">P95</span>
-              </div>
-            </div>
-            <span className="text-[9px] text-muted-foreground">
-              {formatDate(data[0]?.date)} – {formatDate(data[data.length - 1]?.date)}
-            </span>
-          </div>
-        </div>
-      </CardContent>
-    </Card>
-  )
-}
-
-// ── Top Paths Chart ─────────────────────────────────────────────────
-function TopPathsChart({ data }: { data: Array<{ path: string; count: number; avgTime: number | null }> }) {
-  const maxCount = Math.max(...data.map(d => d.count), 1)
-  return (
-    <Card>
-      <CardHeader className="pb-2">
-        <CardTitle className="text-base flex items-center gap-2">
-          <Zap className="size-4 text-indigo-600" />
-          Top Paths
-        </CardTitle>
-        <CardDescription>Most requested routes</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <div className="space-y-2.5">
-          {data.map((item) => {
-            const widthPct = (item.count / maxCount) * 100
-            return (
-              <div key={item.path} className="group">
-                <div className="flex items-center justify-between mb-1">
-                  <code className="text-xs font-mono truncate max-w-[60%]">{item.path}</code>
-                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                    <span className="font-mono">{formatNumber(item.count)}</span>
-                    {item.avgTime != null && <span className="text-[10px]">{item.avgTime}ms</span>}
-                  </div>
-                </div>
-                <div className="h-2 bg-muted/50 rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-gradient-to-r from-indigo-500 to-indigo-400 rounded-full transition-all duration-500"
-                    style={{ width: `${widthPct}%` }}
-                  />
-                </div>
-              </div>
-            )
-          })}
-        </div>
-      </CardContent>
-    </Card>
-  )
-}
-
-// ── Geographic Distribution ─────────────────────────────────────────
-function GeoDistribution({ data }: { data: Array<{ country: string; count: number }> }) {
-  const maxCount = Math.max(...data.map(d => d.count), 1)
-  return (
-    <Card>
-      <CardHeader className="pb-2">
-        <CardTitle className="text-base flex items-center gap-2">
-          <Globe className="size-4 text-indigo-600" />
-          Geographic Distribution
-        </CardTitle>
-        <CardDescription>Requests by country</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <div className="max-h-80 overflow-y-auto [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-muted-foreground/20">
-          <div className="space-y-2">
-            {data.map((item) => {
-              const widthPct = (item.count / maxCount) * 100
+          <div className="flex h-48 flex-1 items-end gap-[3px]" aria-hidden="true">
+            {data.map((b, i) => {
+              const all = (b.requests / max) * 100
+              const views = (b.pageViews / max) * 100
               return (
-                <div key={item.country} className="flex items-center gap-3">
-                  <span className="text-sm w-36 truncate shrink-0">{item.country}</span>
-                  <div className="flex-1 h-2 bg-muted/50 rounded-full overflow-hidden">
+                <div key={b.start} className="group/bar relative flex h-full min-w-0 flex-1 flex-col items-center justify-end">
+                  <div className="relative flex h-44 w-full items-end">
                     <div
-                      className="h-full bg-indigo-500/60 rounded-full transition-all duration-500"
-                      style={{ width: `${widthPct}%` }}
-                    />
+                      className="relative w-full rounded-t-sm bg-indigo-200 dark:bg-indigo-500/25"
+                      style={{ height: b.requests > 0 ? `${Math.max(all, 1.5)}%` : '0%' }}
+                    >
+                      <div
+                        className="absolute inset-x-0 bottom-0 rounded-t-sm bg-indigo-600 dark:bg-indigo-400"
+                        style={{ height: b.requests > 0 ? `${(views / Math.max(all, 0.0001)) * 100}%` : '0%' }}
+                      />
+                    </div>
                   </div>
-                  <span className="text-xs font-mono text-muted-foreground w-12 text-end shrink-0">
-                    {formatNumber(item.count)}
+                  <div className="pointer-events-none absolute -top-11 z-10 whitespace-nowrap rounded-md bg-foreground px-2 py-1 text-[10px] text-background opacity-0 transition-opacity group-hover/bar:opacity-100">
+                    {bucketLabel(b.start, granularity)}: {formatNumber(b.pageViews)} views, {formatNumber(b.requests)} requests
+                    {b.errors > 0 ? `, ${formatNumber(b.errors)} errors` : ''}
+                  </div>
+                  <span className="mt-1 h-3 w-full truncate text-center text-[9px] text-muted-foreground">
+                    {i % every === 0 ? bucketLabel(b.start, granularity) : ''}
                   </span>
                 </div>
               )
             })}
           </div>
         </div>
+        <div className="mt-2 flex items-center gap-4 ps-10 text-[11px] text-muted-foreground">
+          <span className="flex items-center gap-1.5">
+            <span className="size-2.5 rounded-sm bg-indigo-600 dark:bg-indigo-400" aria-hidden="true" />
+            Page views
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="size-2.5 rounded-sm bg-indigo-200 dark:bg-indigo-500/25" aria-hidden="true" />
+            Other requests (files, bots)
+          </span>
+        </div>
       </CardContent>
     </Card>
   )
 }
 
-// ── Main Analytics Panel ────────────────────────────────────────────
+// ── Response time chart ─────────────────────────────────────────────────
+function ResponseTimeChart({ data, granularity }: { data: AnalyticsData['responseTime']; granularity: 'hour' | 'day' }) {
+  if (data.length === 0) return null
+  const max = Math.max(...data.map((d) => d.p95), 1)
+  const H = 160
+  const x = (i: number) => (data.length === 1 ? 50 : (i / (data.length - 1)) * 100)
+  const y = (v: number) => H - (v / max) * (H - 6) - 3
+  const line = (key: 'avg' | 'p95') => data.map((d, i) => `${x(i)},${y(d[key])}`).join(' ')
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <CardTitle className="flex items-center gap-2 text-base">
+          <Clock className="size-4 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+          Page response time
+        </CardTitle>
+        <CardDescription>How long the server took to answer page views</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <div className="flex items-end gap-1">
+          <div className="flex w-12 shrink-0 flex-col justify-between pe-1 text-end font-mono text-[10px] text-muted-foreground" style={{ height: H }} aria-hidden="true">
+            <span>{max} ms</span>
+            <span>{Math.round(max / 2)} ms</span>
+            <span>0</span>
+          </div>
+          <div className="relative flex-1" style={{ height: H }}>
+            <div className="pointer-events-none absolute inset-0 flex flex-col justify-between" aria-hidden="true">
+              <div className="border-b border-border/50" />
+              <div className="border-b border-border/50" />
+              <div className="border-b border-border/50" />
+            </div>
+            <svg
+              className="absolute inset-0 h-full w-full"
+              viewBox={`0 0 100 ${H}`}
+              preserveAspectRatio="none"
+              role="img"
+              aria-label={`Average page response ${Math.round(data.reduce((s, d) => s + d.avg, 0) / data.length)} ms; slowest 5% up to ${max} ms.`}
+            >
+              <polyline fill="none" stroke="#f59e0b" strokeWidth="2" strokeLinejoin="round" vectorEffect="non-scaling-stroke" points={line('p95')} />
+              <polyline fill="none" stroke="#4f46e5" strokeWidth="2" strokeLinejoin="round" vectorEffect="non-scaling-stroke" points={line('avg')} />
+            </svg>
+          </div>
+        </div>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 ps-12 text-[11px] text-muted-foreground">
+          <div className="flex items-center gap-4">
+            <span className="flex items-center gap-1.5">
+              <span className="size-2.5 rounded-full bg-indigo-600" aria-hidden="true" />
+              Average
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="size-2.5 rounded-full bg-amber-500" aria-hidden="true" />
+              Slowest 5%
+            </span>
+          </div>
+          <span>
+            {bucketLabel(data[0].start, granularity)} – {bucketLabel(data[data.length - 1].start, granularity)}
+          </span>
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+// ── Top pages ───────────────────────────────────────────────────────────
+function TopPages({ data }: { data: AnalyticsData['topPages'] }) {
+  const max = Math.max(...data.map((d) => d.views), 1)
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <CardTitle className="flex items-center gap-2 text-base">
+          <FileText className="size-4 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+          Top pages
+        </CardTitle>
+        <CardDescription>Most viewed pages</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <ol className="space-y-2.5">
+          {data.map((p) => (
+            <li key={p.path}>
+              <div className="mb-1 flex items-center justify-between gap-3">
+                <code className="min-w-0 truncate font-mono text-xs" title={p.path}>
+                  {p.path}
+                </code>
+                <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                  <span className="font-mono text-foreground">{formatNumber(p.views)}</span> views
+                  {p.avgMs != null && <span className="ms-2">{p.avgMs} ms</span>}
+                </span>
+              </div>
+              <div className="h-1.5 overflow-hidden rounded-full bg-muted/60" aria-hidden="true">
+                <div className="h-full rounded-full bg-indigo-500" style={{ width: `${(p.views / max) * 100}%` }} />
+              </div>
+            </li>
+          ))}
+        </ol>
+      </CardContent>
+    </Card>
+  )
+}
+
+function EmptyState({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <Card className="border-dashed">
+      <CardContent className="flex flex-col items-center justify-center py-16 text-center">
+        <BarChart3 className="mb-4 size-12 text-muted-foreground/40" aria-hidden="true" />
+        <h3 className="mb-1 text-lg font-semibold">{title}</h3>
+        <div className="max-w-md text-sm text-muted-foreground">{children}</div>
+      </CardContent>
+    </Card>
+  )
+}
+
+// ── Main panel ──────────────────────────────────────────────────────────
 export default function AnalyticsPanel() {
   const [projects, setProjects] = useState<Project[]>([])
+  const [projectsLoaded, setProjectsLoaded] = useState(false)
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null)
   const [analytics, setAnalytics] = useState<AnalyticsData | null>(null)
   const [loading, setLoading] = useState(true)
-  const [period, setPeriod] = useState<'24h' | '7d' | '30d'>('7d')
+  const [failed, setFailed] = useState(false)
+  const [period, setPeriod] = useState<Period>('7d')
 
-  // Fetch projects
   useEffect(() => {
-    const fetchProjects = async () => {
-      try {
-        const data = await apiFetch('/hosting')
-        const projs = data.projects || []
+    apiFetch('/hosting')
+      .then((data) => {
+        const projs: Project[] = data.projects || []
         setProjects(projs)
-        if (projs.length > 0) {
-          setSelectedProjectId((cur) => cur ?? projs[0].id)
-        } else {
-          setLoading(false)
-        }
-      } catch {
-        setLoading(false)
-      }
-    }
-    fetchProjects()
+        if (projs.length > 0) setSelectedProjectId((cur) => cur ?? projs[0].id)
+        else setLoading(false)
+      })
+      .catch(() => setLoading(false))
+      .finally(() => setProjectsLoaded(true))
   }, [])
 
-  // Fetch analytics
   const fetchAnalytics = useCallback(async () => {
     if (!selectedProjectId) return
     setLoading(true)
+    setFailed(false)
     try {
-      const data = await apiFetch(`/analytics/${selectedProjectId}?period=${period}`)
-      setAnalytics(data)
+      setAnalytics(await apiFetch(`/analytics/${selectedProjectId}?period=${period}`))
     } catch {
       setAnalytics(null)
+      setFailed(true)
     } finally {
       setLoading(false)
     }
@@ -409,50 +380,42 @@ export default function AnalyticsPanel() {
     fetchAnalytics()
   }, [fetchAnalytics])
 
-  const selectedProject = projects.find(p => p.id === selectedProjectId)
+  const selectedProject = projects.find((p) => p.id === selectedProjectId)
+  const t = analytics?.totals
 
-  // No projects
-  if (projects.length === 0 && !loading) {
+  if (projectsLoaded && projects.length === 0) {
     return (
       <div className="space-y-6">
         <div>
           <h2 className="text-2xl font-bold">Analytics</h2>
-          <p className="text-sm text-muted-foreground mt-1">
-            Traffic to your websites
-          </p>
+          <p className="mt-1 text-sm text-muted-foreground">Visitors and traffic to your websites</p>
         </div>
-        <Card className="border-dashed">
-          <CardContent className="flex flex-col items-center justify-center py-16">
-            <BarChart3 className="size-12 text-muted-foreground/40 mb-4" />
-            <h3 className="text-lg font-semibold mb-1">No projects yet</h3>
-            <p className="text-sm text-muted-foreground mb-4">
-              Create a hosting project to see analytics data
-            </p>
-          </CardContent>
-        </Card>
+        <EmptyState title="No websites yet">Create a website to see who visits it.</EmptyState>
       </div>
     )
   }
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0">
           <h2 className="text-2xl font-bold">Analytics</h2>
-          <p className="text-sm text-muted-foreground mt-1">
-            Traffic to your websites
+          <p className="mt-1 text-sm text-muted-foreground">
+            {selectedProject ? (
+              <>
+                <span className="font-medium text-foreground">{selectedProject.name}</span>
+                {selectedProject.customDomain && <span className="font-mono"> · {selectedProject.customDomain}</span>}
+              </>
+            ) : (
+              'Visitors and traffic to your websites'
+            )}
           </p>
         </div>
-        <div className="flex items-center gap-3">
-          {/* Project selector */}
+        <div className="flex flex-wrap items-center gap-2">
           {projects.length > 1 && (
-            <Select
-              value={selectedProjectId || ''}
-              onValueChange={setSelectedProjectId}
-            >
-              <SelectTrigger className="w-48">
-                <SelectValue placeholder="Select project" />
+            <Select value={selectedProjectId || ''} onValueChange={setSelectedProjectId}>
+              <SelectTrigger className="h-8 w-48" aria-label="Website">
+                <SelectValue placeholder="Select website" />
               </SelectTrigger>
               <SelectContent>
                 {projects.map((p) => (
@@ -463,168 +426,125 @@ export default function AnalyticsPanel() {
               </SelectContent>
             </Select>
           )}
-
-          {/* Period selector */}
-          <div className="flex items-center rounded-lg border bg-muted/30 p-0.5">
+          <div className="flex items-center rounded-lg border bg-muted/30 p-0.5" role="group" aria-label="Period">
             {(['24h', '7d', '30d'] as const).map((p) => (
               <button
                 key={p}
+                type="button"
                 onClick={() => setPeriod(p)}
                 aria-pressed={period === p}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
-                  period === p
-                    ? 'bg-indigo-600 text-white shadow-sm'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
+                className={cn(
+                  'rounded-md px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  period === p ? 'bg-indigo-600 text-white shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                )}
               >
                 {p}
               </button>
             ))}
           </div>
-
           <Button variant="outline" size="sm" onClick={fetchAnalytics} className="h-8 text-xs" disabled={loading}>
-            {loading && <Loader2 className="size-3.5 me-1 animate-spin" />}
+            {loading ? <Loader2 className="me-1 size-3.5 animate-spin" /> : <RefreshCw className="me-1 size-3.5" />}
             Refresh
           </Button>
         </div>
       </div>
 
-      {/* Project info */}
-      {selectedProject && (
-        <div className="flex items-center gap-2">
-          <Badge variant="outline" className="text-xs">
-            {selectedProject.name}
-          </Badge>
-          <span className="text-xs text-muted-foreground font-mono">
-            {selectedProject.customDomain || 'No domain connected'}
-          </span>
-        </div>
-      )}
-
-      {loading ? (
+      {loading && !analytics ? (
         <>
-          {/* Loading stats */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             {Array.from({ length: 4 }).map((_, i) => (
               <Card key={i}>
                 <CardContent className="p-5">
-                  <Skeleton className="h-4 w-24 mb-2" />
-                  <Skeleton className="h-8 w-32 mb-1" />
+                  <Skeleton className="mb-2 h-4 w-24" />
+                  <Skeleton className="mb-1 h-8 w-32" />
                   <Skeleton className="h-3 w-20" />
                 </CardContent>
               </Card>
             ))}
           </div>
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <Card><CardContent className="p-5"><Skeleton className="h-64 w-full" /></CardContent></Card>
-            <Card><CardContent className="p-5"><Skeleton className="h-64 w-full" /></CardContent></Card>
-          </div>
+          <Card>
+            <CardContent className="p-5">
+              <Skeleton className="h-56 w-full" />
+            </CardContent>
+          </Card>
         </>
-      ) : analytics && !analytics.hasData ? (
-        <Card className="border-dashed">
-          <CardContent className="flex flex-col items-center justify-center py-16 text-center">
-            <BarChart3 className="size-12 text-muted-foreground/40 mb-4" aria-hidden="true" />
-            <h3 className="text-lg font-semibold mb-1">No traffic data is collected yet</h3>
-            <p className="text-sm text-muted-foreground max-w-md">
-              Request counts, status codes and popular pages appear here once this website&apos;s traffic is
-              recorded. Websites do not record access logs yet, so there is nothing to show for the last{' '}
-              {period}. For availability and response time, add an uptime monitor under Monitoring.
-            </p>
-          </CardContent>
-        </Card>
-      ) : analytics ? (
-        <>
-          {analytics.sampled && (
-            <p className="text-xs text-muted-foreground">
-              Totals are exact; charts and top paths use the most recent 5,000 requests.
-            </p>
-          )}
-          {/* Stats Row */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <Card>
-              <CardContent className="p-5">
-                <div className="flex items-center justify-between">
-                  <p className="text-sm text-muted-foreground">Total Requests</p>
-                  <Activity className="size-4 text-indigo-600" aria-hidden="true" />
-                </div>
-                <p className="text-2xl font-bold font-mono mt-2">{formatNumber(analytics.totalRequests)}</p>
-                <div className="mt-1"><Delta value={analytics.changes.requests} /></div>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardContent className="p-5">
-                <div className="flex items-center justify-between">
-                  <p className="text-sm text-muted-foreground">Avg Response Time</p>
-                  <Clock className="size-4 text-indigo-600" aria-hidden="true" />
-                </div>
-                <p className="text-2xl font-bold font-mono mt-2">
-                  {analytics.avgResponseTime == null ? '—' : analytics.avgResponseTime}
-                  {analytics.avgResponseTime != null && (
-                    <span className="text-sm font-normal text-muted-foreground ms-1">ms</span>
-                  )}
-                </p>
-                <div className="mt-1"><Delta value={analytics.changes.avgResponseTime} lowerIsBetter /></div>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardContent className="p-5">
-                <div className="flex items-center justify-between">
-                  <p className="text-sm text-muted-foreground">Error Rate</p>
-                  <AlertTriangle className="size-4 text-red-600" aria-hidden="true" />
-                </div>
-                <p className="text-2xl font-bold font-mono mt-2">
-                  {analytics.errorRate == null ? '—' : analytics.errorRate}
-                  {analytics.errorRate != null && (
-                    <span className="text-sm font-normal text-muted-foreground ms-1">%</span>
-                  )}
-                </p>
-                <div className="mt-1">
-                  <Delta value={analytics.changes.errorRate} unit=" pts" lowerIsBetter />
-                </div>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardContent className="p-5">
-                <div className="flex items-center justify-between">
-                  <p className="text-sm text-muted-foreground">Unique Visitors</p>
-                  <Users className="size-4 text-indigo-600" aria-hidden="true" />
-                </div>
-                <p className="text-2xl font-bold font-mono mt-2">{formatNumber(analytics.uniqueVisitors)}</p>
-                <div className="mt-1"><Delta value={analytics.changes.uniqueVisitors} /></div>
-              </CardContent>
-            </Card>
-          </div>
-
-          {/* Charts - 2 col grid */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <RequestsChart data={analytics.requestsByDay} />
-            <ResponseTimeChart data={analytics.responseTimeByDay} />
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {analytics.topPaths.length > 0 && <TopPathsChart data={analytics.topPaths} />}
-            {analytics.geoDistribution.length > 0 && <GeoDistribution data={analytics.geoDistribution} />}
-          </div>
-
-          {analytics.lastEventAt && (
-            <p className="text-xs text-muted-foreground">
-              Last request recorded {new Date(analytics.lastEventAt).toLocaleString()}
-            </p>
-          )}
-        </>
+      ) : failed || !analytics || !t ? (
+        <EmptyState title="Analytics could not be loaded">
+          <p>Check your connection and try again.</p>
+          <Button variant="outline" size="sm" className="mt-4" onClick={fetchAnalytics}>
+            Try again
+          </Button>
+        </EmptyState>
+      ) : !analytics.collecting ? (
+        <EmptyState title="Recording starts with the next visit">
+          This website&apos;s visits are counted from its web server log. The first figures appear here a few minutes
+          after someone opens the site.
+        </EmptyState>
+      ) : !analytics.hasData ? (
+        <EmptyState title={`No visits in the ${PERIOD_LABEL[period]}`}>
+          Recording since {analytics.collectingSince ? formatWhen(analytics.collectingSince) : 'recently'}. Choose a
+          longer period, or check back after the site has had visitors.
+        </EmptyState>
       ) : (
-        <Card className="border-dashed">
-          <CardContent className="flex flex-col items-center justify-center py-16">
-            <BarChart3 className="size-12 text-muted-foreground/40 mb-4" />
-            <h3 className="text-lg font-semibold mb-1">Analytics could not be loaded</h3>
-            <p className="text-sm text-muted-foreground">
-              Select a website, or try Refresh.
-            </p>
-          </CardContent>
-        </Card>
+        <div className={cn('space-y-6 transition-opacity', loading && 'opacity-60')} aria-busy={loading}>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <StatCard label="Visitors" icon={Users} value={formatNumber(t.visitors)}>
+              <Delta value={analytics.changes.visitors} />
+            </StatCard>
+            <StatCard label="Page views" icon={Eye} value={formatNumber(t.pageViews)}>
+              <Delta value={analytics.changes.pageViews} />
+            </StatCard>
+            <StatCard
+              label="Page response"
+              icon={Clock}
+              value={t.avgResponseMs == null ? '—' : String(t.avgResponseMs)}
+              unit={t.avgResponseMs == null ? undefined : 'ms'}
+              note={t.p95ResponseMs != null ? `Slowest 5% up to ${t.p95ResponseMs} ms` : undefined}
+            >
+              <Delta value={analytics.changes.avgResponseMs} lowerIsBetter />
+            </StatCard>
+            <StatCard
+              label="Server errors"
+              icon={AlertTriangle}
+              value={t.serverErrorRate == null ? '—' : String(t.serverErrorRate)}
+              unit={t.serverErrorRate == null ? undefined : '%'}
+              note={`${formatNumber(t.errors5xx)} server errors · ${formatNumber(t.errors4xx)} not found or refused`}
+            >
+              <Delta value={analytics.changes.serverErrorRate} unit=" pts" lowerIsBetter />
+            </StatCard>
+          </div>
+
+          <dl className="flex flex-wrap gap-x-6 gap-y-1 rounded-lg border bg-muted/20 px-4 py-2.5 text-sm">
+            <div className="flex gap-1.5">
+              <dt className="text-muted-foreground">Requests</dt>
+              <dd className="font-mono font-medium tabular-nums">{formatNumber(t.requests)}</dd>
+            </div>
+            <div className="flex gap-1.5">
+              <dt className="text-muted-foreground">Data sent</dt>
+              <dd className="font-mono font-medium tabular-nums">{formatBytes(t.bytes)}</dd>
+            </div>
+            <div className="flex gap-1.5">
+              <dt className="text-muted-foreground">Bots and crawlers</dt>
+              <dd className="font-mono font-medium tabular-nums">{formatNumber(t.botRequests)}</dd>
+            </div>
+          </dl>
+
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <TrafficChart data={analytics.buckets} granularity={analytics.granularity} />
+            {analytics.responseTime.length > 0 ? (
+              <ResponseTimeChart data={analytics.responseTime} granularity={analytics.granularity} />
+            ) : (
+              analytics.topPages.length > 0 && <TopPages data={analytics.topPages} />
+            )}
+          </div>
+          {analytics.responseTime.length > 0 && analytics.topPages.length > 0 && <TopPages data={analytics.topPages} />}
+
+          <p className="text-xs text-muted-foreground">
+            {analytics.lastRequestAt && <>Last request {formatWhen(analytics.lastRequestAt)}. </>}
+            Updated every 5 minutes from the web server log. Bots are counted in requests, not in visitors or page
+            views; visitors are told apart without storing their IP addresses.
+          </p>
+        </div>
       )}
     </div>
   )
