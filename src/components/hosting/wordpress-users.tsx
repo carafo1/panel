@@ -62,6 +62,7 @@ interface WpUser {
   email: string
   roles: string[]
   registered: string
+  superAdmin?: boolean
 }
 interface WpRole {
   role: string
@@ -76,6 +77,7 @@ interface UserList {
   pages: number
   roles: WpRole[]
   adminCount: number
+  multisite?: boolean
   signInAvailable: boolean
 }
 interface ActionResult {
@@ -416,6 +418,13 @@ export function WordPressUsers({ projectId }: { projectId: string }) {
           <Loader2 className="size-4 animate-spin" aria-hidden /> Reading users from WordPress…
         </div>
       ) : (
+        <>
+        {data.multisite && (
+          <p className="rounded-md border border-indigo-200 bg-indigo-50/60 p-3 text-xs text-indigo-900 dark:border-indigo-900 dark:bg-indigo-950/40 dark:text-indigo-200" data-testid="wp-multisite-note">
+            This WordPress is a multisite network. These are the main site&rsquo;s users. Super admins and network
+            accounts are managed in WordPress: My Sites → Network Admin → Users.
+          </p>
+        )}
         <ul className="divide-y rounded-md border" aria-label="WordPress users">
           {users.length === 0 && (
             <li className="p-3 text-sm text-muted-foreground">
@@ -427,6 +436,11 @@ export function WordPressUsers({ projectId }: { projectId: string }) {
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2 text-sm">
                   <span className="font-medium">{u.displayName || u.login}</span>
+                  {u.superAdmin && (
+                    <Badge variant="outline" className="border-amber-300 text-amber-800 dark:border-amber-800 dark:text-amber-300">
+                      Super admin
+                    </Badge>
+                  )}
                   {u.roles.length === 0 && <Badge variant="outline">No role</Badge>}
                   {u.roles.map((r) => (
                     <Badge
@@ -463,8 +477,11 @@ export function WordPressUsers({ projectId }: { projectId: string }) {
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
-                    <DropdownMenuItem onSelect={() => fromRow(u, () => setRoleFor({ user: u, role: u.roles[0] || '' }))}>
-                      <ShieldCheck className="size-4" /> Change role
+                    <DropdownMenuItem
+                      disabled={u.superAdmin}
+                      onSelect={() => fromRow(u, () => setRoleFor({ user: u, role: u.roles[0] || '' }))}
+                    >
+                      <ShieldCheck className="size-4" /> {u.superAdmin ? 'Super admin — change in Network Admin' : 'Change role'}
                     </DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => fromRow(u, () => setEditFor({ user: u, displayName: u.displayName, email: u.email }))}>
                       <UserPen className="size-4" /> Edit name &amp; email
@@ -475,10 +492,17 @@ export function WordPressUsers({ projectId }: { projectId: string }) {
                     <DropdownMenuSeparator />
                     <DropdownMenuItem
                       className="text-destructive focus:text-destructive"
-                      disabled={lastAdmin(u)}
+                      disabled={lastAdmin(u) || u.superAdmin}
                       onSelect={() => fromRow(u, () => void openRemove(u))}
                     >
-                      <Trash2 className="size-4" /> {lastAdmin(u) ? 'Only administrator — cannot remove' : 'Remove user'}
+                      <Trash2 className="size-4" />{' '}
+                      {u.superAdmin
+                        ? 'Super admin — remove in Network Admin'
+                        : lastAdmin(u)
+                          ? 'Only administrator — cannot remove'
+                          : data.multisite
+                            ? 'Remove from this site'
+                            : 'Remove user'}
                     </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
@@ -486,6 +510,7 @@ export function WordPressUsers({ projectId }: { projectId: string }) {
             </li>
           ))}
         </ul>
+        </>
       )}
 
       {data && data.pages > 1 && (

@@ -27,6 +27,9 @@ import {
   buildDeleteScript,
   buildSignInScript,
   buildListScript,
+  buildInspectScript,
+  parseNetwork,
+  NETWORK_SECTION,
   lastAdminGuard,
   generatePassword,
   toWpUser,
@@ -397,5 +400,24 @@ describe('editing a user name and email', () => {
 
   it('refuses an empty change', () => {
     expect(() => buildUpdateDetailsScript(1, {})).toThrow(SiteToolError)
+  })
+})
+
+describe('WordPress multisite networks', () => {
+  // The scripts were run on a real multisite network and on a single site:
+  // a network prints its super admins as JSON, a single site prints "single".
+  it('tells a network from a single site and reads the super admins', () => {
+    expect(parseNetwork('single\n')).toEqual({ multisite: false, superAdmins: new Set() })
+    expect(parseNetwork('')).toEqual({ multisite: false, superAdmins: new Set() })
+    const n = parseNetwork('[{"user_login":"boss"},{"user_login":"ops"}]\n')
+    expect(n.multisite).toBe(true)
+    expect([...n.superAdmins]).toEqual(['boss', 'ops'])
+  })
+
+  it('the list and the checks before a change both ask', () => {
+    expect(NETWORK_SECTION).toContain('wp core is-installed --network')
+    expect(NETWORK_SECTION).toContain('wp super-admin list --format=json')
+    expect(buildListScript({ page: 1, perPage: 20, role: null, search: null })).toContain("echo '@@network'")
+    expect(buildInspectScript([3])).toContain("echo '@@network'")
   })
 })

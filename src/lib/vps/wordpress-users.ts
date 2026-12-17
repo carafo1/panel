@@ -60,6 +60,8 @@ export interface WpUser {
   email: string
   roles: string[]
   registered: string
+  /** Multisite only: a network super admin (managed in Network Admin). */
+  superAdmin?: boolean
 }
 
 export interface WpRole {
@@ -77,6 +79,8 @@ export interface WpUserList {
   roles: WpRole[]
   /** Administrators on the whole site (not just this page). */
   adminCount: number
+  /** The site is a WordPress multisite network (its main site's users are listed). */
+  multisite: boolean
   /** One-click sign-in needs the site to have its own domain (HTTPS). */
   signInAvailable: boolean
 }
@@ -268,6 +272,28 @@ export function lastAdminGuard(id: number): string {
   ].join('\n')
 }
 
+/**
+ * Multisite or not, and the network's super admins. A single site prints
+ * "single"; a network prints the super admins as JSON. (Checked on a real
+ * network: the super admin is also an administrator of the main site, and
+ * `wp user delete` there only removes a user from that site.)
+ */
+export const NETWORK_SECTION = `echo; echo '@@network'; if wp core is-installed --network ${S} 2>/dev/null; then wp super-admin list --format=json ${S} 2>/dev/null; else echo single; fi`
+
+export interface NetworkInfo {
+  multisite: boolean
+  superAdmins: Set<string>
+}
+
+export function parseNetwork(text: string | undefined): NetworkInfo {
+  const t = (text || '').trim()
+  if (!t || t === 'single' || !t.includes('[')) return { multisite: false, superAdmins: new Set() }
+  const logins = parseJsonArray<{ user_login?: unknown }>(t)
+    .map((r) => String(r.user_login ?? ''))
+    .filter(Boolean)
+  return { multisite: true, superAdmins: new Set(logins) }
+}
+
 export function buildListScript(q: { page: number; perPage: number; role: string | null; search: string | null }): string {
   const filters = [q.role ? `--role=${shellQuote(q.role)}` : '', q.search ? `--search=${shellQuote(`*${q.search}*`)}` : '']
     .filter(Boolean)
@@ -279,8 +305,9 @@ export function buildListScript(q: { page: number; perPage: number; role: string
       `echo; echo '@@users'; wp user list${f} --fields=ID,user_login,display_name,user_email,user_registered,roles --orderby=ID --order=ASC --number=${q.perPage} --paged=${q.page} --format=json ${S} 2>/dev/null`,
       `echo; echo '@@total'; wp user list${f} --format=count ${S} 2>/dev/null`,
       `echo; echo '@@admins'; wp user list --role=administrator --format=count ${S} 2>/dev/null`,
+      NETWORK_SECTION,
     ],
-    4
+    5
   )
 }
 
@@ -291,6 +318,7 @@ export function buildInspectScript(ids: number[]): string {
     parts.push(`echo; echo '@@users'; wp user list --include=${ids.join(',')} --fields=ID,user_login,roles --format=json ${S} 2>/dev/null`)
   }
   parts.push(`echo; echo '@@admins'; wp user list --role=administrator --field=ID ${S} 2>/dev/null`)
+  parts.push(NETWORK_SECTION)
   return parts.join('\n')
 }
 
@@ -526,6 +554,7 @@ export async function listWordPressUsers(projectId: string, query: WpUserListQue
       pages: Math.max(1, Math.ceil(total / q.perPage)),
       roles: demoRoles(projectId),
       adminCount: s.users.filter(isAdmin).length,
+      multisite: false,
       signInAvailable,
     }
   }
@@ -536,15 +565,19 @@ export async function listWordPressUsers(projectId: string, query: WpUserListQue
     throw new SiteToolError('WordPress did not respond — its database may be unreachable. Check the Databases and Container tabs.', 502)
   }
   const total = intOf(sec.total)
+  const network = parseNetwork(sec.network)
   return {
     demo: false,
-    users: parseJsonArray<Record<string, unknown>>(sec.users || '').map(toWpUser),
+    users: parseJsonArray<Record<string, unknown>>(sec.users || '')
+      .map(toWpUser)
+      .map((u) => (network.superAdmins.has(u.login) ? { ...u, superAdmin: true } : u)),
     total,
     page: q.page,
     perPage: q.perPage,
     pages: Math.max(1, Math.ceil(total / q.perPage)),
     roles: parseRoles(sec.roles || ''),
     adminCount: intOf(sec.admins),
+    multisite: network.multisite,
     signInAvailable,
   }
 }
@@ -555,6 +588,7 @@ interface SiteState {
   roles: WpRole[]
   users: Map<number, UserSnapshot>
   adminIds: number[]
+  network: NetworkInfo
 }
 
 async function readState(project: Site, demo: boolean, ids: number[]): Promise<SiteState> {
@@ -564,6 +598,7 @@ async function readState(project: Site, demo: boolean, ids: number[]): Promise<S
       roles: demoRoles(project.id),
       users: new Map(s.users.filter((u) => ids.includes(u.id)).map((u) => [u.id, { id: u.id, login: u.login, roles: [...u.roles] }])),
       adminIds: s.users.filter(isAdmin).map((u) => u.id),
+      network: { multisite: false, superAdmins: new Set() },
     }
   }
   const { output } = await runWp(project, buildInspectScript(ids), 90_000, [], { requireRunning: true })
@@ -581,7 +616,17 @@ async function readState(project: Site, demo: boolean, ids: number[]): Promise<S
     .map((l) => l.trim())
     .filter((l) => /^\d+$/.test(l))
     .map(Number)
-  return { roles, users, adminIds }
+  return { roles, users, adminIds, network: parseNetwork(sec.network) }
+}
+
+/** Super admins are changed in WordPress Network Admin, not per site. */
+function refuseSuperAdmin(state: SiteState, target: UserSnapshot, doing: string): void {
+  if (state.network.multisite && state.network.superAdmins.has(target.login)) {
+    throw new SiteToolError(
+      `${target.login} is a super admin of this WordPress network, so ${doing} here would not take away their access. Change super admins in WordPress: My Sites → Network Admin → Users.`,
+      409
+    )
+  }
 }
 
 function needUser(state: SiteState, id: number, label = 'This user'): UserSnapshot {
@@ -654,6 +699,7 @@ export async function runWordPressUserAction(projectId: string, input: WpUserAct
     case 'user_set_role': {
       target = needUser(state, userId)
       const role = needExistingRole(roleKey, state.roles)
+      refuseSuperAdmin(state, target, 'changing their role')
       checkRoleChange(target, role, state.adminIds)
       script = buildSetRoleScript(userId, role)
       message = `${target.login} is now ${role}.`
@@ -677,9 +723,12 @@ export async function runWordPressUserAction(projectId: string, input: WpUserAct
     case 'user_delete': {
       target = needUser(state, userId)
       const receiver = state.users.get(reassignTo) ?? null
+      refuseSuperAdmin(state, target, 'removing them')
       checkDelete(target, receiver, state.adminIds)
       script = buildDeleteScript(userId, reassignTo)
-      message = `${target.login} removed. Their content now belongs to ${receiver!.login}.`
+      message = state.network.multisite
+        ? `${target.login} removed from this site. Their content now belongs to ${receiver!.login}. Their network account stays; remove it in Network Admin if they should lose access to the network's other sites.`
+        : `${target.login} removed. Their content now belongs to ${receiver!.login}.`
       Object.assign(audit, { wpUserId: userId, login: target.login, reassignTo, reassignLogin: receiver!.login })
       break
     }

@@ -20,6 +20,7 @@ import { db } from '@/lib/db'
 import { withConnection, exec, isServerInDemoMode, shellQuote } from '@/lib/vps/ssh'
 import { getServerCredentials } from '@/lib/vps/provisioner'
 import { siteAccessLogDir } from '@/lib/vps/proxy'
+import { ensureGeoDatabase, loadGeoReader } from '@/lib/geoip'
 import {
   aggregateLines,
   completeLines,
@@ -28,6 +29,7 @@ import {
   type HourTotals,
   type LogCursor,
   type LogFile,
+  type CountryLookup,
 } from '@/lib/site-traffic'
 
 /** Most log bytes read per website per run, and per server per run. */
@@ -60,12 +62,13 @@ let running = false
 export async function ingestSiteTraffic(
   now = new Date(),
   /** Only these servers (tests); default every server. */
-  opts: { serverIds?: string[] } = {}
+  opts: { serverIds?: string[]; country?: CountryLookup | null } = {}
 ): Promise<SiteTrafficRun> {
   const run: SiteTrafficRun = { servers: 0, sites: 0, lines: 0, hours: 0, removedLogs: 0, proxyRefreshed: 0, errors: [] }
   if (running) return run
   running = true
   try {
+    const country = opts.country !== undefined ? opts.country : await countryLookup()
     const projects = await db.project.findMany({
       where: { serverId: opts.serverIds ? { in: opts.serverIds } : { not: null } },
       select: { id: true, serverId: true, status: true, sslEnabled: true, containerName: true },
@@ -81,7 +84,7 @@ export async function ingestSiteTraffic(
         const creds = await getServerCredentials(server.id)
         const known = new Set(projects.map((p) => p.id))
         const sites = byServer.get(server.id) ?? []
-        const r = await withConnection(creds, (client) => ingestServer(client, sites, known))
+        const r = await withConnection(creds, (client) => ingestServer(client, sites, known, country))
         run.sites += r.sites
         run.lines += r.lines
         run.hours += r.hours
@@ -120,7 +123,8 @@ export function logOwner(name: string): string | null {
 async function ingestServer(
   client: Client,
   sites: Array<{ id: string; status: string; sslEnabled: boolean; containerName: string | null }>,
-  known: Set<string>
+  known: Set<string>,
+  country: CountryLookup | null
 ): Promise<{ sites: number; lines: number; hours: number; removedLogs: number; needsProxyRefresh: boolean }> {
   const dir = shellQuote(siteAccessLogDir())
   const listing = await exec(
@@ -192,13 +196,24 @@ async function ingestServer(
     }
     if (!cursor) continue
 
-    const hours = aggregateLines(lines, secret)
+    const hours = aggregateLines(lines, secret, country)
     await saveSite(site.id, hours, cursor)
     result.sites++
     result.lines += lines.length
     result.hours += hours.size
   }
   return result
+}
+
+/**
+ * The country lookup for this run (lib/geoip), downloading the monthly DB-IP
+ * file first when it is missing or old. Null when there is none: visits are
+ * then counted without a country. Tests never download.
+ */
+async function countryLookup(): Promise<CountryLookup | null> {
+  if (process.env.NODE_ENV !== 'test' && process.env.GEOIP_AUTO_DOWNLOAD !== '0') await ensureGeoDatabase()
+  const reader = loadGeoReader()
+  return reader ? (ip: string) => reader.country(ip) : null
 }
 
 /** Split the read script's output into segment index → decoded bytes. */

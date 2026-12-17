@@ -142,6 +142,8 @@ export interface HourTotals {
   hist: number[]
   /** path → [page views, total ms of the timed ones, timed count] */
   paths: Map<string, [number, number, number]>
+  /** country code → page views (only when a country database is available) */
+  countries: Map<string, number>
   visitors: Set<string>
   lastAt: number
 }
@@ -158,13 +160,17 @@ export function emptyHour(): HourTotals {
     durationMsSum: 0,
     hist: new Array(DURATION_BUCKETS_MS.length + 1).fill(0),
     paths: new Map(),
+    countries: new Map(),
     visitors: new Set(),
     lastAt: 0,
   }
 }
 
+/** IP → two-letter country code, or null (lib/geoip). */
+export type CountryLookup = (ip: string) => string | null
+
 /** Add one entry to the hour's totals. */
-export function addEntry(t: HourTotals, e: AccessEntry, secret: string): void {
+export function addEntry(t: HourTotals, e: AccessEntry, secret: string, country?: CountryLookup | null): void {
   t.requests++
   t.bytes += e.bytes
   if (e.status >= 500) t.errors5xx++
@@ -177,6 +183,8 @@ export function addEntry(t: HourTotals, e: AccessEntry, secret: string): void {
   if (!isPageView(e)) return
   t.pageViews++
   t.visitors.add(visitorId(e.ip, e.userAgent, secret))
+  const cc = country ? country(e.ip) : null
+  if (cc) t.countries.set(cc, (t.countries.get(cc) ?? 0) + 1)
   const p = t.paths.get(e.path) ?? [0, 0, 0]
   p[0]++
   if (e.durationMs != null) {
@@ -190,7 +198,7 @@ export function addEntry(t: HourTotals, e: AccessEntry, secret: string): void {
 }
 
 /** Fold log lines into per-hour totals, keyed by the hour's epoch ms. */
-export function aggregateLines(lines: Iterable<string>, secret: string): Map<number, HourTotals> {
+export function aggregateLines(lines: Iterable<string>, secret: string, country?: CountryLookup | null): Map<number, HourTotals> {
   const hours = new Map<number, HourTotals>()
   for (const line of lines) {
     const e = parseCaddyAccessLine(line)
@@ -201,7 +209,7 @@ export function aggregateLines(lines: Iterable<string>, secret: string): Map<num
       t = emptyHour()
       hours.set(key, t)
     }
-    addEntry(t, e, secret)
+    addEntry(t, e, secret, country)
   }
   return hours
 }
@@ -212,6 +220,22 @@ export function aggregateLines(lines: Iterable<string>, secret: string): Map<num
 export interface StoredHourJson {
   durationHist: string
   topPaths: string
+  countries: string
+}
+
+/** Stored country counts: JSON object { "SO": 12, ... }. Bad input → empty. */
+export function parseCountries(json: string | null | undefined): Map<string, number> {
+  const out = new Map<string, number>()
+  try {
+    const o = JSON.parse(json || '{}')
+    if (o && typeof o === 'object' && !Array.isArray(o)) {
+      for (const [k, v] of Object.entries(o)) {
+        const n = Number(v)
+        if (/^[A-Z]{2}$/.test(k) && Number.isFinite(n) && n > 0) out.set(k, n)
+      }
+    }
+  } catch {}
+  return out
 }
 
 export function parseHist(json: string | null | undefined): number[] {
@@ -252,7 +276,13 @@ export function mergeHourJson(stored: Partial<StoredHourJson> | null, add: HourT
     .sort((a, b) => b[1][0] - a[1][0])
     .slice(0, TOP_PATHS_PER_HOUR)
     .map(([p, [c, ms, n]]) => [p, c, Math.round(ms), n])
-  return { durationHist: JSON.stringify(hist), topPaths: JSON.stringify(top) }
+  const countries = parseCountries(stored?.countries)
+  for (const [c, n] of add.countries) countries.set(c, (countries.get(c) ?? 0) + n)
+  return {
+    durationHist: JSON.stringify(hist),
+    topPaths: JSON.stringify(top),
+    countries: JSON.stringify(Object.fromEntries([...countries.entries()].sort((a, b) => b[1] - a[1]))),
+  }
 }
 
 /**
