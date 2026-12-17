@@ -145,8 +145,13 @@ export function buildContainerExecCommand(
  * Runs inside the container. $1 = working directory (may be empty → the
  * container's WORKDIR), $2 = the customer's command. `eval` keeps `cd`
  * effective, and the trailer reports the exit code and the new directory.
+ *
+ * SHELL_PIPE=0 tells WP-CLI to print its human-readable tables: the panel
+ * reads output through a pipe, which WP-CLI would otherwise answer with
+ * tab-separated text. Only the Terminal sets it; cron jobs keep plain output.
  */
 export const TERMINAL_SCRIPT =
+  'export SHELL_PIPE=0; ' +
   '[ -n "$1" ] && cd "$1" 2>/dev/null; ' +
   'eval "$2" 2>&1; ' +
   '__apsamo_rc=$?; ' +
