@@ -98,8 +98,9 @@ export function isBot(userAgent: string): boolean {
 const ASSET_EXT =
   /\.(css|js|mjs|map|json|xml|txt|png|jpe?g|gif|svg|webp|avif|ico|bmp|tiff?|woff2?|ttf|otf|eot|mp4|webm|ogg|mp3|wav|m4a|mov|pdf|zip|gz|rar|7z|csv|webmanifest|php\.bak)$/i
 
+// /index.php/wp-json/… is the REST API on sites without pretty permalinks.
 const NOT_A_PAGE =
-  /^\/(wp-admin|wp-includes|wp-content|wp-json|\.well-known)(\/|$)|^\/(wp-login\.php|wp-cron\.php|xmlrpc\.php|robots\.txt|favicon\.ico|ads\.txt|sitemap[^/]*)$|\/feed\/?$|\/(rss|atom)\/?$|^\/\?/i
+  /^\/(wp-admin|wp-includes|wp-content|wp-json|index\.php\/wp-json|\.well-known)(\/|$)|^\/(wp-login\.php|wp-cron\.php|xmlrpc\.php|robots\.txt|favicon\.ico|ads\.txt|sitemap[^/]*)$|\/feed\/?$|\/(rss|atom)\/?$|^\/\?/i
 
 /** A page a person reads, as opposed to a file, an API call or an admin screen. */
 export function isPagePath(path: string): boolean {

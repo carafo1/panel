@@ -142,3 +142,19 @@ describe('country counts in the hourly totals', () => {
     expect(parseCountries('[1,2]').size).toBe(0)
   })
 })
+
+describe('where the country database is kept', () => {
+  it('under STORAGE_ROOT (the standalone server runs from a folder updates replace)', async () => {
+    const { geoDatabasePath } = await import('@/lib/geoip')
+    const keep = { root: process.env.STORAGE_ROOT, path: process.env.GEOIP_DB_PATH }
+    try {
+      delete process.env.GEOIP_DB_PATH
+      process.env.STORAGE_ROOT = '/opt/apsamo/storage'
+      expect(geoDatabasePath().replace(/\\/g, '/')).toBe('/opt/apsamo/storage/geoip/dbip-country-lite.mmdb')
+    } finally {
+      if (keep.root === undefined) delete process.env.STORAGE_ROOT
+      else process.env.STORAGE_ROOT = keep.root
+      if (keep.path !== undefined) process.env.GEOIP_DB_PATH = keep.path
+    }
+  })
+})
