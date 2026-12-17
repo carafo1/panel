@@ -6,6 +6,7 @@ import { promises as fs } from 'fs'
 import { spawn } from 'child_process'
 import path from 'path'
 import { readOffsiteStatus, type OffsiteStatus } from '@/lib/offsite-status'
+import { driveConfig } from '@/lib/google-drive'
 
 /**
  * Backup visibility.
@@ -92,6 +93,8 @@ export async function GET(request: Request) {
       offsite,
       // The single honest answer to "are we protected against losing this box?"
       offsiteProtected: offsite.state === 'ok',
+      // "Send offsite" uploads to Google Drive; without a Google client it can only fail.
+      driveConfigured: Boolean(driveConfig()),
       warnings,
     })
   } catch (error) {

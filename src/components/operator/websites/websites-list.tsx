@@ -168,10 +168,14 @@ function BulkBar({ selected, clear, done }: { selected: string[]; clear: () => v
   )
 }
 
-const resources = (w: WebsiteRow) =>
-  w.resources.ramMB == null && w.resources.storageGB == null
-    ? '—'
-    : `${fmtMB(w.resources.ramMB)} RAM · ${w.resources.storageGB ?? '—'} GB disk`
+// Only the limits that are set; a missing one is left out rather than shown as "— GB".
+const resources = (w: WebsiteRow) => {
+  const parts = [
+    w.resources.ramMB != null ? `${fmtMB(w.resources.ramMB)} RAM` : null,
+    w.resources.storageGB != null ? `${w.resources.storageGB} GB disk` : null,
+  ].filter(Boolean)
+  return parts.length ? parts.join(' · ') : '—'
+}
 
 export function WebsitesList({ ownerId }: { ownerId?: string }) {
   const navigate = useOperatorNav()

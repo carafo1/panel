@@ -80,6 +80,7 @@ interface BackupsResponse {
   stale?: boolean
   offsite?: OffsiteStatus
   offsiteProtected?: boolean
+  driveConfigured?: boolean
   warnings?: string[]
 }
 
@@ -162,14 +163,10 @@ function AdminDriveConnect({ onChange }: { onChange: () => void }) {
 
   if (!state) return null
 
-  if (!state.configured) {
-    return (
-      <div className="rounded-lg border p-3 text-sm text-muted-foreground">
-        {state.reason ||
-          'Google Drive is not set up on this platform. Add GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET.'}
-      </div>
-    )
-  }
+  // Google Drive is optional: Bunny Storage is the off-site copy, and its own
+  // card says when that is missing. Without a Google client there is nothing
+  // to connect, so say nothing rather than suggest something is broken.
+  if (!state.configured) return null
 
   const d = state.destination
   const broken = Boolean(d && d.lastStatus === 'failed')
@@ -535,20 +532,23 @@ export function BackupsAdminPanel() {
                 )}
                 Back up now
               </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={sendOffsite}
-                disabled={shipping}
-                title="Encrypt the newest archive and upload it to the connected Google Drive"
-              >
-                {shipping ? (
-                  <Loader2 className="size-3.5 me-1 animate-spin" />
-                ) : (
-                  <Cloud className="size-3.5 me-1" />
-                )}
-                Send offsite
-              </Button>
+              {/* Bunny copies every archive by itself; this button is only for Google Drive. */}
+              {data.driveConfigured && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={sendOffsite}
+                  disabled={shipping}
+                  title="Encrypt the newest archive and upload it to the connected Google Drive"
+                >
+                  {shipping ? (
+                    <Loader2 className="size-3.5 me-1 animate-spin" />
+                  ) : (
+                    <Cloud className="size-3.5 me-1" />
+                  )}
+                  Send offsite
+                </Button>
+              )}
             </div>
           </div>
         </CardHeader>

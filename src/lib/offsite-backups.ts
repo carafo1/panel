@@ -1073,6 +1073,8 @@ export async function offsiteOverview(now = new Date()) {
     prefix: cfg?.prefix ?? null,
     localKeep: localKeep(),
     keepDays: offsiteKeepDays(),
+    /** System and mail: Bunny keeps the newest this many of each series. */
+    keepCount: offsiteKeepCount(),
     totals: {
       system: { stored: system.filter((s) => s.status === 'stored').length, bytes: sum(system) },
       mail: { stored: mail.filter((s) => s.status === 'stored').length, bytes: sum(mail) },
