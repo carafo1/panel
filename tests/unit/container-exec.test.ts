@@ -110,6 +110,11 @@ describe('container exec through a shell (fake docker)', () => {
     expect(p.cwd).toBe('/')
   })
 
+  it.skipIf(!canRun)('asks WP-CLI for its readable tables (SHELL_PIPE=0)', () => {
+    const r = run(buildContainerExecCommand('deployhub-shop', TERMINAL_SCRIPT, ['', 'echo "pipe=$SHELL_PIPE"']))
+    expect(parseTerminalOutput(r.stdout).body).toBe('pipe=0')
+  })
+
   it.skipIf(!canRun)('does not pass the panel environment to the docker CLI', () => {
     const r = run(buildContainerExecCommand('deployhub-shop', TERMINAL_SCRIPT, ['', 'echo "[$PANEL_SECRET_FOR_TEST]"']))
     expect(r.stderr).not.toContain('LEAKED')
