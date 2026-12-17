@@ -237,7 +237,9 @@ function ResponseTimeChart({ data, granularity }: { data: AnalyticsData['respons
   const H = 160
   const x = (i: number) => (data.length === 1 ? 50 : (i / (data.length - 1)) * 100)
   const y = (v: number) => H - (v / max) * (H - 6) - 3
-  const line = (key: 'avg' | 'p95') => data.map((d, i) => `${x(i)},${y(d[key])}`).join(' ')
+  // A single point is drawn as a level line across the chart, so it shows.
+  const line = (key: 'avg' | 'p95') =>
+    data.length === 1 ? `0,${y(data[0][key])} 100,${y(data[0][key])}` : data.map((d, i) => `${x(i)},${y(d[key])}`).join(' ')
   return (
     <Card>
       <CardHeader className="pb-2">

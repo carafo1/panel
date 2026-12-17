@@ -120,10 +120,10 @@ describe('WordPress Advanced tools', () => {
     expect(isWordPressCronTemplate({ command: ` ${WORDPRESS_CRON_TEMPLATE.command} ` })).toBe(true)
   })
 
-  it('terminal examples use only tools the WordPress image has', () => {
+  it('terminal examples use WP-CLI (copied into the container by lib/vps/wp-cli) or PHP', () => {
     expect(WORDPRESS_TERMINAL_EXAMPLES.length).toBeGreaterThanOrEqual(3)
     expect(WORDPRESS_TERMINAL_EXAMPLES.length).toBeLessThanOrEqual(4)
-    // WP-CLI is not installed in the site container (lib/wordpress-tools).
-    for (const ex of WORDPRESS_TERMINAL_EXAMPLES) expect(ex.command).not.toMatch(/^wp\s/)
+    for (const ex of WORDPRESS_TERMINAL_EXAMPLES) expect(ex.command).toMatch(/^(wp|php)\s/)
+    expect(WORDPRESS_TERMINAL_EXAMPLES.some((ex) => ex.command === 'wp plugin list')).toBe(true)
   })
 })
