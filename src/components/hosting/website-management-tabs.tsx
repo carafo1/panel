@@ -2214,7 +2214,7 @@ export function TerminalTab({ projectId, wordpress = false }: { projectId: strin
             </CardTitle>
             <CardDescription className="mt-1">
               {wordpress
-                ? 'A command line in your WordPress folder, for files and PHP.'
+                ? 'A command line in your WordPress folder, with WP-CLI and PHP.'
                 : "A command line for your website's files."}
             </CardDescription>
           </div>

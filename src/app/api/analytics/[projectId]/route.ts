@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { verifyTokenFresh, extractTokenFromHeader } from '@/lib/auth'
 import { requireProjectAccess } from '@/lib/project-access'
-import { histP95, parseHist, parseTopPaths } from '@/lib/site-traffic'
+import { histP95, parseCountries, parseHist, parseTopPaths } from '@/lib/site-traffic'
 
 /**
  * GET /api/analytics/[projectId]?period=24h|7d|30d
@@ -102,6 +102,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ proj
       durationMsSum: true,
       durationHist: true,
       topPaths: true,
+      countries: true,
       lastRequestAt: true,
     } as const
     const visitorsPrevKnown = prevSince.getTime() >= now - VISITOR_DAYS * DAY
@@ -127,6 +128,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ proj
     }))
     const timing = new Map<number, { hist: number[]; ms: number; n: number }>()
     const pages = new Map<string, { views: number; ms: number; n: number }>()
+    const countries = new Map<string, number>()
     let lastRequestAt = 0
     for (const r of cur) {
       const i = Math.floor((r.hour.getTime() - since.getTime()) / step)
@@ -150,8 +152,10 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ proj
         p.n += n
         pages.set(path, p)
       }
+      for (const [c, n] of parseCountries(r.countries)) countries.set(c, (countries.get(c) ?? 0) + n)
       if (r.lastRequestAt && r.lastRequestAt.getTime() > lastRequestAt) lastRequestAt = r.lastRequestAt.getTime()
     }
+    const located = [...countries.values()].reduce((a, b) => a + b, 0)
 
     return NextResponse.json({
       period,
@@ -193,6 +197,15 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ proj
         .map(([path, p]) => ({ path, views: p.views, avgMs: p.n ? Math.round(p.ms / p.n) : null }))
         .sort((a, b) => b.views - a.views)
         .slice(0, 10),
+      // Page views by visitor country (lib/geoip). Only hours counted since
+      // country data started have it, so located can be below pageViews.
+      countries: {
+        located,
+        top: [...countries.entries()]
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 8)
+          .map(([code, views]) => ({ code, views })),
+      },
     })
   } catch (error) {
     console.error('Analytics summary error:', error instanceof Error ? error.message : error)

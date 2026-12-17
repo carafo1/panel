@@ -1315,6 +1315,7 @@ model SiteTrafficHour {
   durationMsSum Float    @default(0)
   durationHist  String   @default("[]") // JSON counts per lib/site-traffic DURATION_BUCKETS_MS bucket
   topPaths      String   @default("[]") // JSON [[path, pageViews, msSum, timed]], busiest first
+  countries     String   @default("{}") // JSON {"SO": pageViews} from lib/geoip (DB-IP Lite); IPs are not stored
   lastRequestAt DateTime?
   updatedAt     DateTime @updatedAt
 

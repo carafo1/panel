@@ -16,6 +16,7 @@ import {
   AlertTriangle,
   Eye,
   FileText,
+  Globe2,
   Loader2,
   RefreshCw,
 } from 'lucide-react'
@@ -63,6 +64,8 @@ interface AnalyticsData {
   buckets: Bucket[]
   responseTime: Array<{ start: string; avg: number; p95: number }>
   topPages: Array<{ path: string; views: number; avgMs: number | null }>
+  /** Absent from an older API response. */
+  countries?: { located: number; top: Array<{ code: string; views: number }> }
 }
 
 interface Project {
@@ -330,6 +333,72 @@ function TopPages({ data }: { data: AnalyticsData['topPages'] }) {
   )
 }
 
+// ── Countries ───────────────────────────────────────────────────────────
+const regionNames = (() => {
+  try {
+    return new Intl.DisplayNames(['en'], { type: 'region' })
+  } catch {
+    return null
+  }
+})()
+
+function countryName(code: string): string {
+  try {
+    return regionNames?.of(code) ?? code
+  } catch {
+    return code
+  }
+}
+
+function Countries({ data }: { data: NonNullable<AnalyticsData['countries']> }) {
+  const max = Math.max(...data.top.map((d) => d.views), 1)
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <CardTitle className="flex items-center gap-2 text-base">
+          <Globe2 className="size-4 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+          Countries
+        </CardTitle>
+        <CardDescription>Where page views come from</CardDescription>
+      </CardHeader>
+      <CardContent>
+        {data.located === 0 ? (
+          <p className="py-6 text-center text-sm text-muted-foreground">Countries appear for visits from now on.</p>
+        ) : (
+          <ol className="space-y-2.5">
+            {data.top.map((c) => (
+              <li key={c.code}>
+                <div className="mb-1 flex items-center justify-between gap-3">
+                  <span className="flex min-w-0 items-center gap-2 text-sm">
+                    <span className="w-7 shrink-0 rounded border px-1 text-center font-mono text-[10px] text-muted-foreground">
+                      {c.code}
+                    </span>
+                    <span className="truncate">{countryName(c.code)}</span>
+                  </span>
+                  <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                    <span className="font-mono text-foreground">{formatNumber(c.views)}</span>
+                    <span className="ms-2">{Math.round((c.views / data.located) * 100)}%</span>
+                  </span>
+                </div>
+                <div className="h-1.5 overflow-hidden rounded-full bg-muted/60" aria-hidden="true">
+                  <div className="h-full rounded-full bg-indigo-500" style={{ width: `${(c.views / max) * 100}%` }} />
+                </div>
+              </li>
+            ))}
+          </ol>
+        )}
+        <p className="mt-4 text-[11px] text-muted-foreground">
+          Country data by{' '}
+          <a href="https://db-ip.com" target="_blank" rel="noopener noreferrer" className="underline underline-offset-2 hover:text-foreground">
+            DB-IP
+          </a>{' '}
+          (CC BY 4.0).
+        </p>
+      </CardContent>
+    </Card>
+  )
+}
+
 function EmptyState({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <Card className="border-dashed">
@@ -539,7 +608,12 @@ export default function AnalyticsPanel() {
               analytics.topPages.length > 0 && <TopPages data={analytics.topPages} />
             )}
           </div>
-          {analytics.responseTime.length > 0 && analytics.topPages.length > 0 && <TopPages data={analytics.topPages} />}
+          {((analytics.responseTime.length > 0 && analytics.topPages.length > 0) || analytics.countries) && (
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              {analytics.responseTime.length > 0 && analytics.topPages.length > 0 && <TopPages data={analytics.topPages} />}
+              {analytics.countries && <Countries data={analytics.countries} />}
+            </div>
+          )}
 
           <p className="text-xs text-muted-foreground">
             {analytics.lastRequestAt && <>Last request {formatWhen(analytics.lastRequestAt)}. </>}

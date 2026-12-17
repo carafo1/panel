@@ -35,6 +35,9 @@ function line(ms: number, uri: string, o: { ip?: string; ua?: string; status?: n
   )
 }
 
+/** Stands in for the DB-IP lookup (lib/geoip): documentation ranges → two countries. */
+const testCountry = (ip: string) => (ip.startsWith('203.0.113.') ? 'SO' : ip.startsWith('192.0.2.') ? 'DJ' : null)
+
 let ingest: typeof import('@/lib/site-traffic-ingest').ingestSiteTraffic
 let serverId: string
 
@@ -71,7 +74,7 @@ describe('access logs → hourly totals → Analytics', () => {
         line(t(6), '/gone', { status: 404 })
     )
 
-    const first = await ingest(new Date(), { serverIds: [serverId] })
+    const first = await ingest(new Date(), { serverIds: [serverId], country: testCountry })
     expect(first.errors).toEqual([])
     expect(first.lines).toBe(6)
 
@@ -84,19 +87,19 @@ describe('access logs → hourly totals → Analytics', () => {
     expect(JSON.stringify(visitors)).not.toContain('203.0.113.5')
 
     // Nothing new: nothing is counted twice.
-    const again = await ingest(new Date(), { serverIds: [serverId] })
+    const again = await ingest(new Date(), { serverIds: [serverId], country: testCountry })
     expect(again.lines).toBe(0)
 
     // An unfinished line waits for its newline.
     appendFileSync(file, line(t(7), '/contact'))
     appendFileSync(file, line(t(8), '/contact').slice(0, 40))
-    expect((await ingest(new Date(), { serverIds: [serverId] })).lines).toBe(1)
+    expect((await ingest(new Date(), { serverIds: [serverId], country: testCountry })).lines).toBe(1)
 
     // Caddy rotates the file: the rest of the old one, then the new one.
     appendFileSync(file, line(t(8), '/contact').slice(40))
     renameSync(file, join(logDir, `${site.id}-2026-12-17T10-00-00.000.log`))
     writeFileSync(file, line(t(9), '/about', { ip: '192.0.2.44' }))
-    expect((await ingest(new Date(), { serverIds: [serverId] })).lines).toBe(2)
+    expect((await ingest(new Date(), { serverIds: [serverId], country: testCountry })).lines).toBe(2)
 
     const after = await db.siteTrafficHour.findUnique({ where: { projectId_hour: { projectId: site.id, hour: new Date(hour) } } })
     expect(after).toMatchObject({ requests: 9, pageViews: 6, visitors: 3 })
@@ -114,6 +117,11 @@ describe('access logs → hourly totals → Analytics', () => {
     expect(body.totals).toMatchObject({ requests: 9, pageViews: 6, visitors: 3, botRequests: 1, errors4xx: 1 })
     expect(body.totals.avgResponseMs).toBeGreaterThan(0)
     expect(body.topPages[0]).toMatchObject({ path: '/', views: 2 })
+    // Page views by country, from the lookup. 198.51.100.20 has no country,
+    // so 5 of the 6 page views are located.
+    expect(body.countries.located).toBe(5)
+    expect(body.countries.top.map((c: { code: string }) => c.code).sort()).toEqual(['DJ', 'SO'])
+    expect(body.countries.top.reduce((n: number, c: { views: number }) => n + c.views, 0)).toBe(5)
     expect(body.buckets.reduce((s: number, b: { requests: number }) => s + b.requests, 0)).toBe(9)
 
     // Another account cannot read it.
@@ -132,7 +140,7 @@ describe('access logs → hourly totals → Analytics', () => {
     const orphan = `cm${'z'.repeat(22)}`
     const f = join(logDir, `${orphan}.log`)
     writeFileSync(f, line(Date.now(), '/'))
-    const r = await ingest(new Date(), { serverIds: [serverId] })
+    const r = await ingest(new Date(), { serverIds: [serverId], country: testCountry })
     expect(r.removedLogs).toBeGreaterThanOrEqual(1)
     expect(existsSync(f)).toBe(false)
   })

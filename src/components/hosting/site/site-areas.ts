@@ -93,7 +93,7 @@ export function advancedSectionsFor(pipeline: boolean, opts: AdvancedOptions = {
     return true
   }).map((s) => {
     if (s.id === 'settings' && !pipeline) return { ...s, description: 'Delete website' }
-    if (opts.wordpress && s.id === 'terminal') return { ...s, description: 'Files and PHP on the command line' }
+    if (opts.wordpress && s.id === 'terminal') return { ...s, description: 'WP-CLI, files and PHP' }
     if (opts.wordpress && s.id === 'cron') return { ...s, description: 'Run WordPress tasks on time' }
     return s
   })
