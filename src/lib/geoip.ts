@@ -250,7 +250,12 @@ export const GEO_ATTRIBUTION = { name: 'DB-IP', url: 'https://db-ip.com', licens
 
 /** Where the country database is kept. */
 export function geoDatabasePath(): string {
-  return process.env.GEOIP_DB_PATH || join(process.cwd(), 'storage', 'geoip', 'dbip-country-lite.mmdb')
+  // STORAGE_ROOT like the other stored files: the standalone server runs
+  // from .next/standalone, which every update replaces.
+  return (
+    process.env.GEOIP_DB_PATH ||
+    join(process.env.STORAGE_ROOT || join(process.cwd(), 'storage'), 'geoip', 'dbip-country-lite.mmdb')
+  )
 }
 
 /** A file older than this is replaced (DB-IP publishes monthly). */
