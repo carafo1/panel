@@ -11,6 +11,7 @@ import { panelBaseUrl } from '@/lib/brand-config'
 import { buildInvoiceDocument, type InvoiceDocument } from '@/lib/invoice-document'
 import { getActivePaymentMethods, manualPaymentDetails } from '@/lib/payment-methods'
 import { invoiceSeller } from '@/lib/platform-settings'
+import { isEmailPlanSlug } from '@/lib/billing-enforcement'
 
 export type InvoiceDocumentResult = { ok: true; doc: InvoiceDocument } | { ok: false; status: 404 }
 
@@ -22,7 +23,8 @@ export async function loadInvoiceDocument(
     where: { id: invoiceId },
     include: {
       user: { select: { name: true, email: true } },
-      subscription: { select: { plan: { select: { name: true } } } },
+      subscription: { select: { plan: { select: { name: true, slug: true } } } },
+      order: { select: { type: true } },
     },
   })
   const isAdmin = viewer.role === 'admin' || viewer.role === 'super_admin'
@@ -33,6 +35,11 @@ export async function loadInvoiceDocument(
   const doc = buildInvoiceDocument({
     invoice,
     planName: invoice.subscription?.plan?.name ?? null,
+    service: {
+      hasPlan: !!invoice.subscription?.plan,
+      planIsEmail: isEmailPlanSlug(invoice.subscription?.plan?.slug),
+      domainOrderType: invoice.orderId ? (invoice.order?.type ?? 'register') : null,
+    },
     customer: { name: invoice.user?.name, email: invoice.user?.email || '' },
     seller: await invoiceSeller(),
     payment: {

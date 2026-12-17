@@ -3,6 +3,10 @@
 /**
  * Email Hosting — the customer-facing dashboard for standalone email.
  *
+ * It also shows the mailboxes that come with the customer's hosting plan
+ * (WebsiteMailCard): those are managed inside each website's Email area, and
+ * without this the page offered only plans, as if the customer had no email.
+ *
  * This is email sold on its own, without web hosting, so it is a top-level
  * panel rather than a tab inside a website. It talks only to
  * /api/email-hosting/*, which resolves ownership server-side; the UI never
@@ -118,6 +122,85 @@ interface EmailServiceRow {
   provisioned: boolean
   dkimGenerated: boolean
   createdAt: string
+}
+
+/** GET /api/email-hosting → websiteMail (lib/vps/website-mailbox websiteMailSummary). */
+interface WebsiteMail {
+  plan: { name: string; maxEmailAccounts: number | null } | null
+  used: number
+  sites: Array<{ projectId: string; name: string; domains: string[]; mailboxes: number }>
+}
+
+/** Open a website's Email area, where its mailboxes are created and managed. */
+function openWebsiteEmail(projectId: string) {
+  window.location.assign(`/?tab=hosting&project=${encodeURIComponent(projectId)}#email`)
+}
+
+/** Mailboxes included with the hosting plan, one row per website that can have them. */
+function WebsiteMailCard({ mail }: { mail: WebsiteMail }) {
+  const limit = mail.plan?.maxEmailAccounts ?? null
+  const full = limit !== null && mail.used >= limit
+  return (
+    <Card>
+      <CardHeader className="pb-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Inbox className="h-4 w-4 text-primary" aria-hidden="true" />
+              Included with your {mail.plan?.name ?? 'hosting'} plan
+            </CardTitle>
+            <CardDescription>
+              Mailboxes on your website domains. Create and manage them in each website&apos;s Email area.
+            </CardDescription>
+          </div>
+          <div className="text-end">
+            <p className="text-2xl font-semibold tabular-nums">
+              {mail.used}
+              <span className="text-base font-normal text-muted-foreground"> / {limit ?? 'unlimited'}</span>
+            </p>
+            <p className="text-xs text-muted-foreground">mailboxes in use</p>
+          </div>
+        </div>
+        {limit !== null && (
+          <Progress
+            value={Math.min(100, (mail.used / Math.max(1, limit)) * 100)}
+            className="mt-3 h-1.5"
+            aria-label={`${mail.used} of ${limit} mailboxes used`}
+          />
+        )}
+      </CardHeader>
+      <CardContent className="space-y-2">
+        {mail.sites.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            Connect a domain to one of your websites to create mailboxes on it.
+          </p>
+        ) : (
+          <ul className="divide-y rounded-lg border">
+            {mail.sites.map((site) => (
+              <li key={site.projectId} className="flex flex-wrap items-center justify-between gap-3 p-3">
+                <div className="min-w-0">
+                  <p className="truncate font-medium">{site.domains.join(', ')}</p>
+                  <p className="text-xs text-muted-foreground">
+                    Website {site.name} · {site.mailboxes} mailbox{site.mailboxes === 1 ? '' : 'es'}
+                  </p>
+                </div>
+                <Button size="sm" variant="outline" onClick={() => openWebsiteEmail(site.projectId)}>
+                  {site.mailboxes === 0 ? 'Create a mailbox' : 'Manage mailboxes'}
+                  <ExternalLink className="ms-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {full && (
+          <p className="text-xs text-amber-700 dark:text-amber-400">
+            All the mailboxes in your plan are in use. Upgrade your hosting plan in Billing for more, or add an email plan
+            below for another domain.
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  )
 }
 
 interface DnsRecord {
@@ -3138,13 +3221,15 @@ function ServiceDetailView({
 
 export default function EmailHostingPanel() {
   const [services, setServices] = useState<EmailServiceRow[] | null>(null)
+  const [websiteMail, setWebsiteMail] = useState<WebsiteMail | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     try {
-      const d = await api<{ services: EmailServiceRow[] }>('/api/email-hosting')
+      const d = await api<{ services: EmailServiceRow[]; websiteMail?: WebsiteMail | null }>('/api/email-hosting')
       setServices(d.services || [])
+      setWebsiteMail(d.websiteMail?.plan ? d.websiteMail : null)
       setError(null)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load your email services')
@@ -3197,13 +3282,25 @@ export default function EmailHostingPanel() {
         </Card>
       )}
 
+      {websiteMail && <WebsiteMailCard mail={websiteMail} />}
+
       {services === null ? (
         <div className="grid gap-4 md:grid-cols-2">
           <Skeleton className="h-32 w-full" />
           <Skeleton className="h-32 w-full" />
         </div>
       ) : services.length === 0 ? (
-        <PlanLineup onPurchased={() => void load()} />
+        <section className="space-y-3">
+          {websiteMail && (
+            <div className="border-t pt-6">
+              <h2 className="text-lg font-semibold tracking-tight">Email for another domain</h2>
+              <p className="text-sm text-muted-foreground">
+                An email plan gives any domain professional mailboxes, with or without a website.
+              </p>
+            </div>
+          )}
+          <PlanLineup onPurchased={() => void load()} />
+        </section>
       ) : (
         <div className="grid gap-4 md:grid-cols-2">
           {services.map((s) => (

@@ -214,7 +214,7 @@ describe('invoice PDF structure', () => {
   it('escapes characters that would otherwise corrupt the content stream', () => {
     const tricky = {
       ...invoice,
-      lines: [{ description: 'Plan (Pro) \\ "quoted" — 50% off', detail: null, quantity: 1, unitPrice: '$79.00', amount: '$79.00' }],
+      lines: [{ kind: 'hosting' as const, kindLabel: 'Web hosting', description: 'Plan (Pro) \\ "quoted" — 50% off', detail: null, quantity: 1, unitPrice: '$79.00', amount: '$79.00' }],
     }
     const text = renderInvoicePdf(tricky).toString('latin1')
     expect(text.startsWith('%PDF-')).toBe(true)

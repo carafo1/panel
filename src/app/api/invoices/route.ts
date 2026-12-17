@@ -10,6 +10,14 @@ import { authenticateRequest } from '@/lib/auth'
 import { db } from '@/lib/db'
 import { ok, apiError } from '@/lib/api-response'
 import { balanceDue } from '@/lib/invoice-payment'
+import { invoiceServiceKind, lineServiceKind, SERVICE_KIND_LABEL } from '@/lib/invoice-document'
+import { isEmailPlanSlug } from '@/lib/billing-enforcement'
+
+const ORDER_LABEL: Record<string, string> = {
+  register: 'Domain registration',
+  renew: 'Domain renewal',
+  transfer: 'Domain transfer',
+}
 
 const STATUSES = ['unpaid', 'partially_paid', 'paid', 'void', 'refunded', 'cancelled']
 
@@ -42,7 +50,8 @@ export async function GET(request: Request) {
       take: limit,
       include: {
         domain: { select: { name: true } },
-        subscription: { select: { status: true, plan: { select: { name: true } } } },
+        subscription: { select: { status: true, plan: { select: { name: true, slug: true } } } },
+        order: { select: { type: true } },
       },
     })
 
@@ -50,6 +59,16 @@ export async function GET(request: Request) {
     return ok(
       invoices.map((inv) => {
         const due = balanceDue(inv)
+        const items = safeItems(inv.items)
+        // What the invoice is for, as each line of the invoice itself shows it.
+        const kind = lineServiceKind(
+          String(items[0]?.description ?? ''),
+          invoiceServiceKind({
+            hasPlan: !!inv.subscription?.plan,
+            planIsEmail: isEmailPlanSlug(inv.subscription?.plan?.slug),
+            hasDomainOrder: !!inv.orderId,
+          })
+        )
         const open = inv.status === 'unpaid' || inv.status === 'partially_paid'
         return {
           id: inv.id,
@@ -58,7 +77,9 @@ export async function GET(request: Request) {
           domainName: inv.domain?.name || null,
           planName: inv.subscription?.plan?.name || null,
           subscriptionId: inv.subscriptionId,
-          items: safeItems(inv.items),
+          items,
+          kind,
+          kindLabel: kind === 'domain' && inv.orderId ? ORDER_LABEL[inv.order?.type ?? 'register'] ?? SERVICE_KIND_LABEL.domain : SERVICE_KIND_LABEL[kind],
           subtotal: inv.subtotal,
           discount: inv.discount,
           tax: inv.tax,

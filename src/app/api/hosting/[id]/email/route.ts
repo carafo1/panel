@@ -5,7 +5,7 @@ import { logAudit } from '@/lib/audit'
 import { requireProjectAccess } from '@/lib/project-access'
 import { encrypt } from '@/lib/encryption'
 import { isAdmin } from '@/lib/security'
-import { ownerMailboxPlan, ownerMailboxUsage, mailServerFailure } from '@/lib/vps/website-mailbox'
+import { ownerMailboxPlan, ownerMailboxUsage, mailServerFailure, loadProjectMailDomains } from '@/lib/vps/website-mailbox'
 import {
   addDomain as mailcowAddDomain,
   createMailbox as mailcowCreateMailbox,
@@ -77,29 +77,6 @@ function isValidDomain(domain: string): boolean {
  * WebsiteDomain (the same set lib/mailcow-tenant uses for every other mail
  * route). Unverified WebsiteDomains are only claims and are excluded.
  */
-async function loadProjectMailDomains(
-  projectId: string
-): Promise<{ allowed: string[]; verifiedWebsiteDomains: string[] }> {
-  const project = await db.project.findUnique({
-    where: { id: projectId },
-    select: { id: true, userId: true, customDomain: true },
-  })
-  if (!project) return { allowed: [], verifiedWebsiteDomains: [] }
-
-  const websiteDomains = await db.websiteDomain.findMany({
-    where: { projectId, verified: true },
-    select: { domain: true, verified: true },
-  })
-  return {
-    allowed: mailDomainNames({
-      customDomain: project.customDomain,
-      customDomainVerified: await isCustomDomainBacked(project, websiteDomains),
-      websiteDomains,
-    }),
-    verifiedWebsiteDomains: websiteDomains.map((r) => normaliseDomain(r.domain)).filter(Boolean),
-  }
-}
-
 async function collectProjectDomainNames(projectId: string): Promise<string[]> {
   return (await loadProjectMailDomains(projectId)).allowed
 }

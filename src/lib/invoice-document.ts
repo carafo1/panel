@@ -12,6 +12,46 @@ import { formatDay, formatPeriod } from '@/lib/format-day'
 
 export type InvoiceTone = 'paid' | 'due' | 'overdue' | 'muted'
 
+/** What a line pays for, shown on every invoice line so it is never unclear. */
+export type ServiceKind = 'hosting' | 'email' | 'domain' | 'other'
+
+export const SERVICE_KIND_LABEL: Record<ServiceKind, string> = {
+  hosting: 'Web hosting',
+  email: 'Email hosting',
+  domain: 'Domain',
+  other: 'Service',
+}
+
+const DOMAIN_ORDER_LABEL: Record<string, string> = {
+  register: 'Domain registration',
+  renew: 'Domain renewal',
+  transfer: 'Domain transfer',
+}
+
+/**
+ * The service an invoice is for, from what it is attached to: a plan
+ * (hosting or email) or a domain order. Null when it is attached to neither
+ * (an admin invoice): each line's text decides then.
+ */
+export function invoiceServiceKind(ctx: {
+  planIsEmail?: boolean | null
+  hasPlan?: boolean
+  hasDomainOrder?: boolean
+}): ServiceKind | null {
+  if (ctx.hasDomainOrder) return 'domain'
+  if (ctx.hasPlan) return ctx.planIsEmail ? 'email' : 'hosting'
+  return null
+}
+
+/** A line's service: words in its text first (an invoice can mix), else the invoice's. */
+export function lineServiceKind(text: string, fallback: ServiceKind | null): ServiceKind {
+  const t = text.toLowerCase()
+  if (/\bemail\b|\bmailbox(es)?\b/.test(t)) return 'email'
+  if (/\bdomain\b|\bregistration\b|\btransfer\b|\b[a-z0-9-]+\.[a-z]{2,}\b/.test(t)) return 'domain'
+  if (/\bhosting\b|\bwebsite\b/.test(t)) return 'hosting'
+  return fallback ?? 'other'
+}
+
 export interface InvoiceBankAccount {
   label: string
   rows: Array<{ label: string; value: string }>
@@ -25,7 +65,18 @@ export interface InvoiceDocument {
   seller: { name: string; domain: string; email: string | null; lines: string[] }
   billTo: { name: string; email: string }
   dates: Array<{ label: string; value: string }>
-  lines: Array<{ description: string; detail: string | null; quantity: number; unitPrice: string; amount: string }>
+  lines: Array<{
+    /** Web hosting / Email hosting / Domain registration … */
+    kindLabel: string
+    kind: ServiceKind
+    description: string
+    detail: string | null
+    quantity: number
+    unitPrice: string
+    amount: string
+  }>
+  /** Pay from Billing; false for a domain order, which is paid from Domains. */
+  payInPanel: boolean
   totals: Array<{ label: string; value: string; strong?: boolean; muted?: boolean }>
   currency: string
   /** Formatted balance still to pay, or null when nothing is due. */
@@ -72,6 +123,13 @@ export interface InvoiceDocumentInput {
   }
   /** Fallback line when the invoice has no items (older invoices). */
   planName?: string | null
+  /** What the invoice is attached to, for each line's service label. */
+  service?: {
+    hasPlan?: boolean
+    planIsEmail?: boolean | null
+    /** register | renew | transfer when the invoice is for a domain order. */
+    domainOrderType?: string | null
+  }
   customer: { name?: string | null; email: string }
   seller: { name: string; domain: string; email?: string | null; lines?: string[] }
   payment: {
@@ -181,9 +239,17 @@ export function buildInvoiceDocument(input: InvoiceDocumentInput): InvoiceDocume
   if (!items.length) {
     items = [{ description: input.planName || 'Service', quantity: 1, unitPrice: inv.subtotal, total: inv.subtotal }]
   }
+  const invoiceKind = invoiceServiceKind({
+    hasPlan: input.service?.hasPlan,
+    planIsEmail: input.service?.planIsEmail,
+    hasDomainOrder: !!input.service?.domainOrderType,
+  })
+  const orderLabel = input.service?.domainOrderType ? DOMAIN_ORDER_LABEL[input.service.domainOrderType] : undefined
   const lines = items.slice(0, 40).map((i) => {
     const { description, detail } = splitLine(i.description)
-    return { description, detail, quantity: i.quantity, unitPrice: money(i.unitPrice), amount: money(i.total) }
+    const kind = lineServiceKind(i.description, invoiceKind)
+    const kindLabel = kind === 'domain' && orderLabel ? orderLabel : SERVICE_KIND_LABEL[kind]
+    return { kind, kindLabel, description, detail, quantity: i.quantity, unitPrice: money(i.unitPrice), amount: money(i.total) }
   })
 
   const totals: InvoiceDocument['totals'] = [{ label: 'Subtotal', value: money(inv.subtotal) }]
@@ -246,5 +312,6 @@ export function buildInvoiceDocument(input: InvoiceDocumentInput): InvoiceDocume
           }
         : null,
     viewUrl,
+    payInPanel: !input.service?.domainOrderType,
   }
 }

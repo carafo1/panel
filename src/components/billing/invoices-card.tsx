@@ -9,6 +9,18 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { tidyItemText } from '@/lib/invoice-document'
 import { formatDate, formatMoney, type InvoiceRow } from './billing-types'
+import { SERVICE_KIND_CLASS } from './invoice-viewer'
+import { cn } from '@/lib/utils'
+
+/** "Web hosting", "Email hosting", "Domain renewal" … above the description. */
+function KindLabel({ inv }: { inv: InvoiceRow }) {
+  if (!inv.kindLabel) return null
+  return (
+    <span className={cn('block text-[10px] font-bold uppercase tracking-wider', SERVICE_KIND_CLASS[inv.kind ?? 'other'])}>
+      {inv.kindLabel}
+    </span>
+  )
+}
 
 function statusOf(inv: InvoiceRow): { label: string; className: string } {
   if (inv.status === 'paid') return { label: 'Paid', className: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400' }
@@ -76,6 +88,7 @@ export function InvoicesCard({
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <button type="button" onClick={() => onView(inv)} className="font-mono text-sm font-medium text-indigo-600 underline-offset-4 hover:underline focus-visible:underline dark:text-indigo-400">{inv.number}</button>
+                        <KindLabel inv={inv} />
                         <p className="truncate text-xs text-muted-foreground">{describe(inv)}</p>
                       </div>
                       <Badge variant="outline" className={st.className}>
@@ -130,7 +143,8 @@ export function InvoicesCard({
                         </TableCell>
                         <TableCell className="text-muted-foreground">{formatDate(inv.createdAt)}</TableCell>
                         <TableCell className="hidden max-w-[280px] truncate md:table-cell" title={describe(inv)}>
-                          {describe(inv)}
+                          <KindLabel inv={inv} />
+                          <span className="block truncate">{describe(inv)}</span>
                         </TableCell>
                         <TableCell className="text-end font-medium">{formatMoney(inv.total, inv.currency)}</TableCell>
                         <TableCell>

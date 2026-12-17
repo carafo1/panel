@@ -114,6 +114,9 @@ export interface InvoiceRow {
   planName: string | null
   domainName: string | null
   items: Array<{ description?: string }>
+  /** What it pays for: hosting, email, domain (lib/invoice-document ServiceKind). */
+  kind?: 'hosting' | 'email' | 'domain' | 'other'
+  kindLabel?: string
   total: number
   balanceDue: number
   currency: string
