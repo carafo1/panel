@@ -85,8 +85,8 @@ interface RunResult {
   jobId?: string
 }
 
-/** Map a checkout "framework" hint onto a provisioning stack. */
-function frameworkToStack(framework: unknown): string {
+/** Map a checkout "framework" hint onto a provisioning stack. Exported for tests. */
+export function frameworkToStack(framework: unknown): string {
   const f = String(framework || '').toLowerCase()
   if (f.includes('word')) return 'wordpress'
   if (f.includes('php') || f.includes('laravel')) return 'php'

@@ -42,6 +42,9 @@ const FRAMEWORKS = [
   { value: 'nextjs', label: 'Next.js' },
   { value: 'react', label: 'React' },
   { value: 'node', label: 'Node.js' },
+  // Provisioning maps this onto the PHP stack (PHP 8.2 on Apache); a site
+  // without code yet starts with a placeholder index.php.
+  { value: 'php', label: 'PHP' },
   { value: 'static', label: 'Static site' },
 ]
 
