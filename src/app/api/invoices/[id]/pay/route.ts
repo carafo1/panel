@@ -16,6 +16,7 @@ import { payInvoice } from '@/lib/invoice-payment'
 
 const bodySchema = z.object({
   method: z.enum(['stripe', 'waafi', 'manual', 'credit']),
+  payerPhone: z.string().max(32).optional(),
 })
 
 async function postHandler(request: Request, ctx: { params: Promise<{ id: string }> }) {
@@ -36,6 +37,7 @@ async function postHandler(request: Request, ctx: { params: Promise<{ id: string
     email: user.email,
     invoiceId: id,
     method: parsed.data.method,
+    payerPhone: parsed.data.payerPhone ?? null,
   })
   if (!result.ok) {
     return NextResponse.json({ error: result.error, code: result.code }, { status: result.status })

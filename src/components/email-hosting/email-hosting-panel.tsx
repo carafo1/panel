@@ -56,6 +56,7 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { WalletNumberField, WalletWaitingNote, isPlausibleWalletNumber } from '@/components/billing/payment-pieces'
 import {
   Table,
   TableBody,
@@ -507,6 +508,7 @@ function PlanLineup({ onPurchased }: { onPurchased: () => void }) {
   const [chosen, setChosen] = useState<EmailPlan | null>(null)
   const [domain, setDomain] = useState('')
   const [method, setMethod] = useState('')
+  const [walletNumber, setWalletNumber] = useState('')
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<CheckoutResult | null>(null)
   const [verify, setVerify] = useState<VerificationRecord | null>(null)
@@ -536,6 +538,7 @@ function PlanLineup({ onPurchased }: { onPurchased: () => void }) {
           type: 'email',
           domainName: domain.trim().toLowerCase(),
           method,
+          ...(method === 'waafi' ? { payerPhone: walletNumber.trim() } : {}),
         }),
       })
       // A redirect method (card/wallet) hands off to the provider; an offline
@@ -840,6 +843,10 @@ function PlanLineup({ onPurchased }: { onPurchased: () => void }) {
                     </select>
                   </div>
                 )}
+                {method === 'waafi' && (
+                  <WalletNumberField id="eh-wallet" value={walletNumber} onChange={setWalletNumber} disabled={busy} />
+                )}
+                {busy && method === 'waafi' && <WalletWaitingNote />}
                 {methods.length === 0 && (
                   <p className="text-sm text-amber-600">
                     No payment method is currently available. Please contact support.
@@ -852,7 +859,12 @@ function PlanLineup({ onPurchased }: { onPurchased: () => void }) {
                 </Button>
                 <Button
                   onClick={() => void buy()}
-                  disabled={busy || domain.trim().length < 3 || methods.length === 0}
+                  disabled={
+                    busy ||
+                    domain.trim().length < 3 ||
+                    methods.length === 0 ||
+                    (method === 'waafi' && !isPlausibleWalletNumber(walletNumber))
+                  }
                 >
                   {busy && <Loader2 className="h-4 w-4 animate-spin me-1" />}
                   Continue

@@ -57,6 +57,8 @@ export async function payInvoice(opts: {
   email: string
   invoiceId: string
   method: string
+  /** Waafi: the wallet number to charge. */
+  payerPhone?: string | null
 }): Promise<PayInvoiceResult> {
   const invoice = await db.invoice.findUnique({
     where: { id: opts.invoiceId },
@@ -194,9 +196,18 @@ export async function payInvoice(opts: {
     domainName,
     subscriptionId: invoice.subscriptionId,
     extraMetadata: { invoiceId: invoice.id, invoicePayment: true, invoiceNumber: invoice.number },
+    payerPhone: opts.payerPhone ?? null,
   })
   if (!result.success || !result.paymentId) {
-    return { ok: false, status: 502, error: result.error || 'The payment could not be started. Please try again.', code: 'GATEWAY_ERROR' }
+    // A refused wallet charge (cancelled on the phone, wrong number) is the
+    // customer's to retry, not a gateway outage.
+    const declined = method === 'waafi' && !!result.paymentId
+    return {
+      ok: false,
+      status: declined ? 402 : method === 'waafi' && !result.paymentId ? 400 : 502,
+      error: result.error || 'The payment could not be started. Please try again.',
+      code: declined ? 'PAYMENT_DECLINED' : 'GATEWAY_ERROR',
+    }
   }
   // The explicit link activation settles (findInvoiceForPayment).
   await db.payment.update({ where: { id: result.paymentId }, data: { invoiceId: invoice.id } })
@@ -204,7 +215,12 @@ export async function payInvoice(opts: {
   return {
     ok: true,
     status: 201,
-    state: result.status === 'redirect_required' ? 'redirect_required' : 'pending',
+    state:
+      result.status === 'redirect_required'
+        ? 'redirect_required'
+        : result.status === 'completed'
+          ? 'paid'
+          : 'pending',
     method,
     redirectUrl: result.redirectUrl ?? null,
     paymentId: result.paymentId,
@@ -214,7 +230,11 @@ export async function payInvoice(opts: {
     invoiceNumber: invoice.number,
     paymentDetails: method === 'manual' ? manualPaymentDetails(active.config, result.transactionId ?? null) : undefined,
     message:
-      result.status === 'redirect_required'
+      result.status === 'completed'
+        ? `Paid ${currency} ${due.toFixed(2)} with ${active.displayName}. Invoice ${invoice.number} is settled.`
+        : method === 'waafi'
+          ? result.error || `Your ${active.displayName} payment is being checked by our team. Reference ${result.transactionId}.`
+          : result.status === 'redirect_required'
         ? `Redirecting to ${active.displayName}…`
         : `Transfer ${currency} ${due.toFixed(2)} quoting reference ${result.transactionId}. The invoice is marked paid once the transfer is confirmed.`,
   }

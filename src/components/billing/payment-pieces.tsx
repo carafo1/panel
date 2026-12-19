@@ -10,6 +10,7 @@ import { AlertTriangle, Building, CreditCard, Loader2, Wallet } from 'lucide-rea
 import { toast } from 'sonner'
 import { apiFetch } from '@/store/auth-store'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import {
@@ -119,6 +120,61 @@ export function MethodPicker({
   )
 }
 
+/** Loose client check; the server normalises and validates for real. */
+export function isPlausibleWalletNumber(v: string): boolean {
+  const d = v.replace(/[\s\-().+]/g, '')
+  return /^\d{9,15}$/.test(d)
+}
+
+/**
+ * Waafi Pay: the mobile wallet number to charge. Waafi sends an approval
+ * prompt to that phone, so the customer must keep it at hand.
+ */
+export function WalletNumberField({
+  id,
+  value,
+  onChange,
+  disabled,
+}: {
+  id: string
+  value: string
+  onChange: (v: string) => void
+  disabled?: boolean
+}) {
+  const invalid = value.trim() !== '' && !isPlausibleWalletNumber(value)
+  return (
+    <div className="space-y-2 rounded-lg border p-3">
+      <Label htmlFor={id}>Mobile wallet number</Label>
+      <Input
+        id={id}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder="252 61 234 5678"
+        inputMode="tel"
+        autoComplete="tel"
+        disabled={disabled}
+        aria-invalid={invalid}
+        aria-describedby={`${id}-help`}
+      />
+      <p id={`${id}-help`} className={`text-xs ${invalid ? 'text-destructive' : 'text-muted-foreground'}`}>
+        {invalid
+          ? 'Enter the full number, digits only, e.g. 252612345678.'
+          : 'EVC Plus, ZAAD, Sahal or WAAFI number. After you press Pay, approve the request on your phone.'}
+      </p>
+    </div>
+  )
+}
+
+/** Shown while Waafi waits for the customer to approve on their phone. */
+export function WalletWaitingNote() {
+  return (
+    <div className="flex items-start gap-2 rounded-lg border border-indigo-500/40 bg-indigo-500/5 p-3 text-sm" role="status" aria-live="polite">
+      <Loader2 className="mt-0.5 size-4 shrink-0 animate-spin text-indigo-600" aria-hidden="true" />
+      <p>Check your phone and approve the payment. Keep this window open; it can take up to two minutes.</p>
+    </div>
+  )
+}
+
 /** Where to send a bank transfer, and the reference to quote. */
 export function ManualInstructions({ details, amount, currency }: { details?: ManualPaymentDetails | null; amount?: number; currency?: string }) {
   if (!details) return null
@@ -193,8 +249,10 @@ export function PayInvoiceDialog({
 }) {
   const { methods, loading, error } = usePaymentMethods(open)
   const [method, setMethod] = useState('')
+  const [walletNumber, setWalletNumber] = useState('')
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<PayResult | null>(null)
+  const needsWallet = method === 'waafi'
 
   const creditOption: PaymentMethodOption | null =
     creditBalance > 0 && invoice
@@ -225,7 +283,7 @@ export function PayInvoiceDialog({
     try {
       const res = await apiFetch<PayResult>(`/invoices/${invoice.id}/pay`, {
         method: 'POST',
-        body: JSON.stringify({ method }),
+        body: JSON.stringify({ method, ...(needsWallet ? { payerPhone: walletNumber.trim() } : {}) }),
       })
       if (res.state === 'redirect_required' && res.redirectUrl) {
         toast.success('Taking you to the payment page…')
@@ -276,6 +334,10 @@ export function PayInvoiceDialog({
               onChange={setMethod}
               extra={creditOption}
             />
+            {needsWallet && (
+              <WalletNumberField id={`pay-${invoice.id}-wallet`} value={walletNumber} onChange={setWalletNumber} disabled={busy} />
+            )}
+            {busy && needsWallet && <WalletWaitingNote />}
             {method === 'credit' && creditBalance < invoice.balanceDue && (
               <p className="text-xs text-muted-foreground">
                 Your credit covers part of this invoice; the rest stays due and can be paid another way.
@@ -285,7 +347,7 @@ export function PayInvoiceDialog({
               <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
                 Cancel
               </Button>
-              <Button onClick={pay} disabled={busy || !method || loading}>
+              <Button onClick={pay} disabled={busy || !method || loading || (needsWallet && !isPlausibleWalletNumber(walletNumber))}>
                 {busy && <Loader2 className="me-1.5 size-4 animate-spin" aria-hidden="true" />}
                 Pay {formatMoney(invoice.balanceDue, invoice.currency)}
               </Button>

@@ -86,6 +86,7 @@ async function postHandler(request: Request) {
       years: 1,
       kind: 'transfer',
       method: typeof method === 'string' && method ? method : 'stripe',
+      payerPhone: typeof body?.payerPhone === 'string' ? body.payerPhone : null,
       registrant,
       authCode: String(authCode),
     })

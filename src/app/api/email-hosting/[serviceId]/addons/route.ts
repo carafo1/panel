@@ -33,6 +33,8 @@ const orderSchema = z
     /** Blocks of STORAGE_BLOCK_GB. */
     extraStorageBlocks: z.number().int().min(0).max(200).optional(),
     method: z.string().min(1).max(40).optional(),
+    /** Waafi: the wallet number to charge. */
+    payerPhone: z.string().max(32).optional(),
   })
   .refine(
     (v) => (v.extraMailboxes || 0) > 0 || (v.extraStorageBlocks || 0) > 0,
@@ -139,6 +141,7 @@ export async function POST(
         addMailboxes,
         addStorageGB,
       },
+      payerPhone: body.payerPhone ?? null,
     })
 
     await logAudit({
@@ -154,7 +157,7 @@ export async function POST(
     if (!result.success) {
       return NextResponse.json(
         { error: result.error || 'Could not start the add-on order' },
-        { status: 502 }
+        { status: method === 'waafi' ? 402 : 502 }
       )
     }
 
@@ -171,7 +174,11 @@ export async function POST(
         message:
           result.status === 'redirect_required'
             ? `Redirecting to ${activeMethod.displayName}…`
-            : 'Your add-on order is awaiting payment confirmation. The extra allowance is applied as soon as it clears.',
+            : result.status === 'completed'
+              ? 'Payment received. The extra allowance is being applied now.'
+              : method === 'waafi' && result.error
+                ? result.error
+                : 'Your add-on order is awaiting payment confirmation. The extra allowance is applied as soon as it clears.',
       },
       { status: 201 }
     )

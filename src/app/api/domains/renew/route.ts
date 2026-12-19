@@ -91,6 +91,7 @@ async function postHandler(request: Request) {
       years: duration,
       kind: 'renew',
       method: typeof method === 'string' && method ? method : 'stripe',
+      payerPhone: typeof body?.payerPhone === 'string' ? body.payerPhone : null,
       domainId,
     })
 
