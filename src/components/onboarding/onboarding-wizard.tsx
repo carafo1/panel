@@ -9,6 +9,7 @@ import {
   Triangle,
   Hexagon,
   FileCode,
+  Braces,
   Layout,
   Search,
   Globe,
@@ -78,6 +79,8 @@ const FRAMEWORKS: FrameworkOption[] = [
   { id: 'nextjs', name: 'Next.js', icon: Triangle, description: 'Full-stack React framework with SSR', color: 'text-black dark:text-white' },
   { id: 'react', name: 'React', icon: Hexagon, description: 'Client-side SPA with React', color: 'text-indigo-500' },
   { id: 'nodejs', name: 'Node.js', icon: FileCode, description: 'Backend API server', color: 'text-indigo-600' },
+  // Provisioned on the PHP stack (PHP 8.2 on Apache).
+  { id: 'php', name: 'PHP', icon: Braces, description: 'PHP site or app on Apache', color: 'text-indigo-600' },
   { id: 'static', name: 'Static', icon: Layout, description: 'HTML/CSS/JS static site', color: 'text-indigo-500' },
 ]
 
@@ -496,13 +499,17 @@ export default function OnboardingWizard({ onComplete, onSkip }: OnboardingWizar
                 <div className="mb-8">
                   <label className="text-sm font-medium mb-3 block">Framework</label>
                   <div className="grid grid-cols-2 gap-3">
-                    {FRAMEWORKS.map((fw) => {
+                    {FRAMEWORKS.map((fw, i) => {
                       const isSelected = framework === fw.id
+                      // An odd last card takes the whole row so the grid stays even.
+                      const fullRow = FRAMEWORKS.length % 2 === 1 && i === FRAMEWORKS.length - 1
                       return (
                         <button
                           key={fw.id}
+                          type="button"
                           onClick={() => setFramework(fw.id)}
-                          className={`flex items-start gap-3 p-4 rounded-xl border-2 text-start transition-all duration-200 hover:shadow-md ${
+                          aria-pressed={isSelected}
+                          className={`${fullRow ? 'col-span-2 ' : ''}flex items-start gap-3 p-4 rounded-xl border-2 text-start transition-all duration-200 hover:shadow-md ${
                             isSelected
                               ? 'border-indigo-500 bg-indigo-500/5 shadow-md shadow-indigo-500/10'
                               : 'border-border hover:border-indigo-500/30'
