@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useId } from 'react'
 import { toast } from 'sonner'
 import { apiFetch, useAuthStore, ApiRequestError } from '@/store/auth-store'
+import { WalletNumberField, isPlausibleWalletNumber } from '@/components/billing/payment-pieces'
 import {
   Search, Globe, Plus, Trash2, RefreshCw, Shield, Clock, CheckCircle2,
   XCircle, Tag, Lock, Unlock, Copy, Loader2, AlertTriangle, ArrowLeft,
@@ -266,11 +267,18 @@ function PaymentMethodPicker({
   value,
   onChange,
   disabled,
+  walletNumber,
+  onWalletNumberChange,
+  idPrefix = 'dom-pm',
 }: {
   methods: PaymentMethodOption[]
   value: string
   onChange: (m: string) => void
   disabled?: boolean
+  /** Waafi: the mobile wallet number to charge. */
+  walletNumber?: string
+  onWalletNumberChange?: (v: string) => void
+  idPrefix?: string
 }) {
   if (methods.length === 0) {
     return (
@@ -294,8 +302,23 @@ function PaymentMethodPicker({
           ))}
         </SelectContent>
       </Select>
+      {value === 'waafi' && onWalletNumberChange && (
+        <div className="pt-1.5">
+          <WalletNumberField
+            id={`${idPrefix}-wallet`}
+            value={walletNumber || ''}
+            onChange={onWalletNumberChange}
+            disabled={disabled}
+          />
+        </div>
+      )}
     </div>
   )
+}
+
+/** Waafi needs a wallet number before the order can be placed. */
+function walletMissing(method: string, walletNumber: string): boolean {
+  return method === 'waafi' && !isPlausibleWalletNumber(walletNumber)
 }
 
 /**
@@ -309,6 +332,14 @@ function handleCheckoutResult(
   if (data.redirectUrl) {
     toast.success('Redirecting to payment…')
     window.location.href = data.redirectUrl
+    return
+  }
+  if (data.status === 'completed') {
+    toast.success('Payment received', {
+      description: data.invoiceNumber
+        ? `Invoice ${data.invoiceNumber} is paid. We are processing your domain now.`
+        : 'We are processing your domain now.',
+    })
     return
   }
   toast.success('Order created', {
@@ -726,7 +757,8 @@ function SearchTab({ onRegistered }: { onRegistered: () => void }) {
     domain: string,
     duration: number,
     registrant: Registrant,
-    method: string
+    method: string,
+    walletNumber: string
   ) => {
     setRegistering(domain)
     try {
@@ -740,6 +772,7 @@ function SearchTab({ onRegistered }: { onRegistered: () => void }) {
           years: duration,
           method,
           registrant,
+          ...(method === 'waafi' ? { payerPhone: walletNumber.trim() } : {}),
         }),
       })
       handleCheckoutResult(
@@ -916,8 +949,8 @@ function SearchTab({ onRegistered }: { onRegistered: () => void }) {
           price={registerDialog.price}
           loading={registering === registerDialog.domain}
           onClose={() => setRegisterDialog(null)}
-          onConfirm={(duration, registrant, method) =>
-            handleRegister(registerDialog.domain, duration, registrant, method)
+          onConfirm={(duration, registrant, method, walletNumber) =>
+            handleRegister(registerDialog.domain, duration, registrant, method, walletNumber)
           }
         />
       )}
@@ -1145,11 +1178,12 @@ function RegisterDialog({
   price: number
   loading: boolean
   onClose: () => void
-  onConfirm: (duration: number, registrant: Registrant, method: string) => void
+  onConfirm: (duration: number, registrant: Registrant, method: string, walletNumber: string) => void
 }) {
   const [duration, setDuration] = useState(1)
   const [registrant, setRegistrant] = useState<Registrant>(EMPTY_REGISTRANT)
   const [method, setMethod] = useState('')
+  const [walletNumber, setWalletNumber] = useState('')
   const { user } = useAuthStore()
   const { methods, quote, loading: quoting, error: quoteError } = useDomainQuote(domain, 'register', duration)
 
@@ -1178,7 +1212,11 @@ function RegisterDialog({
       toast.error('Choose a payment method')
       return
     }
-    onConfirm(duration, registrant, method)
+    if (walletMissing(method, walletNumber)) {
+      toast.error('Enter your mobile wallet number')
+      return
+    }
+    onConfirm(duration, registrant, method, walletNumber)
   }
 
   return (
@@ -1263,6 +1301,9 @@ function RegisterDialog({
               value={method}
               onChange={setMethod}
               disabled={loading || quoting}
+              walletNumber={walletNumber}
+              onWalletNumberChange={setWalletNumber}
+              idPrefix="reg-pm"
             />
           )}
 
@@ -1410,6 +1451,7 @@ function TransferDomainDialog({
   const [transferring, setTransferring] = useState(false)
   const [registrant, setRegistrant] = useState<Registrant>(EMPTY_REGISTRANT)
   const [method, setMethod] = useState('')
+  const [walletNumber, setWalletNumber] = useState('')
   const { user } = useAuthStore()
 
   // Quote only once a plausible domain has been typed, so we aren't firing a
@@ -1443,6 +1485,10 @@ function TransferDomainDialog({
       toast.error('Choose a payment method')
       return
     }
+    if (walletMissing(method, walletNumber)) {
+      toast.error('Enter your mobile wallet number')
+      return
+    }
     setTransferring(true)
     try {
       // Creates the order and starts payment; the transfer is requested at the
@@ -1454,6 +1500,7 @@ function TransferDomainDialog({
           authCode: authCode.trim(),
           registrant,
           method,
+          ...(method === 'waafi' ? { payerPhone: walletNumber.trim() } : {}),
         }),
       })
       handleCheckoutResult(
@@ -1538,6 +1585,9 @@ function TransferDomainDialog({
             value={method}
             onChange={setMethod}
             disabled={transferring}
+            walletNumber={walletNumber}
+            onWalletNumberChange={setWalletNumber}
+            idPrefix="xfer-pm"
           />
 
           <div className="rounded-md border border-indigo-500/30 bg-indigo-500/5 p-3 text-xs text-muted-foreground space-y-1">
@@ -2987,6 +3037,7 @@ function RenewTransferSection({ domain, onUpdated }: { domain: Domain; onUpdated
   const [years, setYears] = useState(1)
   const [renewing, setRenewing] = useState(false)
   const [renewMethod, setRenewMethod] = useState('')
+  const [walletNumber, setWalletNumber] = useState('')
   const { methods, quote, error: quoteError } = useDomainQuote(domain.name, 'renew', years)
   // Registrations are capped at 10 years from today.
   const maxYears = (() => {
@@ -3005,6 +3056,10 @@ function RenewTransferSection({ domain, onUpdated }: { domain: Domain; onUpdated
       toast.error('Choose a payment method')
       return
     }
+    if (walletMissing(renewMethod, walletNumber)) {
+      toast.error('Enter your mobile wallet number')
+      return
+    }
     setRenewing(true)
     try {
       // Orders the renewal and starts payment; the registrar is called once
@@ -3015,6 +3070,7 @@ function RenewTransferSection({ domain, onUpdated }: { domain: Domain; onUpdated
           domainId: domain.id,
           duration: years,
           method: renewMethod,
+          ...(renewMethod === 'waafi' ? { payerPhone: walletNumber.trim() } : {}),
         }),
       })
       handleCheckoutResult(
@@ -3083,6 +3139,9 @@ function RenewTransferSection({ domain, onUpdated }: { domain: Domain; onUpdated
             value={renewMethod}
             onChange={setRenewMethod}
             disabled={renewing}
+            walletNumber={walletNumber}
+            onWalletNumberChange={setWalletNumber}
+            idPrefix="renew-pm"
           />
           <Button
             onClick={renew}

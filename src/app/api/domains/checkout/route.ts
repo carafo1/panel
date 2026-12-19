@@ -183,6 +183,7 @@ async function postHandler(request: Request) {
       years: Number(years) || 1,
       kind: orderKind,
       method: typeof method === 'string' && method ? method : 'stripe',
+      payerPhone: typeof body?.payerPhone === 'string' ? body.payerPhone : null,
       registrant: cleanRegistrant(registrant),
       authCode: typeof authCode === 'string' ? authCode.trim() : undefined,
       domainId: typeof domainId === 'string' ? domainId : undefined,

@@ -17,7 +17,8 @@
 import { db } from '@/lib/db'
 import { createCheckoutSession, isStripeDemoMode } from '@/lib/stripe'
 import { demoPaymentsAllowed } from '@/lib/demo-mode'
-import { createPayment as createWaafiPayment, isWaafiConfigured } from '@/lib/waafi'
+import { chargeWallet, normaliseWaafiPhone, isWaafiConfigured } from '@/lib/waafi'
+import { activatePayment } from '@/lib/payment-activation'
 import { BILLING_EMAIL } from '@/lib/brand-config'
 
 export interface PaymentMethod {
@@ -51,6 +52,8 @@ export interface ProcessPaymentOptions {
    * whichever gateway confirms it.
    */
   extraMetadata?: Record<string, unknown>
+  /** Waafi only: the customer's wallet number to charge (e.g. 252615123456). */
+  payerPhone?: string | null
 }
 
 export interface ProcessPaymentResult {
@@ -462,34 +465,35 @@ export async function processPayment(
   }
 
   // ── WAAFI ──────────────────────────────────────────────────────
+  // API_PURCHASE: the customer approves a prompt on their phone and Waafi
+  // answers once they have. Approved → activated right here through the same
+  // path as every gateway. Refused → failed. No answer → left pending (the
+  // money may have moved); an admin confirms it from the Waafi portal.
   if (method === 'waafi') {
-    const reference = `DH-${opts.planId}-${Date.now()}`
-    const callbackUrl = `${
-      process.env.NEXT_PUBLIC_APP_URL || ''
-    }/api/billing/waafi/callback`
-    const returnUrl = `${
-      process.env.NEXT_PUBLIC_APP_URL || ''
-    }/?tab=billing&payment=waafi-pending`
-
-    try {
-      const waafiResult = await createWaafiPayment({
-        amount: opts.amount,
-        currency: opts.currency.toUpperCase() === 'USD' ? 'USD' : opts.currency,
-        description: `${opts.planName || 'Apsamo Technology'} - ${opts.purchaseType || 'subscription'}`,
-        callbackUrl,
-        returnUrl,
-        reference,
-      })
-
-      if (!waafiResult.success || !waafiResult.transactionId) {
-        return {
-          success: false,
-          status: 'failed',
-          error: waafiResult.error || 'Waafi payment could not be initiated.',
-        }
+    const accountNo = normaliseWaafiPhone(opts.payerPhone)
+    if (!accountNo) {
+      return {
+        success: false,
+        status: 'failed',
+        error: 'Enter the mobile wallet number to pay with Waafi, e.g. 252 61 234 5678.',
       }
+    }
+    if (opts.currency.toUpperCase() !== 'USD') {
+      return {
+        success: false,
+        status: 'failed',
+        error: 'Waafi Pay takes USD only. Please choose another payment method for this order.',
+      }
+    }
+    const reference = `WF-${Date.now().toString(36).toUpperCase()}-${Math.random()
+      .toString(36)
+      .slice(2, 6)
+      .toUpperCase()}`
+    const maskedPhone = `${accountNo.slice(0, 5)}****${accountNo.slice(-3)}`
 
-      const payment = await db.payment.create({
+    let payment: { id: string }
+    try {
+      payment = await db.payment.create({
         data: {
           userId: opts.userId,
           subscriptionId: opts.subscriptionId || null,
@@ -498,34 +502,95 @@ export async function processPayment(
           status: 'pending',
           type: opts.purchaseType || 'hosting',
           method: 'waafi',
-          transactionId: waafiResult.transactionId,
+          transactionId: reference,
           stripePaymentId: null,
           metadata: JSON.stringify({
             ...metadata,
-            waafiTransactionId: waafiResult.transactionId,
             waafiReference: reference,
+            waafiPayer: maskedPhone,
             waafiDemoMode: !isWaafiConfigured(),
-            redirectUrl: waafiResult.paymentUrl,
+            waafiStartedAt: new Date().toISOString(),
           }),
         },
       })
+    } catch (error) {
+      console.error('[payment-methods] waafi payment row failed:', error instanceof Error ? error.message : error)
+      return { success: false, status: 'failed', error: 'The payment could not be started. Please try again.' }
+    }
 
+    const charge = await chargeWallet({
+      accountNo,
+      amount: opts.amount,
+      currency: opts.currency,
+      description: `${opts.planName || 'Apsamo Technology'} - ${opts.purchaseType || 'purchase'}`,
+      referenceId: reference,
+    })
+
+    const waafiMeta = {
+      waafiTransactionId: charge.transactionId || null,
+      waafiResponseCode: charge.responseCode || null,
+      waafiResponseMsg: charge.responseMsg || null,
+      waafiVerifiedAmount: charge.amount ?? null,
+    }
+
+    if (charge.status === 'completed') {
+      // Waafi truncates to two decimals; anything below what was due is held.
+      if (
+        typeof charge.amount === 'number' &&
+        Math.round(charge.amount * 100) < Math.round(opts.amount * 100)
+      ) {
+        await mergePaymentMeta(payment.id, {
+          ...waafiMeta,
+          waafiVerificationMismatch: `Waafi charged ${charge.amount}, ${opts.amount} was due`,
+        })
+        console.error(`[payment-methods] waafi ${reference}: charged ${charge.amount} < due ${opts.amount}; held pending`)
+        return {
+          success: true,
+          status: 'pending',
+          transactionId: reference,
+          paymentId: payment.id,
+          error: 'Your payment was received but needs a quick check by our team before the order is activated.',
+        }
+      }
+      const activation = await activatePayment({
+        paymentId: payment.id,
+        method: 'waafi',
+        extraMetadata: waafiMeta,
+        notifyTitle: 'Payment Successful',
+        notifyMessage: `Your Waafi Pay payment of ${opts.currency.toUpperCase()} ${opts.amount.toFixed(2)} has been confirmed.`,
+      })
+      if (!activation.success) {
+        console.error(`[payment-methods] waafi ${reference} paid but activation failed:`, activation.error)
+      }
       return {
         success: true,
-        status: 'redirect_required',
-        redirectUrl: waafiResult.paymentUrl,
-        transactionId: waafiResult.transactionId,
+        status: 'completed',
+        transactionId: reference,
         paymentId: payment.id,
       }
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'Waafi checkout failed'
-      console.error('[payment-methods] waafi processPayment failed:', message)
+    }
+
+    if (charge.status === 'failed') {
+      await db.payment
+        .updateMany({ where: { id: payment.id, status: 'pending' }, data: { status: 'failed' } })
+        .catch(() => {})
+      await mergePaymentMeta(payment.id, waafiMeta)
       return {
         success: false,
         status: 'failed',
-        error: message,
+        paymentId: payment.id,
+        error: charge.error || 'Waafi Pay could not complete the payment.',
       }
+    }
+
+    // unknown: stays pending for an admin; never activated on a guess.
+    await mergePaymentMeta(payment.id, { ...waafiMeta, waafiOutcomeUnknown: true })
+    return {
+      success: true,
+      status: 'pending',
+      transactionId: reference,
+      paymentId: payment.id,
+      error: charge.error,
     }
   }
 
@@ -588,5 +653,28 @@ export async function processPayment(
     success: false,
     status: 'failed',
     error: `Unsupported payment method: ${method}`,
+  }
+}
+
+/** Merge keys into a Payment's metadata JSON (best effort, never throws). */
+async function mergePaymentMeta(paymentId: string, extra: Record<string, unknown>): Promise<void> {
+  try {
+    const row = await db.payment.findUnique({ where: { id: paymentId }, select: { metadata: true } })
+    let meta: Record<string, unknown> = {}
+    try {
+      meta = row?.metadata ? JSON.parse(row.metadata) : {}
+    } catch {
+      meta = {}
+    }
+    await db.payment.update({
+      where: { id: paymentId },
+      data: { metadata: JSON.stringify({ ...meta, ...extra }) },
+    })
+  } catch (error) {
+    console.error(
+      '[payment-methods] could not update payment metadata',
+      paymentId,
+      error instanceof Error ? error.message : error
+    )
   }
 }

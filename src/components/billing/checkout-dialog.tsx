@@ -28,7 +28,14 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { useAppStore } from '@/store/app-store'
-import { ManualInstructions, MethodPicker, usePaymentMethods } from './payment-pieces'
+import {
+  ManualInstructions,
+  MethodPicker,
+  WalletNumberField,
+  WalletWaitingNote,
+  isPlausibleWalletNumber,
+  usePaymentMethods,
+} from './payment-pieces'
 import { cycleSuffix, formatMoney, type CatalogPlan, type ManualPaymentDetails } from './billing-types'
 
 const FRAMEWORKS = [
@@ -70,6 +77,7 @@ export function CheckoutDialog({
   const { setDashboardTab } = useAppStore()
   const { methods, loading: methodsLoading, error: methodsError } = usePaymentMethods(open)
   const [method, setMethod] = useState('')
+  const [walletNumber, setWalletNumber] = useState('')
   const [projectName, setProjectName] = useState('')
   const [siteDomain, setSiteDomain] = useState('')
   const [framework, setFramework] = useState('nextjs')
@@ -97,6 +105,7 @@ export function CheckoutDialog({
   }, [open])
 
   if (!plan) return null
+  const needsWallet = method === 'waafi'
   const total = coupon ? coupon.totalAfterDiscount : plan.price
 
   const applyCoupon = async () => {
@@ -145,6 +154,7 @@ export function CheckoutDialog({
           framework,
           ...(siteDomain.trim() ? { domain: siteDomain.trim().toLowerCase() } : {}),
           ...(coupon ? { couponCode: coupon.code } : {}),
+          ...(needsWallet ? { payerPhone: walletNumber.trim() } : {}),
         }),
       })
       const redirect = res.redirectUrl || res.url
@@ -183,10 +193,12 @@ export function CheckoutDialog({
               <DialogDescription>
                 {done.status === 'completed'
                   ? 'Your plan is active. Create your website from the Websites page.'
-                  : 'Your plan starts as soon as the transfer is confirmed. You will get an email, and the order is listed on Billing until then.'}
+                  : done.method === 'waafi'
+                    ? done.message || 'Your Waafi payment is being checked. Your plan starts as soon as it is confirmed.'
+                    : 'Your plan starts as soon as the transfer is confirmed. You will get an email, and the order is listed on Billing until then.'}
               </DialogDescription>
             </DialogHeader>
-            {done.status !== 'completed' && (
+            {done.status !== 'completed' && done.method !== 'waafi' && (
               <ManualInstructions
                 details={{ ...(done.paymentDetails || {}), reference: done.paymentDetails?.reference || done.transactionId }}
                 amount={total}
@@ -321,7 +333,11 @@ export function CheckoutDialog({
                   value={method}
                   onChange={setMethod}
                 />
+                {needsWallet && (
+                  <WalletNumberField id="co-wallet" value={walletNumber} onChange={setWalletNumber} disabled={busy} />
+                )}
               </fieldset>
+              {busy && needsWallet && <WalletWaitingNote />}
 
               <div className="flex items-center justify-between rounded-lg border bg-muted/40 p-3">
                 <span className="text-sm font-medium">Due today</span>
@@ -336,7 +352,16 @@ export function CheckoutDialog({
               <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
                 Cancel
               </Button>
-              <Button onClick={purchase} disabled={busy || !method || methodsLoading || methods.length === 0}>
+              <Button
+                onClick={purchase}
+                disabled={
+                  busy ||
+                  !method ||
+                  methodsLoading ||
+                  methods.length === 0 ||
+                  (needsWallet && !isPlausibleWalletNumber(walletNumber))
+                }
+              >
                 {busy && <Loader2 className="me-1.5 size-4 animate-spin" aria-hidden="true" />}
                 Pay {formatMoney(total, plan.currency)}
               </Button>

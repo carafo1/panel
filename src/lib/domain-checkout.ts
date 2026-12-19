@@ -122,6 +122,8 @@ export interface CreateDomainOrderInput {
   invoiceOnly?: boolean
   /** Internal: the expiry this automatic renewal is for (idempotency key). */
   autoRenewFor?: string
+  /** Waafi: the wallet number to charge. */
+  payerPhone?: string | null
 }
 
 export interface CreateDomainOrderResult {
@@ -577,6 +579,7 @@ export async function createDomainOrder(
       invoiceId: invoice.id,
       invoiceNumber,
     },
+    payerPhone: input.payerPhone ?? null,
   })
 
   if (!payment.success || !payment.paymentId) {
@@ -594,12 +597,23 @@ export async function createDomainOrder(
     }
   }
 
+  // Re-read: a wallet payment (Waafi) is confirmed — and the order possibly
+  // fulfilled — inside processPayment, so the copy read above may be stale.
+  const freshOrder = await db.domainOrder
+    .findUnique({ where: { id: order.id }, select: { metadata: true } })
+    .catch(() => null)
+  let orderMeta: Record<string, unknown> = {}
+  try {
+    orderMeta = JSON.parse(freshOrder?.metadata || order.metadata || '{}')
+  } catch {
+    orderMeta = {}
+  }
   await db.domainOrder
     .update({
       where: { id: order.id },
       data: {
         metadata: JSON.stringify({
-          ...JSON.parse(order.metadata || '{}'),
+          ...orderMeta,
           paymentId: payment.paymentId,
           invoiceId: invoice.id,
         }),

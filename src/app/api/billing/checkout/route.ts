@@ -76,6 +76,7 @@ async function postHandler(request: Request) {
       domain: siteDomainInput,
       domainType: siteDomainTypeInput,
       couponCode: couponInput,
+      payerPhone,
     } = body
     const couponCode = normaliseCouponCode(couponInput)
 
@@ -496,6 +497,7 @@ async function postHandler(request: Request) {
         kind: 'register',
         method: requestedMethod,
         registrant,
+        payerPhone: typeof payerPhone === 'string' ? payerPhone : null,
       })
       if (!order.success) {
         return NextResponse.json(
@@ -981,12 +983,15 @@ async function postHandler(request: Request) {
       framework: framework || null,
       subscriptionId: subscription?.id || null,
       extraMetadata: linkMetadata,
+      payerPhone: typeof payerPhone === 'string' ? payerPhone : null,
     })
 
     if (!result.success) {
+      // A declined wallet charge is the customer's to fix (wrong number,
+      // cancelled on the phone), not a gateway outage.
       return NextResponse.json(
         { error: result.error || 'Payment initiation failed' },
-        { status: 502 }
+        { status: requestedMethod === 'waafi' && result.paymentId ? 402 : 502 }
       )
     }
 
@@ -1013,12 +1018,23 @@ async function postHandler(request: Request) {
           requestedMethod === 'manual'
             ? manualPaymentDetails(activeMethod.config, result.transactionId || null)
             : undefined,
+        // Waafi charges the wallet during this request.
+        payment:
+          result.status === 'completed' && result.paymentId
+            ? await db.payment.findUnique({
+                where: { id: result.paymentId },
+                select: { id: true, amount: true, currency: true, status: true, type: true },
+              })
+            : undefined,
         message:
           result.status === 'redirect_required'
             ? `Redirecting to ${activeMethod.displayName}…`
-            : result.status === 'pending'
-              ? 'Your payment is pending admin confirmation. You will be notified once approved.'
-              : 'Payment initiated.',
+            : result.status === 'completed'
+              ? 'Payment received. Your order is being activated.'
+              : result.status === 'pending'
+                ? result.error ||
+                  'Your payment is pending admin confirmation. You will be notified once approved.'
+                : 'Payment initiated.',
       },
       { status: 201 }
     )
